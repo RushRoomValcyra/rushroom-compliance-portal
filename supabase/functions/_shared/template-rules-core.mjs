@@ -43,6 +43,9 @@ export const CC_DIRS = Object.freeze(["up", "along", "thickness"]);
 export const CC_MUST = Object.freeze(["can", "shall"]);
 export const SPACING_DIRS = Object.freeze(["up", "across"]);
 export const TOL_KEYS = Object.freeze(["pos", "cc", "dia", "depth"]);
+/** A relation to another group (§3.3, today's CTQ) is a difference in ONE named direction, never a distance in the plane. */
+export const RELATION_DIRS = Object.freeze(["up", "across"]);
+export const RELATION_LABEL = "CTQ";
 export const RULE_OPS = Object.freeze(["add_rule", "set_rule", "remove_rule", "reorder_rules", "set_edges"]);
 export const RULE_ID = /^r_[a-z0-9]{6,24}$/;
 export const NAME_MAX = 60;
@@ -226,7 +229,7 @@ export function checkRule(rule, edges) {
   const m = rule.measure;
   if (m !== undefined && !isObj(m)) e.push("measure must be an object");
   if (isObj(m)) {
-    const extra = Object.keys(m).filter((k) => !["across", "up", "thickness", "cc", "tol", "callout"].includes(k));
+    const extra = Object.keys(m).filter((k) => !["across", "up", "thickness", "cc", "tol", "callout", "relation"].includes(k));
     if (extra.length) e.push(`measure: unknown keys ${extra.join(", ")}`);
     if (m.across !== undefined && !ACROSS_EDGES.includes(m.across)) e.push("across from the front or the rear edge");
     if (m.up !== undefined && !UP_EDGES.includes(m.up)) e.push("up from the bottom or the top edge");
@@ -244,6 +247,25 @@ export function checkRule(rule, edges) {
         if (c.must === "shall" && c.dir === "up" && m.up !== undefined) e.push("c/c up shall be and up from an edge: one or the other");
         const extra2 = Object.keys(c).filter((k) => !["dir", "must", "pitch"].includes(k));
         if (extra2.length) e.push(`c/c: unknown keys ${extra2.join(", ")}`);
+      }
+    }
+    if (m.relation !== undefined) {
+      // "The Ø8 column to the nearest Ø5, within 60 in height, CTQ" (§3.3): a second selector, a distance and a
+      // named direction. The engine takes, for each hole of the rule, the nearest hole of `to` within that
+      // difference along the direction.
+      const r = m.relation;
+      if (!isObj(r)) e.push("relation must be an object");
+      else {
+        if (!Array.isArray(r.to) || !r.to.length) e.push("relation: to needs at least one term (the other group)");
+        else {
+          if (r.to.length > MAX_TERMS) e.push(`relation: at most ${MAX_TERMS} terms`);
+          r.to.forEach((t, i) => { for (const x of checkTerm(t)) e.push(`relation term ${i + 1}: ${x}`); });
+        }
+        if (!isPos(r.within)) e.push("relation: within must be a distance above 0");
+        if (!RELATION_DIRS.includes(r.dir)) e.push("relation: dir up (in height) or across");
+        if (r.label !== undefined && (typeof r.label !== "string" || !r.label.trim() || r.label.length > NAME_MAX)) e.push(`relation label: 1 to ${NAME_MAX} characters`);
+        const extra3 = Object.keys(r).filter((k) => !["to", "within", "dir", "label"].includes(k));
+        if (extra3.length) e.push(`relation: unknown keys ${extra3.join(", ")}`);
       }
     }
     if (m.tol !== undefined) {
@@ -275,6 +297,7 @@ export function normaliseRule(rule) {
   }
   if (isObj(r.measure.cc) && (r.measure.cc.pitch === undefined || r.measure.cc.pitch === "")) r.measure.cc.pitch = null;
   if (typeof r.measure.callout === "string") r.measure.callout = r.measure.callout.trim();
+  if (isObj(r.measure.relation)) r.measure.relation.label = str(r.measure.relation.label) || RELATION_LABEL;
   return r;
 }
 
@@ -295,6 +318,10 @@ export function describeRule(rule) {
   }
   if (isObj(m.tol)) for (const k of TOL_KEYS) if (m.tol[k]) parts.push(`${TOL_WORDS[k]} ${m.tol[k]}`);
   if (m.callout) parts.push(`name "${m.callout}"`);
+  if (isObj(m.relation)) {
+    const dir = m.relation.dir === "across" ? "across" : "in height";
+    parts.push(`${str(m.relation.label) || RELATION_LABEL} to the nearest ${describeSelect(m.relation.to)}, within ${mm(m.relation.within)} ${dir}`);
+  }
   if (r.mates_with) parts.push(`mates with ${r.mates_with}`);
   return { name: str(r.name) || "Rule", takes, measured: parts.length ? parts.join(" · ") : "from the Base default", specifics: r.specifics || "" };
 }
@@ -328,9 +355,23 @@ export function emptyRuleBody() {
   return { rules: [], edges: normaliseEdges(null) };
 }
 
+/** The edge words an edge band may be keyed by in a type body (the engine draws the band on that edge, either hand). */
+export const BAND_EDGES = ["front", "rear", "bottom", "top"];
+
 export function normaliseRuleBody(body) {
   const b = isObj(body) ? body : {};
-  return { rules: Array.isArray(b.rules) ? clone(b.rules) : [], edges: normaliseEdges(b.edges) };
+  const out = { rules: Array.isArray(b.rules) ? clone(b.rules) : [], edges: normaliseEdges(b.edges) };
+  // A type body may carry its edge bands keyed by edge word (DRAWING_TEMPLATES §12, the version body; the engine reads
+  // body.edge_band). Carried through as it is, so apply and undo do not drop it; a body without it keeps exactly
+  // the keys { rules, edges }. No operation sets it yet.
+  if (isObj(b.edge_band)) {
+    const eb = {};
+    for (const k of BAND_EDGES) {
+      if (typeof b.edge_band[k] === "string" && b.edge_band[k].trim()) eb[k] = b.edge_band[k].trim();
+    }
+    if (Object.keys(eb).length) out.edge_band = eb;
+  }
+  return out;
 }
 
 /** Errors in one operation, [] when its shape holds (not yet against a body). */

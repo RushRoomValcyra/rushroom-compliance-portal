@@ -116,3 +116,53 @@ test("ruleIdFrom and mm", () => {
   assert.equal(C.ruleIdFrom("ab"), null);
   assert.equal(C.mm(12.5), "12.5"); assert.equal(C.mm(0.333), "0.33"); assert.equal(C.mm(37), "37");
 });
+
+// Phase 4 (Engine II, item 10): a relation between two groups, today's CTQ, as a rule (§3.3 last paragraph).
+const CTQ = {
+  id: "r_ctqrear", name: "CTQ", at_least: 2,
+  select: [{ t: "dia", D: 8 }, { t: "place", edge: "rear", op: "at", v: 11 }],
+  measure: { relation: { to: [{ t: "dia", D: 5 }, { t: "place", edge: "rear", op: "at", v: 91 }], within: 60, dir: "up", label: "CTQ" } },
+};
+
+test("relation: the CTQ rule holds, reads in words, and its bad shapes are named", () => {
+  assert.deepEqual(C.checkRule(CTQ, C.DEFAULT_EDGES), []);
+  assert.equal(C.describeRule(CTQ).measured, "CTQ to the nearest Ø5, 91 from the rear edge, within 60 in height");
+  const rel = (change) => ({ ...CTQ, measure: { relation: { ...CTQ.measure.relation, ...change } } });
+  assert.equal(C.describeRule(rel({ dir: "across", within: 12.5, label: "Fit" })).measured, "Fit to the nearest Ø5, 91 from the rear edge, within 12.5 across");
+  // a named direction, never a distance in the plane: "within 60" alone is refused
+  assert.ok(C.checkRule(rel({ dir: undefined })).some((e) => /dir up \(in height\) or across/.test(e)));
+  assert.ok(C.checkRule(rel({ dir: "plane" })).some((e) => /dir up/.test(e)));
+  assert.ok(C.checkRule(rel({ within: 0 })).some((e) => /within must be a distance above 0/.test(e)));
+  assert.ok(C.checkRule(rel({ to: [] })).some((e) => /at least one term/.test(e)));
+  assert.ok(C.checkRule(rel({ to: [{ t: "dia", D: 0 }] })).some((e) => /relation term 1: dia/.test(e)));
+  assert.ok(C.checkRule(rel({ label: " " })).some((e) => /relation label/.test(e)));
+  assert.ok(C.checkRule(rel({ about: "H3" })).some((e) => /relation: unknown keys about/.test(e)));
+  assert.ok(C.checkRule({ ...CTQ, measure: { relation: "CTQ" } }).some((e) => /relation must be an object/.test(e)));
+  // beside the other parts of a measure, and through the operations
+  assert.deepEqual(C.checkRule({ ...CTQ, measure: { across: "rear", up: "bottom", relation: CTQ.measure.relation } }), []);
+  const noLabel = rel({}); delete noLabel.measure.relation.label;
+  assert.deepEqual(C.checkRule(noLabel), []);
+  assert.equal(C.describeRule(noLabel).measured, "CTQ to the nearest Ø5, 91 from the rear edge, within 60 in height");
+  const r = C.applyRuleOps(C.emptyRuleBody(), [{ op: "add_rule", rule: PIN }, { op: "add_rule", rule: noLabel }]);
+  assert.ok(r.ok);
+  assert.equal(r.body.rules[1].measure.relation.label, "CTQ");
+  assert.deepEqual(r.body.rules[1].measure.relation.to, CTQ.measure.relation.to);
+  assert.equal(r.body.rules[0].measure.relation, undefined);       // a rule without a relation is untouched
+  assert.deepEqual(C.RELATION_DIRS, ["up", "across"]);
+});
+
+test("normaliseRuleBody: a type body keeps its edge bands by edge word, through apply too", () => {
+  const body = { rules: [PIN], edges: C.DEFAULT_EDGES, edge_band: { front: " EB 1.2 R1 ", rear: "EB 0.4", left: "no such edge", top: "", bottom: 7 } };
+  assert.deepEqual(C.normaliseRuleBody(body).edge_band, { front: "EB 1.2 R1", rear: "EB 0.4" });
+  const r = C.applyRuleOps(body, []);
+  assert.ok(r.ok);
+  assert.deepEqual(r.body.edge_band, { front: "EB 1.2 R1", rear: "EB 0.4" });
+  const r2 = C.applyRuleOps(body, [{ op: "remove_rule", id: PIN.id }]);
+  assert.ok(r2.ok);
+  assert.deepEqual(r2.body.edge_band, { front: "EB 1.2 R1", rear: "EB 0.4" });
+  // additive: a body without it has exactly the keys it always had
+  assert.deepEqual(Object.keys(C.normaliseRuleBody({ rules: [PIN] })), ["rules", "edges"]);
+  assert.deepEqual(Object.keys(C.normaliseRuleBody({ rules: [], edge_band: { left: "x" } })), ["rules", "edges"]);
+  assert.deepEqual(Object.keys(C.emptyRuleBody()), ["rules", "edges"]);
+  assert.deepEqual(C.BAND_EDGES, ["front", "rear", "bottom", "top"]);
+});

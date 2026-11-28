@@ -3,7 +3,9 @@
 **DESIGN — model changed and decided 2026-11-28. Phase 1 (types, the page, the reference render)
 is built and live (0070, v476). Phase 2 (rules he can see: sandboxes, rules by hand and by mark,
 the catch as rings and counts) is live (0071, v477). Phase 3 (Engine I: the resolution pass, the
-adapter, composition) is built 2026-11-28 in fusion_scripts (1b31ff9); phases 4-9 are not built.** It
+adapter, composition) is built 2026-11-28 in fusion_scripts (1b31ff9). Phase 4 (Engine II: the sheet
+draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185), grooves excepted; phases 5-9 are
+not built.** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -41,6 +43,37 @@ tolerance, "shall be", c/c as modelled, a pair across a sheet break, door sheet 
 a template names x min "left edge" by the model side, so a mirrored part's pocket callout names
 the wrong side; the fix changes text on Side Panel Right's sheets, so it waits for the edge-word
 names of phase 4. (6) The worker does not pass a type body yet (phase 5).
+
+**As built in phase 4.** With rules composed (a type body or Base rules; flat-panel sheets only),
+the sheet draws what phase 3 only listed. Without a type body nothing moves: the 32 pinned cases
+keep their dimension lists and every sheet image, and legacy behaviour stands even where this
+text calls it wrong. Proof: 44 cases, 11 catch proofs, 29 plan proofs in `proofs/run.py`.
+(1) A datum per group: rows merge per (distance, datum, tolerance); from the rear edge and from
+the top edge are drawn on every band, a from-top row on a lower band to a stub of the top edge.
+(2) Thickness is measured from the inside face unless a rule says outside, so the hands agree.
+(3) Tolerance per rule on position rows; a c/c row prints the rule's c/c tolerance, else the
+Base's hole position tolerance (no c/c without one). (4) c/c: pairs are decided before the sheet
+bands and a break is moved off a pair; no pitch = as modelled (neighbours in their line, smallest
+spacing first, ties to the pair nearer the datum); "shall be" fails verification by place
+("c/c 32 not met at … up from the bottom edge"). Chains and c/c across a face stay refused.
+(5) A front edge on the model's x max is drawn (under rules; refused by name without). A bottom
+edge on y max is refused by name under rules. (6) Edges are named by edge word (front, rear,
+bottom, top edge; inside, outside face), and an edge band may be keyed by edge word in a type
+body (`edge_band`; the core carries it, no operation sets it yet). (7) Datum marks: a boxed
+letter with a triangle on each edge a dimension starts from, P front, Q rear, R bottom, S top
+(A, B, C would collide with VIEW A and SECTION B-B), named in the caption. (8) The layout guard
+fails a render by name (exit 4, no file left) when a text falls outside the drawing area; the
+closest column pitch is 4.5 mm. It sees recorded dimension texts only, not captions, the
+overview's title line or leaders. (9) A relation is a rule measure, `relation {to, within, dir,
+label}`: a difference along one named direction to the nearest hole of the other group; on Left
+Rev B it gives today's two CTQ rows. (10) Verification step 8 recomputes every row of a composed
+render apart from the layout (kind, value, tolerance, both ends of the dimension line, the datum
+word, the marks) and fails a row no text prints. (11) Left Rev B under seed rules 1-8 is pinned
+as `type_two_datums_left_revB`: against today's sheet 24 rows differ, each a row of the M6 table
+of §9 and every M6 row among them. **Not built: grooves (§3.7 rule 9)**; no datum mark for the
+inside face in sections; a pair or relation across a break that cannot be moved is listed in
+`not_drawn_yet`, as are door sheet kinds. The portal does not yet know the row kinds
+`pos_t_far` and `ctq_across` (phase 5).
 
 Short names used below: DD = DYNAMIC_DRAWINGS.md, DLG = DRAWING_DIALOGUE.md, UX =
 DRAWINGS_TAB_UX.md. "The engine" is drawset.py with the worker on the Mac.

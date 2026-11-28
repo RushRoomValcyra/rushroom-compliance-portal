@@ -326,7 +326,7 @@ test("diffDimensionLists: keyed by (at | feature) + kind; added/removed/value/to
     { sheet: 3, feature: "G0", kind: "groove_width", value: 4, text: "4", tol: "+0.2 -0", view: "", at: GROOVE },
   ];
   const d = M.diffDimensionLists(ROWS_A, b);
-  assert.deepEqual(d.counts, { a: 5, b: 5, added: 1, removed: 1, value_changed: 1, tol_changed: 1, text_changed: 1, same: 1, datum_swaps: 0 });
+  assert.deepEqual(d.counts, { a: 5, b: 5, added: 1, removed: 1, value_changed: 1, tol_changed: 1, text_changed: 1, same: 1, datum_swaps: 0, face_swaps: 0 });
   assert.equal(d.added[0].row.feature, "H41");
   assert.equal(d.removed[0].row.feature, "H13");
   assert.equal(d.tol_changed[0].key, M.canonicalJson(HOLE) + "|depth");
@@ -386,4 +386,217 @@ test("static: every op in SPEC_VOCAB has a handler in applySpecOps and vice vers
   assert.deepEqual(M.SCALES, [1, 2, 5, 10, 20]);
   assert.deepEqual(M.VIEW_KINDS, ["edge", "section", "groove_section", "detail", "cup_section"]);
   assert.equal(M.SHEET_KINDS.length, 5);
+});
+
+// ----------------------------------------------------------------- phase 5: row kinds and a diff in words
+const hole = (x, y, D = 5, axis = "Z") => ({ type: "hole", axis, D, pos: [x, y] });
+const row = (feature, kind, value, at, extra = {}) => ({ sheet: 2, feature, kind, value, text: String(value), tol: "±0.2", view: "face 2", at, ...extra });
+
+test("ROW_KIND_WORDS names every hole row kind, phase 4's two included; an unknown kind reads 'dimension'", () => {
+  assert.ok(Object.isFrozen(M.ROW_KIND_WORDS));
+  assert.deepEqual(Object.keys(M.ROW_KIND_WORDS), ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "pos_t", "pos_t_far", "cc", "dia", "depth", "ctq", "ctq_across"]);
+  assert.equal(M.describeRowKind("pos_t_far"), "from the outside face");
+  assert.equal(M.describeRowKind("pos_t"), "from the inside face");
+  assert.equal(M.describeRowKind("ctq_across"), "relation across");
+  assert.equal(M.describeRowKind("ctq"), "relation in height");
+  assert.equal(M.describeRowKind("pos_x_far"), "from the rear edge");
+  assert.equal(M.describeRowKind("pocket_cl_radius"), "dimension");
+  assert.equal(M.describeRowKind(undefined), "dimension");
+  assert.equal(M.describeRowKind("constructor"), "dimension", "never an inherited key");
+});
+
+test("POS_SWAP holds the three pairs; a ctq row is in hole_position's blast radius and pos_t is not", () => {
+  assert.deepEqual(plain(M.POS_SWAP), { pos_x: ["pos_x", "pos_x_far"], pos_y: ["pos_y", "pos_y_top"], pos_t: ["pos_t", "pos_t_far"] });
+  const dims = [
+    row("H1", "ctq", 60, hole(41, 100, 8)), row("H2", "ctq_across", 12, hole(41, 200, 8)),
+    row("H3", "pos_t", 9, hole(41, 9, 12, "Y")), row("H4", "pos_t_far", 9, hole(489, 9, 12, "Y")), row("H5", "pos_x", 37, hole(37, 58.5)),
+  ];
+  const t = M.touchedEntities([{ op: "set_tolerance", kind: "hole_position", tol: "±0.1", reason: r }], dims);
+  assert.deepEqual(t.map((x) => x.kind), ["ctq", "ctq_across", "pos_x"]);
+});
+
+test("describeAt: a hole, a groove, a pocket; '' for none", () => {
+  assert.equal(M.describeAt(HOLE), "Ø5 at (37, 58.5)");
+  assert.equal(M.describeAt(GROOVE), "groove X at 12");
+  assert.equal(M.describeAt(POCKET), "pocket at (100, 40)");
+  assert.equal(M.describeAt({ type: "outline", part: 0 }), "");
+  assert.equal(M.describeAt(null), "");
+  assert.equal(M.describeAt({ type: "hole", D: 5.004, pos: [37.126, 2] }), "Ø5 at (37.13, 2)");
+});
+
+test("a thickness swap is a face swap, not an edge swap; swaps lists every pair", () => {
+  const a = [row("H3", "pos_t", 9, hole(41, 9, 12, "Y")), row("H7", "pos_x", 41, hole(41, 300)), row("H8", "pos_y", 2118, hole(37, 2118))];
+  const b = [row("H3", "pos_t_far", 9, hole(41, 9, 12, "Y")), row("H7", "pos_x_far", 539, hole(41, 300)), row("H8", "pos_y_top", 192, hole(37, 2118))];
+  const d = M.diffDimensionLists(a, b);
+  assert.equal(d.counts.datum_swaps, 2);
+  assert.equal(d.counts.face_swaps, 1);
+  assert.deepEqual(d.swaps.map((s) => [s.from, s.to]), [["pos_t", "pos_t_far"], ["pos_x", "pos_x_far"], ["pos_y", "pos_y_top"]]);
+  assert.deepEqual(d.swaps[0].at, hole(41, 9, 12, "Y"));
+  assert.deepEqual(M.describeDiffHead(d).map((s) => s.text), [
+    "3 → 3", "0 tolerances changed", "0 values changed", "2 dimensions measured from the other edge", "1 dimension measured from the other face",
+  ]);
+  assert.deepEqual(M.describeDiffRows(d).sort(), ["1 position now from the outside face", "1 position now from the rear edge", "1 position now from the top edge"]);
+  // and back again
+  const back = M.diffDimensionLists(b, a);
+  assert.equal(back.counts.face_swaps, 1);
+  assert.ok(M.describeDiffRows(back).includes("1 position now from the inside face"));
+});
+
+// The strip app.js mountCompare printed inline up to v477, copied here so the extraction is proven equal.
+function legacyHead(c) {
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const head = [[`${c.a} → ${c.b}`, false], [`${plural(c.tol_changed, "tolerance")} changed`, false], [`${plural(c.value_changed, "value")} changed`, c.value_changed > 0]];
+  const swaps = Number(c.datum_swaps) || 0;
+  if (swaps) head.push([`${plural(swaps, "dimension")} measured from the other edge`, false]);
+  if (c.added - swaps > 0 || c.removed - swaps > 0) head.push([`+${c.added - swaps} added · ${c.removed - swaps} removed`, true]);
+  return head.map(([text, warn]) => ({ text, warn: !!warn }));
+}
+test("describeDiffHead equals the legacy strip for diffs without a face swap", () => {
+  const b = [
+    { sheet: 2, feature: "H40", kind: "depth", value: 13, text: "13", tol: "+0.5 -0", view: "", at: HOLE },
+    { sheet: 2, feature: "H40", kind: "dia", value: 5, text: "Ø5 hinge cup", tol: "", view: "", at: HOLE },
+    { sheet: 2, feature: "H41", kind: "depth", value: 13, text: "13", tol: "+0.3 -0", view: "", at: { ...HOLE, pos: [37, 120] } },
+    { sheet: 1, feature: "outline", kind: "width", value: 598, text: "598", tol: "+0 -0.5", view: "" },
+    { sheet: 3, feature: "G0", kind: "groove_width", value: 4, text: "4", tol: "+0.2 -0", view: "", at: GROOVE },
+  ];
+  const swapA = [row("H8", "pos_y", 2118, hole(37, 2118)), row("H9", "pos_y", 100, hole(37, 100))];
+  const swapB = [row("H8", "pos_y_top", 192, hole(37, 2118)), row("H9", "pos_y", 100, hole(37, 100), { tol: "±0.1" })];
+  for (const [x, y] of [[ROWS_A, b], [ROWS_A, ROWS_A], [swapA, swapB], [[], ROWS_A], [ROWS_A, []]]) {
+    const d = M.diffDimensionLists(x, y);
+    assert.deepEqual(M.describeDiffHead(d), legacyHead(d.counts));
+  }
+  assert.deepEqual(M.describeDiffHead(M.diffDimensionLists(ROWS_A, b)), [
+    { text: "5 → 5", warn: false }, { text: "1 tolerance changed", warn: false }, { text: "1 value changed", warn: true },
+    { text: "+1 added · 1 removed", warn: true },
+  ]);
+  assert.deepEqual(M.describeDiffHead(null).map((s) => s.text), ["0 → 0", "0 tolerances changed", "0 values changed"]);
+});
+
+test("describeDiffRows: every sentence form, singular and plural, the largest group first", () => {
+  const a = [
+    ...[100, 200, 300].map((y, i) => row(`A${i}`, "pos_y", y, hole(37, y))),             // 3 swapped to the top edge
+    row("B0", "pos_x", 41, hole(41, 500)),                                               // 1 swapped to the rear edge
+    row("C0", "cc", 32, hole(37, 700)),                                                  // removed
+    ...[1, 2].map((i) => row(`D${i}`, "pos_x", 37, hole(37, 800 + i))),                  // tolerance ±0.2 → ±0.1
+    row("E0", "pos_y", 58.5, HOLE),                                                      // value 58.5 → 60
+    row("F0", "dia", 5, hole(37, 900), { text: "Ø5", tol: "" }),                         // text
+    row("G0", "weird_new_kind", 1, hole(1, 1)),                                          // removed, unknown kind
+  ];
+  const b = [
+    ...[100, 200, 300].map((y, i) => row(`A${i}`, "pos_y_top", 2310 - y, hole(37, y))),
+    row("B0", "pos_x_far", 539, hole(41, 500)),
+    ...[1, 2].map((i) => row(`D${i}`, "pos_x", 37, hole(37, 800 + i), { tol: "±0.1" })),
+    row("E0", "pos_y", 60, HOLE),
+    row("F0", "dia", 5, hole(37, 900), { text: "Ø5 pin", tol: "" }),
+    ...[1, 2, 3].map((i) => row(`N${i}`, "cc", 32, hole(569, 100 * i))),                 // 3 c/c added
+    ...[1, 2].map((i) => row(`P${i}`, "pos_x_far", 11, hole(569, 100 * i))),             // 2 from the rear edge added
+    row("Q1", "ctq_across", 60, hole(300, 300, 8)),                                      // 1 relation across added
+    row("R1", "dia", 8, hole(300, 301, 8), { tol: "" }),                                 // 1 diameter added
+  ];
+  const d = M.diffDimensionLists(a, b);
+  const lines = M.describeDiffRows(d);
+  assert.deepEqual(lines, [
+    "3 positions now from the top edge",
+    "3 c/c added",
+    "2 positions from the rear edge added",
+    "2 positions from the front edge: ±0.2 → ±0.1",
+    "1 position now from the rear edge",
+    "1 relation across added",
+    "1 diameter added",
+    "1 c/c removed",
+    "1 dimension removed",
+    "Ø5 at (37, 58.5) · from the bottom edge: 58.5 → 60",
+    "1 text changed",
+  ]);
+  for (const l of lines) assert.doesNotMatch(l, /pos_|ctq|_far|weird_new_kind|H\d/, `no key name in "${l}"`);
+  // the cap
+  assert.deepEqual(M.describeDiffRows(d, { max: 3 }), ["3 positions now from the top edge", "3 c/c added", "2 positions from the rear edge added", "and 8 more"]);
+  assert.deepEqual(M.describeDiffRows(M.diffDimensionLists(a, a)), []);
+  assert.deepEqual(M.describeDiffRows(null), []);
+  // a tolerance that appears or goes; texts in the plural; a value on a row with no address
+  const t = M.diffDimensionLists(
+    [row("H1", "cc", 32, hole(1, 2), { tol: "" }), { sheet: 1, feature: "outline", kind: "width", value: 600, text: "600", tol: "" },
+      row("T1", "dia", 5, hole(5, 5), { text: "a" }), row("T2", "dia", 5, hole(5, 6), { text: "a" })],
+    [row("H1", "cc", 32, hole(1, 2), { tol: "±0.05" }), { sheet: 1, feature: "outline", kind: "width", value: 598, text: "598", tol: "" },
+      row("T1", "dia", 5, hole(5, 5), { text: "b" }), row("T2", "dia", 5, hole(5, 6), { text: "b" })]);
+  assert.deepEqual(M.describeDiffRows(t), ["1 c/c: no tolerance → ±0.05", "dimension: 600 → 598", "2 texts changed"]);
+});
+
+test("diffTouchedKeys: the AFTER rows of added, swapped and changed entries, once each", () => {
+  const a = [row("A0", "pos_y", 100, hole(37, 100)), row("D1", "pos_x", 37, hole(37, 801)), row("E0", "pos_y", 58.5, HOLE), row("S", "dia", 5, hole(9, 9))];
+  const b = [row("A0", "pos_y_top", 2210, hole(37, 100)), row("D1", "pos_x", 37, hole(37, 801), { tol: "±0.1" }), row("E0", "pos_y", 60, HOLE),
+    row("S", "dia", 5, hole(9, 9)), row("N1", "cc", 32, hole(569, 100), { sheet: 3 })];
+  assert.deepEqual(M.diffTouchedKeys(M.diffDimensionLists(a, b)), [
+    { sheet: 2, feature: "A0", kind: "pos_y_top" }, { sheet: 3, feature: "N1", kind: "cc" },
+    { sheet: 2, feature: "E0", kind: "pos_y" }, { sheet: 2, feature: "D1", kind: "pos_x" },
+  ]);
+  assert.deepEqual(M.diffTouchedKeys(null), []);
+});
+
+// ---- after review: one added row pairs with one removed row; the edge a kind names follows the datums ----
+test("a swap pairs each added row once: a row that went without a replacement is said removed", () => {
+  // the same hole printed on two sheets before (keys k and k#2), from the other edge on one sheet after
+  const a = [row("H8", "pos_y", 58.5, hole(37, 58.5), { sheet: 1 }), row("H8", "pos_y", 58.5, hole(37, 58.5), { sheet: 2 })];
+  const b = [row("H8", "pos_y_top", 2251.5, hole(37, 58.5), { sheet: 1 })];
+  const d = M.diffDimensionLists(a, b);
+  assert.equal(d.counts.datum_swaps, 1);
+  assert.equal(d.swaps.length, 1);
+  assert.equal(d.counts.added, 1); assert.equal(d.counts.removed, 2);
+  const head = M.describeDiffHead(d);
+  assert.deepEqual(head.map((h) => h.text), ["2 → 1", "0 tolerances changed", "0 values changed", "1 dimension measured from the other edge", "+0 added · 1 removed"]);
+  assert.equal(head[4].warn, true);
+  assert.deepEqual(M.describeDiffRows(d), ["1 position now from the top edge", "1 position from the bottom edge removed"]);
+  // the mirror: one removed, two added
+  const m = M.diffDimensionLists(b, a);
+  assert.equal(m.counts.datum_swaps, 1);
+  assert.deepEqual(M.describeDiffHead(m).map((h) => h.text).slice(3), ["1 dimension measured from the other edge", "+1 added · 0 removed"]);
+  // two and two still pair fully
+  const two = M.diffDimensionLists(a, [...b, row("H8", "pos_y_top", 2251.5, hole(37, 58.5), { sheet: 2 })]);
+  assert.equal(two.counts.datum_swaps, 2);
+  assert.notEqual(two.swaps[0].after, two.swaps[1].after, "never the same added row twice");
+  // the thickness pair the same way
+  const t = M.diffDimensionLists(
+    [row("H3", "pos_t", 9, hole(41, 9, 12, "Y"), { sheet: 1 }), row("H3", "pos_t", 9, hole(41, 9, 12, "Y"), { sheet: 2 })],
+    [row("H3", "pos_t_far", 9, hole(41, 9, 12, "Y"), { sheet: 1 })]);
+  assert.equal(t.counts.face_swaps, 1);
+  assert.deepEqual(M.describeDiffRows(t), ["1 position now from the outside face", "1 position from the inside face removed"]);
+});
+
+test("describeRowKind: the edge follows the list's datums and edge names; a composed render never swaps; no context is as before", () => {
+  // no context: today's words
+  assert.equal(M.describeRowKind("pos_y"), "from the bottom edge");
+  assert.equal(M.describeRowKind("pos_y_top"), "from the top edge");
+  assert.equal(M.describeRowKind("pos_x"), "from the front edge");
+  assert.equal(M.describeRowKind("pos_x_far"), "from the rear edge");
+  assert.equal(M.describeRowKind("nope", { datums: { y: "max" } }), "dimension");
+  // datums at min: the same
+  assert.equal(M.describeRowKind("pos_y", { datums: { x: "min", y: "min" } }), "from the bottom edge");
+  // y = max on a drawing that is not composed: the datum edge is the top
+  assert.equal(M.describeRowKind("pos_y", { datums: { y: "max" } }), "from the top edge");
+  assert.equal(M.describeRowKind("pos_y_top", { datums: { y: "max" } }), "from the bottom edge");
+  // composed: bottom IS the datum edge by definition
+  assert.equal(M.describeRowKind("pos_y", { datums: { y: "max" }, composed: true }), "from the bottom edge");
+  assert.equal(M.describeRowKind("pos_x", { datums: { x: "max" }, composed: true }), "from the front edge");
+  // x never swaps (x = max is refused by the engine where it is not composed)
+  assert.equal(M.describeRowKind("pos_x", { datums: { x: "max" } }), "from the front edge");
+  // an edge's own name wins, on the side the row starts from
+  assert.equal(M.describeRowKind("pos_y", { datums: { y: "max" }, edge_names: { y_max: "hinge edge" } }), "from hinge edge");
+  assert.equal(M.describeRowKind("pos_y_top", { datums: { y: "max" }, edge_names: { y_max: "hinge edge" } }), "from the bottom edge");
+  assert.equal(M.describeRowKind("pos_y_top", { datums: {}, edge_names: { y_max: "hinge edge" } }), "from hinge edge");
+  assert.equal(M.describeRowKind("pos_x_far", { edge_names: { x_max: "rear rail" } }), "from rear rail");
+  // other kinds take no context
+  assert.equal(M.describeRowKind("pos_t_far", { datums: { y: "max" } }), "from the outside face");
+  assert.equal(M.describeRowKind("dia", { datums: { y: "max" } }), "Ø");
+});
+
+test("describeDiffRows words a swap with the datums of the after list", () => {
+  const a = [row("H8", "pos_y", 2118, hole(37, 2118))], b = [row("H8", "pos_y_top", 192, hole(37, 2118))];
+  const d = M.diffDimensionLists(a, b);
+  assert.deepEqual(M.describeDiffRows(d), ["1 position now from the top edge"]);
+  assert.deepEqual(M.describeDiffRows(d, { datums: { y: "max" } }), ["1 position now from the bottom edge"]);
+  assert.deepEqual(M.describeDiffRows(d, { datums: { y: "max" }, composed: true }), ["1 position now from the top edge"]);
+  assert.deepEqual(M.describeDiffRows(d, { edge_names: { y_max: "hinge edge" } }), ["1 position now from hinge edge"]);
+  const added = M.diffDimensionLists([], [row("H9", "pos_y", 10, hole(37, 10))]);
+  assert.deepEqual(M.describeDiffRows(added, { datums: { y: "max" } }), ["1 position from the top edge added"]);
+  assert.deepEqual(M.describeDiffRows(added, { edge_names: { y_min: "floor edge" } }), ["1 position from floor edge added"]);
 });

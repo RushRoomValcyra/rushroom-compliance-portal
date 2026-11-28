@@ -213,13 +213,16 @@ test("the rail: scope row, Ask, the card, Promote wording, the From form, the sw
   assert.match(app, /ops\.length \? \[apply, discard\] : \[discard\]/);
   assert.match(app, /const POS_FORM = \{ pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y" \}/);
   assert.match(app, /field\("From", from\)/);
-  assert.match(app, /measured from the other edge/);
+  // The strip's words moved to the spec core in v478 (describeDiffHead): one implementation for the
+  // drawing surface and a sandbox's Compare.
+  assert.match(read("supabase/functions/_shared/drawing-spec-core.mjs"), /measured from the other edge/);
+  assert.match(app, /core\.describeDiffHead\(core\.diffDimensionLists\(dims, candDims\)\)/);
   assert.match(app, /case "set_sheet_plan": return `sheets from the/);
   // The scope is a ceiling the engineer sets: the callout button is disabled with nothing marked.
   assert.match(app, /if \(k === "callout"\) b\.disabled = !hasSel;/);
   // A datum move prints under the other kind: the touched set keys by the swap pair, and is rebuilt
   // from the pending Patch lines after a reload (proved live 2026-11-27: 10 amber on both panes).
-  assert.match(app, /const drTouchKey = \(r\) => `\$\{r\.sheet\}\|\$\{r\.feature\}\|\$\{String\(r\.kind\)\.replace\(\/\^pos_y_top\$\/, "pos_y"\)\.replace\(\/\^pos_x_far\$\/, "pos_x"\)\}`/);
+  assert.match(app, /const drTouchKey = \(r\) => `\$\{r\.sheet\}\|\$\{r\.feature\}\|\$\{String\(r\.kind\)\.replace\(\/\^pos_y_top\$\/, "pos_y"\)\.replace\(\/\^pos_x_far\$\/, "pos_x"\)\.replace\(\/\^pos_t_far\$\/, "pos_t"\)\}`/);
   assert.match(app, /state\.touched\.add\(drTouchKey\(t\)\)/);
   assert.match(app, /core\.touchedEntities\(pend, dims\)/, "the touched set is rebuilt from the pending lines");
   // A drawing with no accepted patch compares its views/sheets against the empty schema structure, not {}

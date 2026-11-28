@@ -245,18 +245,179 @@ export function partTypeChange(comp, targetId, refType) {
  *  the STEP it drew is the item's, the template body is the pinned version's,
  *  and a PDF plus at least one sheet were uploaded. A failed verify is a
  *  result, not a failure (verify_ok false).
- *  → { error } | { source, verify_ok, verify }. */
-export function sandboxFinishCheck({ result, bodySourceSha, itemCadSha, versionSha, sheets }) {
+ *  Phase 5 (a sandbox's own render, purpose try): `wantTypeSha` is the
+ *  fingerprint of the working copy the item was asked on; a result that does
+ *  not echo it was drawn without the sandbox's rules (a worker from before
+ *  phase 5 ignores the type body) and is refused. A result that carries a
+ *  named failure (the engine's exit 4: no sheet was drawn) skips the sheets
+ *  check and answers failure: true.
+ *  `purpose` the item's: a named failure on any purpose but try is an error
+ *  (the reason in words), never a result.
+ *  → { error } | { source, verify_ok, verify } | { source, verify_ok: false, verify: null, failure: true }. */
+export function sandboxFinishCheck({ result, bodySourceSha, itemCadSha, versionSha, sheets, wantTypeSha, purpose }) {
   const res = result && typeof result === "object" && !Array.isArray(result) ? result : {};
   const hex = (v) => /^[0-9a-f]{64}$/i.test(String(v ?? "")) ? String(v).toLowerCase() : null;
+  if (wantTypeSha) {
+    const echoed = hex(res.type_body_sha256);
+    if (!echoed || echoed !== String(wantTypeSha).toLowerCase()) return { error: SANDBOX_OLD_WORKER_ERROR };
+  }
   const source = hex(res.source_sha256) ?? hex(bodySourceSha);
   if (!source || source !== String(itemCadSha ?? "").toLowerCase()) return { error: "STEP changed while drawing" };
   const specSha = hex(res.spec_sha256) ?? hex(res.spec_body_sha256);
   if (!versionSha || !specSha || specSha !== String(versionSha).toLowerCase()) return { error: "Template changed while drawing" };
+  if (typeof res.failure === "string" && res.failure.trim()) {
+    // Only a sandbox's own render (purpose try) ends as a result without
+    // sheets. A reference render the engine refuses by name FAILS, with the
+    // reason: a done item with no sheets must never stand as the type's
+    // reference or as Compare's saved side.
+    if (purpose !== undefined && purpose !== "try") return { error: String(res.failure).trim().slice(0, 600) };
+    return { source, verify_ok: false, verify: null, failure: true };
+  }
   if (!sheets || !sheets.pdf || !Array.isArray(sheets.pngs) || !sheets.pngs.length) return { error: "No sheets uploaded" };
   const verify = res.verify && typeof res.verify === "object" && !Array.isArray(res.verify) ? res.verify : null;
   const verify_ok = res.verify_ok !== false && !(verify && String(verify.regression ?? "OK").toUpperCase() === "FAIL");
   return { source, verify_ok, verify };
+}
+/** What a sandbox render answers when the worker did not echo the working copy's fingerprint. */
+export const SANDBOX_OLD_WORKER_ERROR = "The worker drew without the sandbox's rules; restart the worker";
+
+// ---------------------------------------------------------------------------
+// Drawing Templates phase 5 — a sandbox's own render (§4.4 Render, Try on)
+// ---------------------------------------------------------------------------
+/** Where a sandbox render stands against the sandbox NOW. `item` the newest
+ *  try item of one part (or null); a done render is fresh only when it was
+ *  drawn from this working copy (request.body_sha256), on this Base version
+ *  (spec_version_id) and from these STEP bytes (cad_sha256).
+ *  → "none" | "queued" | "running" | "fresh" | "stale" | "failed". */
+export function sandboxRenderState(item, { bodySha, baseVersionId, cadSha } = {}) {
+  if (!item || typeof item !== "object") return "none";
+  if (item.status === "queued" || item.status === "running") return item.status;
+  if (["failed", "cancelled", "skipped"].includes(item.status)) return "failed";
+  if (item.status !== "done") return "none";
+  const low = (v) => String(v ?? "").toLowerCase();
+  const same = !!bodySha && low(item.request && item.request.body_sha256) === low(bodySha)
+    && !!baseVersionId && item.spec_version_id === baseVersionId
+    && !!cadSha && low(item.cad_sha256) === low(cadSha);
+  return same ? "fresh" : "stale";
+}
+
+/** The render of one part the page reads, out of that part's try items
+ *  NEWEST FIRST. An item that never drew (cancelled; skipped because the
+ *  sandbox moved on before the worker took it) or that failed for another
+ *  working copy must not hide a render that matches the sandbox as it is now:
+ *  the newest item that is queued, running, fresh, or a failed attempt at
+ *  THIS working copy (same rules, Base and STEP) is the answer; when there is
+ *  none, the newest item that is not cancelled, as it stands. → item | null. */
+export function pickSandboxRender(items, { bodySha, baseVersionId, cadSha } = {}) {
+  const rows = (Array.isArray(items) ? items : []).filter((it) => it && typeof it === "object" && it.status !== "cancelled");
+  if (!rows.length) return null;
+  const low = (v) => String(v ?? "").toLowerCase();
+  const mine = (it) => !!bodySha && low(it.request && it.request.body_sha256) === low(bodySha)
+    && !!baseVersionId && it.spec_version_id === baseVersionId
+    && !!cadSha && low(it.cad_sha256) === low(cadSha);
+  for (const it of rows) {
+    const state = sandboxRenderState(it, { bodySha, baseVersionId, cadSha });
+    if (state === "queued" || state === "running" || state === "fresh") return it;
+    if (it.status === "failed" && mine(it)) return it;
+  }
+  return rows[0];
+}
+
+/** Compare's saved side (§4.4): out of a type's done reference items NEWEST
+ *  FIRST, the first that left sheets — it has a job, is not a named failure and
+ *  holds a PDF. A phase 1 item has no verdict but has its sheets. → item | null. */
+export function pickSavedRender(items) {
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || typeof it !== "object" || it.status !== "done" || !it.job_id) continue;
+    const sum = it.summary && typeof it.summary === "object" ? it.summary : null;
+    if (!sum || sum.verdict === "failure") continue;
+    if (!sum.artifacts || typeof sum.artifacts !== "object" || !sum.artifacts.pdf) continue;
+    return it;
+  }
+  return null;
+}
+
+/** Compare's two sides may be diffed only when they are drawn on the SAME Base
+ *  version and both dimension lists were read (null = not read; [] is a list).
+ *  → { diff: true } | { diff: false, rows_missing: "saved" | "sandbox" | "both" | null }. */
+export function compareSides({ savedRows, sandboxRows, savedBaseId, sandboxBaseId } = {}) {
+  const a = Array.isArray(savedRows), b = Array.isArray(sandboxRows);
+  if (!a || !b) return { diff: false, rows_missing: !a && !b ? "both" : !a ? "saved" : "sandbox" };
+  if (!savedBaseId || !sandboxBaseId || savedBaseId !== sandboxBaseId) return { diff: false, rows_missing: null };
+  return { diff: true };
+}
+
+/** What the engine resolved and did not draw, by its property, in words. */
+const NOT_DRAWN_WORDS = Object.freeze({
+  across: "across", up: "up", thickness: "thickness", cc: "c/c", "cc.must": "c/c shall be", callout: "name",
+  "tol.pos": "position tolerance", "tol.cc": "c/c tolerance", "tol.dia": "diameter tolerance", "tol.depth": "depth tolerance",
+  relation: "relation", "relation.none": "relation",
+});
+export const SUMMARY_MAX_RULES = 60;
+export const SUMMARY_MAX_LINES = 40;
+export const SUMMARY_MAX_TEXT = 300;
+
+/** The short form of a sandbox render's result the item stores (the engine's
+ *  full `rules`, with places, taken and pairs, stays on the job's result).
+ *  Every key tolerates its absence: a render with no rule keys gives rules []
+ *  and nulls. verdict: "failure" (a named failure, no sheets) | "pass" | "fail". */
+export function sandboxRenderSummary(result) {
+  const res = plainObj(result) ? result : {};
+  const text = (v) => String(v ?? "").slice(0, SUMMARY_MAX_TEXT);
+  const lines = (v) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x.trim()).slice(0, SUMMARY_MAX_LINES).map(text);
+  const int = (v) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
+  const failure = typeof res.failure === "string" && res.failure.trim() ? text(res.failure.trim()) : null;
+  const verify = plainObj(res.verify) ? res.verify : null;
+  const verify_ok = !failure && res.verify_ok !== false && !(verify && String(verify.regression ?? "OK").toUpperCase() === "FAIL");
+  const rules = (Array.isArray(res.rules) ? res.rules : []).filter(plainObj).slice(0, SUMMARY_MAX_RULES).map((r) => ({
+    id: r.id != null ? String(r.id).slice(0, 40) : null,
+    name: r.name != null ? String(r.name).slice(0, 80) : null,
+    level: r.level != null ? String(r.level).slice(0, 20) : null,
+    count: int(r.count) ?? (Array.isArray(r.taken) ? r.taken.length : 0),
+    at_least: int(r.at_least) ?? 0,
+    short: r.short === true,
+  }));
+  const nameOf = (id) => (rules.find((r) => r.id === id) || {}).name || "Base default";
+  const n = (v) => (Array.isArray(v) ? v.length : int(v) ?? 0);
+  const edges = plainObj(res.edges) ? (() => {
+    const e = {};
+    for (const k of ["front", "rear", "bottom", "top", "inside", "outside", "error"]) e[k] = res.edges[k] != null ? text(res.edges[k]) : null;
+    // How each edge was found, in the engine's words ("most blind holes · 48 / 0").
+    const reads = plainObj(res.edges.reads) ? res.edges.reads : null;
+    e.reads = reads ? Object.fromEntries(["front", "bottom", "inside"].filter((k) => reads[k] != null).map((k) => [k, text(reads[k])])) : null;
+    return e;
+  })() : null;
+  const layout = plainObj(res.layout) ? {
+    sheets: (Array.isArray(res.layout.sheets) ? res.layout.sheets : []).filter(plainObj).slice(0, 50)
+      .map((x) => ({ sheet: int(x.sheet), fits: x.fits !== false })),
+    overlaps: n(res.layout.overlaps),
+  } : null;
+  return {
+    verdict: failure ? "failure" : verify_ok ? "pass" : "fail",
+    verify_ok, verify, pages: int(res.pages),
+    failure, failure_kind: failure && res.failure_kind != null ? String(res.failure_kind).slice(0, 40) : null,
+    rules,
+    base_default: Array.isArray(res.base_default) ? res.base_default.length : int(res.base_default),
+    rule_findings: lines(res.rule_findings),
+    overlaps: (Array.isArray(res.overlaps) ? res.overlaps : []).filter(plainObj).slice(0, SUMMARY_MAX_LINES)
+      .map((o) => ({ hole: o.hole != null ? String(o.hole).slice(0, 40) : null, rules: (Array.isArray(o.rules) ? o.rules : []).slice(0, 10).map((x) => String(x).slice(0, 40)) })),
+    lost_partners: (Array.isArray(res.lost_partners) ? res.lost_partners : []).filter(plainObj).slice(0, SUMMARY_MAX_LINES)
+      .map((x) => ({ rule: x.rule ?? null, to: x.to ?? null, n: int(x.n) ?? 0, drawn_cc: int(x.drawn_cc) ?? 0, text: text(x.text) })),
+    not_drawn_yet: (Array.isArray(res.not_drawn_yet) ? res.not_drawn_yet : []).filter(plainObj).slice(0, SUMMARY_MAX_LINES).map((x) => {
+      const holes = n(x.holes);
+      const what = NOT_DRAWN_WORDS[String(x.property)] || "measure";
+      const reason = text(x.reason);
+      return {
+        rule: x.rule ?? null, name: nameOf(x.rule), what, holes, reason,
+        text: text(`${nameOf(x.rule)} · ${what} · ${holes} ${holes === 1 ? "hole" : "holes"}${reason ? `: ${reason}` : ""}`),
+      };
+    }),
+    edges, layout,
+    rule_rows_mismatches: plainObj(res.rule_rows) ? n(res.rule_rows.mismatches) : 0,
+    shall_be_findings: lines(plainObj(res.shall_be) ? res.shall_be.findings : null),
+    misprints: n(res.misprints),
+    type_body_sha256: hex64(res.type_body_sha256),
+  };
 }
 
 // ---------------------------------------------------------------------------

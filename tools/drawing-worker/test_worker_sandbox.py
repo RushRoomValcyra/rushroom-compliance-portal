@@ -7,6 +7,12 @@ Standard library only. No network, no portal, no real drawset: the portal is a
 recorder, the STEP is a file:// URL, the YAML writer is json.dumps and drawset
 is a small script that writes a PDF, a PNG, the sidecars and a DRAWSET_SUMMARY
 line, then exits with FAKE_DRAWSET_EXIT (0 or 3).
+
+Phase 5 (a sandbox's own render, DRAWING_TEMPLATES.md §4.4, §5.3): the fake
+engine takes --type, echoes the sha256 of the file's BYTES as type_body_sha256
+and adds the per-rule keys; FAKE_DRAWSET_EXIT=4 is the engine's named failure
+(a summary with `failure`, nothing written). It leaves what it was run with in
+seen.json beside itself. The real engine: test_worker_type.py.
 """
 from __future__ import annotations
 
@@ -32,6 +38,20 @@ FAKE_DRAWSET = textwrap.dedent('''
     sha = hashlib.sha256(open(step, "rb").read()).hexdigest()
     name = spec["set_name"]
     code = int(os.environ.get("FAKE_DRAWSET_EXIT", "0"))
+    type_path = sys.argv[sys.argv.index("--type") + 1] if "--type" in sys.argv else None
+    type_raw = open(type_path, "rb").read() if type_path else None
+    type_sha = os.environ.get("FAKE_TYPE_ECHO") or (hashlib.sha256(type_raw).hexdigest() if type_raw is not None else None)
+    json.dump({"argv": sys.argv[1:], "type_path": type_path, "type_hex": type_raw.hex() if type_raw is not None else None},
+              open("seen.json", "w"))
+    if code == 4:
+        why = "cannot tell the inside face: 40 / 38"
+        print("EDGES FAILED: " + why)
+        print("=== FAIL ===")
+        if not os.environ.get("FAKE_NO_SUMMARY"):
+            print("DRAWSET_SUMMARY " + json.dumps({"pass": False, "failure": why, "failure_kind": "edges", "edges": {"error": why},
+                                                   "rule_findings": [why], "type_body_sha256": type_sha}, sort_keys=True))
+        sys.stderr.write("Traceback: something long\\n")
+        sys.exit(4)
     pdf = os.path.join(out, "VALCYRA_Rev%s_%s.pdf" % (spec["issue"], name))
     open(pdf, "wb").write(b"%PDF-1.4 /Type /Page /Type /Page")
     json.dump({"dimension_list_sha256": "d" * 64, "geometry_sha256": "g" * 64,
@@ -42,12 +62,30 @@ FAKE_DRAWSET = textwrap.dedent('''
     ok = code == 0
     summary = {"pass": ok, "regression": "OK" if ok else "FAIL",
                "round_trip": {"n": 10, "mismatches": 0 if ok else 2}, "completeness_missing": [], "wall_flags": []}
+    if type_raw is not None:
+        finding = os.environ.get("FAKE_RULE_FINDING")
+        summary.update({
+            "type_body_sha256": type_sha,
+            "rules": [{"id": "r_pinfront", "name": "Pin pairs, front", "level": "type", "count": 8, "at_least": 2, "short": bool(finding),
+                       "taken": ["H22", "H23"], "places": [], "pairs": [["H23", "H22"]]}],
+            "base_default": 19, "base_default_holes": ["H1"], "rule_findings": [finding] if finding else [],
+            "overlaps": [], "lost_partners": [], "not_drawn_yet": [],
+            "edges": {"front": "x_min", "rear": "x_max", "bottom": "y_min", "top": "y_max", "inside": "z_max", "outside": "z_min"},
+            "layout": {"sheets": [{"sheet": 2, "fits": True}], "overlaps": []}, "bands_moved": [],
+            "rule_rows": {"n": 12, "mismatches": []}, "shall_be": {"rules": 0, "findings": []}, "misprints": []})
+        if finding:
+            summary.update({"regression": "OK", "round_trip": {"n": 10, "mismatches": 0}})
     print("PDF: " + pdf)
     print("DRAWSET_SUMMARY " + json.dumps(summary, sort_keys=True))
     sys.exit(code)
 ''')
 
 SPEC_BODY = json.dumps({"template": "flat_panel", "sheets": [{"views": ["front"]}]}, sort_keys=True, separators=(",", ":"))
+# A sandbox's working copy as the portal sends it: a canonical JSON string. The "Ø" and the 32.0-free numbers are
+# there to catch a worker that re-serialises it (json.dumps would write \u00d8 and other separators).
+TYPE_BODY = ('{"edges":{"bottom":{"test":"as_modelled"},"front":{"test":"as_modelled"},"inside":{"test":"most_blind"}},'
+             '"rules":[{"at_least":2,"id":"r_pinfront","measure":{"across":"front","cc":{"dir":"up","must":"can","pitch":32}},'
+             '"name":"Pin pairs Ø5, front","select":[{"D":5,"t":"dia"}]}]}')
 
 
 class FakePortal:
@@ -103,8 +141,20 @@ class SandboxTest(unittest.TestCase):
 
     def tearDown(self):
         worker.dump_yaml, worker.put_file, worker.tempfile.mkdtemp = self._saved
-        os.environ.pop("FAKE_DRAWSET_EXIT", None)
+        for k in ("FAKE_DRAWSET_EXIT", "FAKE_TYPE_ECHO", "FAKE_RULE_FINDING", "FAKE_NO_SUMMARY"):
+            os.environ.pop(k, None)
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def seen(self) -> dict:
+        """What the fake engine was run with (it writes seen.json in its folder)."""
+        with open(os.path.join(self.drawset_dir, "seen.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def typed(self, **over) -> dict:
+        """The poll fields of a sandbox's own render: the working copy as a string and its fingerprint."""
+        j = {"purpose": "try", "type_body": TYPE_BODY, "type_body_sha256": worker.sha256_text(TYPE_BODY)}
+        j.update(over)
+        return j
 
     def job(self, **over) -> dict:
         j = {"id": "11111111-2222-3333-4444-555555555555", "mode": "sandbox", "template_item_id": "ITEM",
@@ -193,6 +243,208 @@ class SandboxTest(unittest.TestCase):
         p = self.run_sandbox(3)
         self.assertIn("PNG", p.finish()["error"])
         self.assertNotIn(("upload", "running"), p.steps())
+
+    # ---- phase 5: a sandbox's own render (the type body) ------------------------------------------------------
+
+    def test_no_type_body_runs_exactly_todays_command(self):
+        p = self.run_sandbox(0, purpose="reference", type_body=None, type_body_sha256=None)
+        argv = self.seen()["argv"]
+        # what follows "python drawset.py": <temp spec> --out <dir> --png <dir>, as before phase 5
+        self.assertEqual(len(argv), 5)
+        self.assertTrue(argv[0].endswith("flat_panel.yaml"))
+        self.assertEqual([argv[1], argv[3]], ["--out", "--png"])
+        self.assertNotIn("--type", argv)
+        r = p.finish()["result"]
+        self.assertNotIn("type_body_sha256", r)
+        self.assertNotIn("rules", r)
+
+    def test_type_body_is_written_as_received_outside_specs_and_passed_as_type(self):
+        p = self.run_sandbox(0, **self.typed())
+        seen = self.seen()
+        argv = seen["argv"]
+        self.assertEqual(argv[-2], "--type")
+        self.assertEqual([argv[1], argv[3]], ["--out", "--png"])
+        self.assertEqual(len(argv), 7, "the command is today's plus --type <file>, nothing else")
+        self.assertNotIn("--no-regression", argv)
+        self.assertNotIn("--plan-out", argv)
+        path = seen["type_path"]
+        self.assertEqual(os.path.basename(path), "type.json")
+        job_tmp = os.path.realpath(self.made[-1])
+        self.assertEqual(os.path.dirname(os.path.realpath(path)), job_tmp, "in the job's temp folder")
+        specs = os.path.realpath(worker.specs_dir(self.cfg))
+        self.assertFalse(os.path.realpath(path).startswith(specs + os.sep), "never under specs/")
+        self.assertFalse(os.path.exists(specs), "nothing was written to specs/")
+        self.assertEqual(bytes.fromhex(seen["type_hex"]), TYPE_BODY.encode("utf-8"), "byte for byte the poll's string")
+        self.assertIn("Ø".encode("utf-8"), bytes.fromhex(seen["type_hex"]))
+        fin = p.finish()
+        self.assertNotIn("error", fin)
+        r = fin["result"]
+        self.assertEqual(r["type_body_sha256"], worker.sha256_text(TYPE_BODY))
+        for k in worker.RULE_SUMMARY_KEYS:
+            self.assertIn(k, r)
+        self.assertEqual(r["rules"][0]["count"], 8)
+        self.assertEqual(r["rules"][0]["pairs"], [["H23", "H22"]], "the full rules travel in the finish result")
+        self.assertEqual(r["base_default"], 19)
+        self.assertIs(r["verify_ok"], True)
+        self.assertTrue(fin["storage_path"].endswith("/sandbox.pdf"))
+        verify = [k for a, k in p.calls if a == "reportDrawingRenderStep" and k["key"] == "verify" and k["status"] == "passed"][0]
+        self.assertEqual({k: verify["data"][k] for k in ("rules", "base_default", "findings")}, {"rules": 1, "base_default": 19, "findings": 0})
+        self.assertNotIn("places", json.dumps(verify["data"]), "the step data carries counts, not the rules")
+        render = [k for a, k in p.calls if a == "reportDrawingRenderStep" and k["key"] == "render" and k["status"] == "passed"][0]
+        self.assertEqual(render["data"]["type_body_sha256"], worker.sha256_text(TYPE_BODY))
+        self.assertFalse(os.path.exists(job_tmp), "the temp folder (and the type body in it) is removed after the job")
+
+    def test_wrong_fingerprint_fails_before_drawset_runs(self):
+        p = self.run_sandbox(0, **self.typed(type_body_sha256="0" * 64))
+        self.assertEqual(p.finish()["error"], "type body differs from its fingerprint")
+        self.assertFalse(os.path.exists(os.path.join(self.drawset_dir, "seen.json")), "drawset did not run")
+        self.assertNotIn(("verify", "running"), p.steps())
+        self.assertNotIn("drawingRenderUploadUrl", p.actions())
+
+    def test_type_body_that_is_not_an_object_fails_before_drawset_runs(self):
+        body = "[1,2]"
+        p = self.run_sandbox(0, **self.typed(type_body=body, type_body_sha256=worker.sha256_text(body)))
+        self.assertEqual(p.finish()["error"], "type body is not a JSON object")
+        self.assertFalse(os.path.exists(os.path.join(self.drawset_dir, "seen.json")))
+
+    def test_engine_echoing_another_fingerprint_fails(self):
+        os.environ["FAKE_TYPE_ECHO"] = "f" * 64
+        p = self.run_sandbox(0, **self.typed())
+        self.assertEqual(p.finish()["error"], "the engine drew another type body")
+        self.assertNotIn(("upload", "running"), p.steps())
+        self.assertNotIn("drawingRenderUploadUrl", p.actions())
+
+    def test_exit_4_in_a_sandbox_is_a_result_with_no_file(self):
+        p = self.run_sandbox(4, **self.typed())
+        self.assertEqual(p.steps(), [("download", "running"), ("download", "passed"), ("render", "running"),
+                                     ("render", "failed"), ("verify", "skipped"), ("upload", "skipped")])
+        failed = [k for a, k in p.calls if a == "reportDrawingRenderStep" and k["status"] == "failed"][0]
+        self.assertEqual(failed["detail"], "cannot tell the inside face: 40 / 38")
+        self.assertNotIn("drawingRenderUploadUrl", p.actions())
+        self.assertNotIn("docUploadUrl", p.actions())
+        self.assertEqual(self.puts, [], "nothing was uploaded")
+        self.assertEqual(p.actions().count("finishDrawingRender"), 1)
+        fin = p.finish()
+        self.assertNotIn("error", fin)
+        for k in ("storage_path", "file_name", "sha256"):
+            self.assertNotIn(k, fin)
+        self.assertEqual(fin["source_sha256"], self.step_sha)
+        r = fin["result"]
+        self.assertEqual(sorted(r), sorted(["failure", "failure_kind", "rule_findings", "edges", "type_body_sha256", "spec_sha256",
+                                            "spec_body_sha256", "source_sha256", "drawset_version", "verify_ok", "artifacts"]))
+        self.assertEqual(r["failure"], "cannot tell the inside face: 40 / 38")
+        self.assertEqual(r["failure_kind"], "edges")
+        self.assertEqual(r["rule_findings"], ["cannot tell the inside face: 40 / 38"])
+        self.assertEqual(r["edges"], {"error": "cannot tell the inside face: 40 / 38"})
+        self.assertEqual(r["type_body_sha256"], worker.sha256_text(TYPE_BODY))
+        self.assertEqual(r["spec_sha256"], worker.sha256_text(SPEC_BODY))
+        self.assertEqual(r["spec_body_sha256"], worker.sha256_text(SPEC_BODY))
+        self.assertEqual(r["source_sha256"], self.step_sha)
+        self.assertIs(r["verify_ok"], False)
+        self.assertIsNone(r["artifacts"])
+        self.assertFalse(os.path.exists(self.made[-1]), "the temp folder is removed")
+
+    def test_exit_4_echoing_another_fingerprint_is_an_error_not_a_result(self):
+        os.environ["FAKE_TYPE_ECHO"] = "f" * 64
+        p = self.run_sandbox(4, **self.typed())
+        self.assertEqual(p.finish()["error"], "the engine drew another type body")
+
+    def test_exit_4_on_a_reference_render_fails_with_the_reason_and_no_result(self):
+        # No type body: the reference on the Base alone. A named failure there is an
+        # ERROR in words (the item fails), never a done result without sheets.
+        p = self.run_sandbox(4)
+        self.assertEqual(p.actions().count("finishDrawingRender"), 1)
+        fin = p.finish()
+        self.assertEqual(fin["error"], "cannot tell the inside face: 40 / 38")
+        self.assertNotIn("result", fin)
+        self.assertNotIn("Traceback", fin["error"])
+        self.assertNotIn("drawingRenderUploadUrl", p.actions())
+        self.assertEqual(self.puts, [], "nothing was uploaded")
+
+    def test_exit_4_in_mode_issue_is_an_error_in_words(self):
+        os.environ["FAKE_DRAWSET_EXIT"] = "4"
+        p = FakePortal()
+        worker.run_job(self.job(mode="issue", title_block={"drawing_number": "DRW-0001", "issue": "A", "title": "T"}), p, self.cfg)
+        self.assertEqual(p.finish()["error"], "cannot tell the inside face: 40 / 38")
+        self.assertNotIn("Traceback", p.finish()["error"])
+        self.assertNotIn(("verify", "running"), p.steps())
+        self.assertNotIn("drawingRenderUploadUrl", p.actions())
+
+    def test_exit_4_without_a_summary_fails_with_todays_tail(self):
+        os.environ["FAKE_NO_SUMMARY"] = "1"
+        p = self.run_sandbox(4, **self.typed())
+        self.assertTrue(p.finish()["error"].startswith("drawset exit 4: "))
+
+    def test_exit_3_with_a_type_uploads_and_the_reason_is_the_rule_finding(self):
+        os.environ["FAKE_RULE_FINDING"] = "Pin pairs, front: found 8, at least 99"
+        p = self.run_sandbox(3, **self.typed())
+        steps = p.steps()
+        self.assertIn(("verify", "failed"), steps)
+        self.assertIn(("upload", "passed"), steps)
+        failed = [k for a, k in p.calls if a == "reportDrawingRenderStep" and k["key"] == "verify" and k["status"] == "failed"][0]
+        self.assertEqual(failed["detail"], "Pin pairs, front: found 8, at least 99")
+        fin = p.finish()
+        self.assertNotIn("error", fin)
+        r = fin["result"]
+        self.assertIs(r["verify_ok"], False)
+        self.assertEqual(r["rule_findings"], ["Pin pairs, front: found 8, at least 99"])
+        self.assertIs(r["rules"][0]["short"], True)
+        self.assertTrue(r["artifacts"]["pngs"])
+        self.assertEqual(r["type_body_sha256"], worker.sha256_text(TYPE_BODY))
+
+    def test_type_body_on_an_issue_job_is_refused_at_claim(self):
+        p = FakePortal()
+        worker.run_job(self.job(mode="issue", title_block={"drawing_number": "DRW-0001", "issue": "A", "title": "T"}, **self.typed()),
+                       p, self.cfg)
+        self.assertEqual(p.actions(), ["finishDrawingRender"])
+        self.assertEqual(p.finish()["error"], "Only a sandbox takes a type body")
+
+    def test_type_body_that_is_not_a_string_is_refused_at_claim(self):
+        p = self.run_sandbox(0, **self.typed(type_body=json.loads(TYPE_BODY)))
+        self.assertEqual(p.actions(), ["finishDrawingRender"])
+        self.assertEqual(p.finish()["error"], "Type body without its fingerprint")
+
+    def test_type_body_without_its_fingerprint_is_refused_at_claim(self):
+        for sha in (None, "", "null"):
+            p = self.run_sandbox(0, **self.typed(type_body_sha256=sha))
+            self.assertEqual(p.actions(), ["finishDrawingRender"])
+            self.assertEqual(p.finish()["error"], "Type body without its fingerprint")
+
+    def test_claim_line_names_the_type(self):
+        line = worker.claim_line(self.job(**self.typed()), "sandbox")
+        self.assertIn(" + type %s" % worker.sha256_text(TYPE_BODY)[:8], line)
+        self.assertNotIn(" + type", worker.claim_line(self.job(), "sandbox"))
+
+
+class SummaryReasonTest(unittest.TestCase):
+    """_summary_reason: the one line shown for a failed verdict; what a type's rules add comes before the regression line."""
+    BASE = {"round_trip": {"n": 10, "mismatches": 0}, "completeness_missing": [], "duplicate_callouts": {}, "fusion": [], "regression": "OK"}
+
+    def test_the_first_rule_finding(self):
+        s = dict(self.BASE, rule_findings=["Pin pairs, front: found 8, at least 99", "another"], regression="FAIL")
+        self.assertEqual(worker._summary_reason(s), "Pin pairs, front: found 8, at least 99")
+
+    def test_rows_that_differ_from_what_the_rules_resolve(self):
+        self.assertEqual(worker._summary_reason(dict(self.BASE, rule_rows={"n": 9, "mismatches": ["ROW a", "ROW b"]})),
+                         "2 rows differ from what the rules resolve")
+        self.assertEqual(worker._summary_reason(dict(self.BASE, rule_rows={"n": 9, "mismatches": ["ROW a"]})),
+                         "1 row differs from what the rules resolve")
+
+    def test_shall_be_and_misprints(self):
+        self.assertEqual(worker._summary_reason(dict(self.BASE, shall_be={"rules": 1, "findings": ["Sixes: c/c 32 not met"]})),
+                         "Sixes: c/c 32 not met")
+        self.assertEqual(worker._summary_reason(dict(self.BASE, misprints=[{}, {}, {}])), "3 misprints")
+        self.assertEqual(worker._summary_reason(dict(self.BASE, misprints=[{}])), "1 misprint")
+
+    def test_order_and_the_lines_from_before(self):
+        self.assertEqual(worker._summary_reason(dict(self.BASE, round_trip={"n": 10, "mismatches": 2}, rule_findings=["x"])),
+                         "round trip: 2 of 10 dimensions differ from the STEP", "the round trip still comes first")
+        self.assertEqual(worker._summary_reason(dict(self.BASE, rule_findings=["x"], rule_rows={"mismatches": ["r"]}, misprints=[{}])), "x")
+        self.assertEqual(worker._summary_reason(dict(self.BASE, regression="FAIL")),
+                         "regression: the same STEP rendered twice gave different dimension lists")
+        self.assertEqual(worker._summary_reason(dict(self.BASE)), "verification failed")
+        self.assertEqual(worker._summary_reason(dict(self.BASE, rule_findings=[], rule_rows={"mismatches": []}, shall_be={"findings": []},
+                                                     misprints=[])), "verification failed")
 
 
 if __name__ == "__main__":

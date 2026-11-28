@@ -22,6 +22,7 @@ import { json } from "../../_shared/http.ts";
 import {
   SPEC_VOCAB, OPS, OP_LEVEL, LEVELS, REFUSAL_CATEGORIES, LIVES_IN, TOLERANCE_KINDS, OVERRIDE_KINDS, POS_OVERRIDE_KINDS,
   VIEW_KIND_REQUIRED, levelOf, validateOps, isBareNumber,
+  liveHead, chainTail, onVersionId, headVersionId,
 } from "../../_shared/drawing-spec-core.mjs";
 
 type Ctx = {
@@ -85,7 +86,7 @@ ${vocabularyCard()}
 HOUSE RULES THAT BIND THE SPEC
 - No value may be typed into the spec. drawset prints what it measures in the STEP. A request to change a printed number ("make the 37 a 38", "move the hole") is a CAD change: refuse with category not_in_step, lives_in STEP.
 - A tolerance sits on the dimension (override_dimension with tol) or on a kind (set_tolerance). A per-hole POSITION tolerance does not exist: hole_position is one tolerance per drawing (needs_code, drawset.py face_sheet).
-- A per-dimension DATUM exists: override_dimension kind pos_x or pos_y with from: min | max names the edge that one hole is measured from (drawset then prints it as pos_x_far / pos_y_top). "In general" (every hole) is set_datum axis side, and set_from_top_rule within for the band near the top edge.
+- A per-dimension DATUM exists: override_dimension kind pos_x or pos_y with from: min | max names the edge that one hole is measured from (drawset then prints it as pos_x_far / pos_y_top; through the thickness the two row kinds are pos_t, from the inside face, and pos_t_far, from the outside face; a relation's row is ctq in height or ctq_across). "In general" (every hole) is set_datum axis side, and set_from_top_rule within for the band near the top edge.
 - Sheet order: set_sheet_plan face_order bottom_up numbers the face sheets from the bottom band up (top_down is the house default). Do NOT express this as set_sheet y_range ops.
 - A hole dimensioned centre-to-centre (a pair, kind cc) or a CTQ end carries a RELATION, not a datum: a datum ask on it is a refusal, category relation, lives_in drawset.py.
 - A PAIR rule (add_pair {D, cc}) dimensions two holes of one class centre-to-centre. It covers both places such holes sit: holes of class D in one column on a face, AND holes of class D along one edge (edge-view holes, drilled into the edge). D is the hole class (the diameter printed on the rows); cc is the distance between the two hole centres, read from the marked rows' addresses (the difference of their positions along the column or along the edge) or from a printed c/c row — a selector for the pair, not a typed value. "Make this a c/c" / "dimension these centre-to-centre" on two marked holes of one class (face or edge) → add_pair {D, cc}. If the marked rows hold holes of two classes, or more than two positions and the request does not say which two, ask a question and propose nothing. remove_pair {D, cc} takes a pair rule away.
@@ -261,24 +262,31 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
   // ---- what governs the drawing -------------------------------------------
   const { data: drawing } = await tdb("drawings").select("id, drawing_number, title, render_spec, current_revision_id, spec_patch_id").eq("id", drawing_id).maybeSingle();
   if (!drawing) return json({ error: "Drawing not found" }, 404);
-  const { data: patches } = await tdb("drawing_spec_patches").select("id, seq, patch, spec_version_id, status, origin, operations")
+  const { data: patches } = await tdb("drawing_spec_patches").select("id, seq, patch, spec_version_id, status, origin, operations, created_at")
     .eq("drawing_id", drawing_id).order("seq", { ascending: true });
   const chain: any[] = patches || [];
-  const latest = chain.length ? chain[chain.length - 1] : null;
+  // Live head and On (DRAWING_TEMPLATES §7; the same helpers portal-api reads):
+  // the proposal is made against what the next change builds on — the newest
+  // row that is not discarded or failed — never against a dead tail. The seq
+  // the page is told is the chain's tail (any status), as Apply numbers it.
+  const tail = chainTail(chain);
   const { data: rev } = drawing.current_revision_id
-    ? await tdb("drawing_revisions").select("id, revision, status, render_job_id, spec_version_id").eq("id", drawing.current_revision_id).maybeSingle()
+    ? await tdb("drawing_revisions").select("id, revision, status, render_job_id, spec_version_id, created_at").eq("id", drawing.current_revision_id).maybeSingle()
     : { data: null };
-  let versionId: string | null = latest?.spec_version_id ?? rev?.spec_version_id ?? null;
   let job: any = null;
   if (rev?.render_job_id) {
     const { data: j } = await tdb("drawing_render_jobs").select("id, result, spec_version_id").eq("id", rev.render_job_id).maybeSingle();
     job = j || null;
-    if (!versionId && job?.spec_version_id) versionId = job.spec_version_id;
   }
-  if (!versionId && drawing.render_spec) {
+  const accepted = drawing.spec_patch_id ? chain.find((p) => p.id === drawing.spec_patch_id) || null : null;
+  // The live head of the CURRENT issue: a step left open on an earlier issue is not built on.
+  const head = liveHead(chain, { accepted, since: rev?.created_at ?? null });
+  let onId: string | null = onVersionId({ revision: rev, accepted, jobVersionId: job?.spec_version_id ?? null });
+  if (!onId && drawing.render_spec) {
     const { data: cat } = await tdb("drawing_render_specs").select("current_version_id").eq("name", drawing.render_spec).maybeSingle();
-    versionId = cat?.current_version_id ?? null;
+    onId = onVersionId({ revision: rev, accepted, catalogueVersionId: cat?.current_version_id ?? null });
   }
+  const versionId: string | null = headVersionId({ head, on: onId });
   const { data: version } = versionId
     ? await tdb("drawing_spec_versions").select("id, name, version, kind, body").eq("id", versionId).maybeSingle()
     : { data: null };
@@ -292,7 +300,7 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
 
   // ---- the user block --------------------------------------------------------
   const bodyKeys = ["tolerances", "datums", "plan", "edge_names", "edge_band", "features", "pairs", "ctq"];
-  const patchNow = latest?.patch || {};
+  const patchNow = head?.patch || {};
   const region = selection.region_model && typeof selection.region_model === "object" ? selection.region_model : null;
   const recentWords = (recent || []).map((t: any) => {
     const ops = Array.isArray(t.proposal?.operations) ? t.proposal.operations.map((o: any) => o.op).join(", ") : "";
@@ -302,7 +310,7 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
     `DRAWING: ${drawing.drawing_number} — ${drawing.title || ""} · Issue ${rev?.revision || "?"} (${rev?.status || "draft"})`,
     `SCOPE CHOSEN BY THE ENGINEER: ${scope}`,
     `TEMPLATE ${version.name} v${version.version} (${version.kind}):\n${JSON.stringify(pick(version.body, bodyKeys))}`,
-    `PATCH NOW (seq ${latest?.seq ?? 0}):\n${JSON.stringify(pick(patchNow, [...bodyKeys, "overrides"]))}`,
+    `PATCH NOW (seq ${tail?.seq ?? 0}):\n${JSON.stringify(pick(patchNow, [...bodyKeys, "overrides"]))}`,
     `SHEETS:\n${sheetSummary(dims)}`,
     `PART:\n${partSummary(dims)}`,
     entities.length ? `MARKED ROWS (${entities.length}):\n${entities.map(rowWords).join("\n")}` : "MARKED ROWS: none",

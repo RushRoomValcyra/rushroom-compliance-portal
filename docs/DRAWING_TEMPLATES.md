@@ -4,8 +4,9 @@
 is built and live (0070, v476). Phase 2 (rules he can see: sandboxes, rules by hand and by mark,
 the catch as rings and counts) is live (0071, v477). Phase 3 (Engine I: the resolution pass, the
 adapter, composition) is built 2026-11-28 in fusion_scripts (1b31ff9). Phase 4 (Engine II: the sheet
-draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185), grooves excepted; phases 5-9 are
-not built.** It
+draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185), grooves excepted. Phase 5 (the
+sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is built 2026-11-28 in the portal and the
+worker (0072, v478), not yet deployed; phases 6-9 are not built.** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -21,8 +22,8 @@ counts on Left Rev B (8, 9, 9, 4, 3, 1, 2, base default 19), pinned in `proofs/r
 commit does not empty it. (3) Only holes are selected; grooves, pockets and the CTQ relation
 (rules 8 and 9) wait. (4) An edge hole is ringed and marked at its mouth on the face view, not on
 its callout or edge view. (5) A type has no saved version until phase 6, so the saved view shows
-no rules and the Takes column has no `old → new`. (6) Compare, Render, Decide, Bring up and Ask
-are phases 5-7.
+no rules and the Takes column has no `old → new`. (6) Decide and Ask are phases 6-7 (Compare,
+Render and Bring up came in phase 5, below).
 
 **As built in phase 3.** `drawset.py` builds one plan per hole (`resolve_plan`) and the sheets read
 it; today's forms (datums, features, pairs, CTQ, overrides) are read into the same plan, so the 32
@@ -42,7 +43,7 @@ else is resolved and listed in `not_drawn_yet`, never dropped: thickness datum, 
 tolerance, "shall be", c/c as modelled, a pair across a sheet break, door sheet kinds. (5) Open:
 a template names x min "left edge" by the model side, so a mirrored part's pocket callout names
 the wrong side; the fix changes text on Side Panel Right's sheets, so it waits for the edge-word
-names of phase 4. (6) The worker does not pass a type body yet (phase 5).
+names of phase 4. (6) The worker passes a type body since phase 5 (below).
 
 **As built in phase 4.** With rules composed (a type body or Base rules; flat-panel sheets only),
 the sheet draws what phase 3 only listed. Without a type body nothing moves: the 32 pinned cases
@@ -72,8 +73,68 @@ word, the marks) and fails a row no text prints. (11) Left Rev B under seed rule
 as `type_two_datums_left_revB`: against today's sheet 24 rows differ, each a row of the M6 table
 of §9 and every M6 row among them. **Not built: grooves (§3.7 rule 9)**; no datum mark for the
 inside face in sections; a pair or relation across a break that cannot be moved is listed in
-`not_drawn_yet`, as are door sheet kinds. The portal does not yet know the row kinds
-`pos_t_far` and `ctq_across` (phase 5).
+`not_drawn_yet`, as are door sheet kinds. The portal knows the row kinds `pos_t_far` and
+`ctq_across` since phase 5.
+
+**As built in phase 5 (portal and worker; the engine is unchanged at bfe9185).**
+(1) **Render with the working copy.** [Render] in a sandbox queues a template item of purpose
+`try` for the reference; the pump hands it out as a drawing-less job, worker mode sandbox. The
+poll answer carries the Base body, the type body (the sandbox's working copy: rules, edges, edge
+band) as a canonical JSON string, and each one's sha256, separately. The worker writes the type
+body to a temp file outside `specs/` and passes it as `--type`; the engine's echo of the type
+fingerprint is checked by the worker and again by the portal, so a worker from before phase 5
+(which ignores the type body) can never have its Base-alone sheet shown as the sandbox's. The
+engine still builds twice per render (the render and its regression check; it has no flag to
+skip the second).
+(2) **The fingerprint.** A render is fresh only for the three things it was drawn from: the
+working copy's sha256, the Base version, and the STEP's sha256. After the next operation, a Base
+move or a resent STEP it reads "Not rendered", and the sheets stay up captioned "Before the last
+change". An operation also cancels the renders still queued for the sandbox as it was, and the
+pump walks past an item it has to close, so a stale item never costs the worker a poll cycle.
+The render the page reads for a part is the newest that is queued, running, fresh, or a failed
+attempt at this very working copy; an item that never drew does not hide a render that still
+matches.
+(3) **Results.** Exit 0 and exit 3 are both results with sheets (a failed verification shows the
+engine's checks and findings above them). Exit 4 on a sandbox's own render is a result with the
+engine's reason in words and no sheets. Exit 4 on a reference render (the Base alone, no type
+body) fails the item with the same reason: a done item without sheets must never stand as a
+type's reference or as Compare's saved side. The item stores the verdict and the short summary
+(rules with counts, base default, rule findings, overlaps, lost partners, not drawn yet, edges,
+layout, failure); the engine's full answer stays on the job.
+(4) **Try on renders.** Render per row and Render all queue `try` items for the parts (at most
+20 beside the reference); a row reads "PASS · 28/11 10:14", "FAIL · …", the named failure, or
+"—", and a rendered row opens its sheets. A render that no worker takes ends its bar with "No
+worker" after about six minutes; the item stays queued and Render asks again.
+(5) **Compare.** A third tab: the saved state beside the sandbox on the reference, with the
+differing rows in words under it, built by the drawing surface's own diff
+(`diffDimensionLists`, `describeDiffHead`, `describeDiffRows` in `_shared/drawing-spec-core.mjs`:
+one implementation). "Saved" is the reference drawn on the Base alone **on the Base version the
+sandbox is on**; a render on another Base version is never diffed against (its differences are
+the Base's, not the sandbox's). The reference is drawn on the Base when it is pinned, so after
+the Base moved there is none: a sandbox's Render of the reference then queues that render as
+well (only when the sandbox is on the current Base; one that is behind brings up first). A
+dimension list that cannot be read is said so ("Rows not read"), never shown as rows added or
+removed. Until phase 6 no type has a version of its own.
+(6) **Bring up.** `drawing_template_changes.base_version_id` (0072) records the Base a sandbox
+was made on; the backfill assumes every sandbox from before it is on the Base current on the day
+the migration is applied. When the Base (or, from phase 6, the type) has a newer version the
+sandbox reads "Behind vN"; `bringUpDrawingTemplateSandbox` replays its operations on the new
+start. Listed with Drop, and blocking until dropped: an operation whose rule is gone, and an
+operation on a rule the newer version changed as well (a set replaces the whole rule, so a
+replay would take the other change back out). The list is empty in practice until phase 6: a
+Base move does not change a type's start.
+(7) **On and Live head (§7)** are pure functions of `_shared/drawing-spec-core.mjs`
+(`onVersionId`, `liveHead`, `headVersionId`, `pendingVersionId`, `countOnVersions`), read by
+portal-api and the AI handler. `getDrawingSpec`'s `template`, `drift` and `on_versions` now mean
+On; it adds `on`, `head`, `pending` and `head_template` (the body the live head is based on when
+an open carry sits on a newer version) and keeps `latest` (the chain's tail, for `parent_seq`
+only). The live head is the newest row **of the current issue** that is not discarded or failed:
+a step left open on an earlier issue is not built on, and registering a new issue closes such
+rows. The drawing page reads patch content from `head`, never from a dead tail.
+(8) **Deploy order.** `supabase db push` (0072) before `supabase functions deploy portal-api`:
+the sandbox reads select `base_version_id`, and without the column every sandbox answers
+"Sandbox not found". Then portal-ai (the handler reads the same core), the frontend (v478), and
+a restart of the drawing worker so it runs the new `worker.py`.
 
 Short names used below: DD = DYNAMIC_DRAWINGS.md, DLG = DRAWING_DIALOGUE.md, UX =
 DRAWINGS_TAB_UX.md. "The engine" is drawset.py with the worker on the Mac.
@@ -645,7 +706,8 @@ previews, and sandbox renders last.
 would delete thought. Every Rushroom user sees it, with the starter's name. When its rule set, or
 the Base under it, gets a new version, it reads "Behind v2" and offers **Bring up**: its
 operations are replayed on the new version. Operations name rules by id, so replay is mechanical;
-one whose rule is gone is listed with Drop.
+one whose rule is gone is listed with Drop. An operation on a rule the newer version changed
+as well is listed too: a set replaces the whole rule, so replaying it would undo that change.
 
 **Is a test part still needed (decision 5 of 2026-11-27)? No.** That sandbox existed to prove the
 software on production without touching real drawings, so it needed a part and drawings of its
@@ -956,7 +1018,7 @@ behind · Not previewed; columns Drawing · Part · Issue · Status · On · Own
 | question | answer |
 |---|---|
 | **On**: which version is this drawing's file made with? | the version pinned on its current issue; for a draft, the base of its accepted patch |
-| **Live head**: what does the next change build on? | the newest patch row that is not discarded or failed |
+| **Live head**: what does the next change build on? | the newest patch row of the current issue that is not discarded or failed (a step left open on an earlier issue is not it) |
 
 Why split: a `carry` row is only a proposal; counting by the newest row would report a drawing
 "On v2" while its PDF is still the v1 render. A draft with a carry not yet kept reads `v1 · v2

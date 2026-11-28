@@ -31,13 +31,29 @@ reported running before and passed after:
                           through drawingRenderUploadUrl { job_id, file_name }
             mode iterate: drawingRenderUploadUrl only (a candidate, no issue)
             mode sandbox: drawingRenderUploadUrl only, the PDF as sandbox.pdf
-                          (a part type's reference render: no drawing, no
-                          issue, DRAWING_TEMPLATES.md §4; register is the
-                          portal's, written in finishDrawingRender)
+                          (a part type's reference render, or a sandbox's own
+                          render: no drawing, no issue, DRAWING_TEMPLATES.md
+                          §4; register is the portal's, written in
+                          finishDrawingRender)
   finishDrawingRender { storage_path, file_name, sha256, result }
             result carries dimension_list_sha256, geometry_sha256,
             spec_body_sha256, patch_sha256, verify, unmatched_overrides,
             unmatched_rules (pair rules that paired no holes) and artifacts { pdf, pngs[], dimensions, entities } (storage paths)
+
+A sandbox's own render (DRAWING_TEMPLATES.md §4.4, §5.3; mode sandbox, the poll's purpose "try"):
+  the poll carries type_body (the sandbox's working copy: a canonical JSON STRING) and type_body_sha256
+  beside the Base's spec_body. The string is hashed as received (it must equal the fingerprint), written
+  byte for byte to <temp>/type.json — never under specs/, never re-serialised, never YAML — and handed
+  to drawset as --type; the engine composes Base + type. The engine's echo of the fingerprint must equal
+  it, and the finish result carries it with the per-rule keys of DRAWSET_SUMMARY (rules, base_default,
+  rule_findings, overlaps, lost_partners, not_drawn_yet, edges, layout, bands_moved, rule_rows,
+  shall_be, misprints). A type body on any other mode is refused at claim.
+  drawset exit 4 = a NAMED failure before any sheet (an edge test that cannot tell, a rule the selector
+  cannot evaluate; `failure` and `failure_kind` in the summary). In mode sandbox that is a RESULT:
+  render is reported failed with the reason, verify and upload skipped, nothing is uploaded, and
+  finishDrawingRender { job_id, source_sha256, result: { failure, failure_kind, rule_findings, edges,
+  type_body_sha256, spec_sha256, spec_body_sha256, source_sha256, drawset_version, verify_ok: false,
+  artifacts: null } } carries no file. In any other mode exit 4 fails the job with the reason in words.
 
 Modes features and catch (DRAWING_TEMPLATES.md §3.9; a part type's template item, no drawing, no render):
   features  download (as above, sha checked) -> render = catch.py features STEP -> verify, upload skipped;
@@ -101,6 +117,10 @@ STEPS = ("download", "render", "verify", "upload")   # claim and register are th
 TEMPLATE_MODES = ("features", "catch")
 MODES = ("issue", "iterate", "sandbox") + TEMPLATE_MODES   # sandbox: a template item's render, no drawing (DRAWING_TEMPLATES.md §4)
 SANDBOX_PDF = "sandbox.pdf"
+TYPE_BODY_FILE = "type.json"    # a sandbox's working copy, in the job's temp folder only (never under specs/)
+# the keys of DRAWSET_SUMMARY a composed render adds (drawset.py Plan.summary and main): copied into the finish result
+RULE_SUMMARY_KEYS = ("rules", "base_default", "base_default_holes", "rule_findings", "overlaps", "lost_partners",
+                     "not_drawn_yet", "edges", "layout", "bands_moved", "rule_rows", "shall_be", "misprints")
 PART_NUMBER = re.compile(r"RR-\d{6}-[A-Z0-9]{8}")
 REGISTER_EVERY_S = 300          # registerDrawingSpecs on start and every 5 min (the portal calls a worker absent after 10)
 REGISTER_RETRY_S = 60           # after a failed registration
@@ -545,6 +565,19 @@ def _summary_reason(summary: dict) -> str:
     for f in summary.get("fusion") or []:
         if not f.get("ok", True):
             return "Fusion cross-check (%s): %d differences" % (f.get("part"), len(f.get("differences") or []))
+    # what a type's rules add (drawing templates phases 3 and 4): the first finding in the engine's own words
+    findings = summary.get("rule_findings") or []
+    if findings:
+        return str(findings[0])
+    rows = (summary.get("rule_rows") or {}).get("mismatches") or []
+    if rows:
+        return "%d row%s from what the rules resolve" % (len(rows), " differs" if len(rows) == 1 else "s differ")
+    shall = (summary.get("shall_be") or {}).get("findings") or []
+    if shall:
+        return str(shall[0])
+    misprints = summary.get("misprints") or []
+    if misprints:
+        return "%d misprint%s" % (len(misprints), "" if len(misprints) == 1 else "s")
     if summary.get("regression") != "OK":
         return "regression: the same STEP rendered twice gave different dimension lists"
     return "verification failed"
@@ -580,6 +613,13 @@ def claim_refusal(job: dict, mode: str) -> str | None:
     does not know fails at once; a sandbox job needs a spec_body and takes no patch."""
     if mode not in MODES:
         return "Unknown mode %s" % mode
+    # a type body (a sandbox's working copy) travels as a string with its fingerprint, to a sandbox render only
+    if job.get("type_body") is not None:
+        if mode != "sandbox":
+            return "Only a sandbox takes a type body"
+        if not isinstance(job.get("type_body"), str) or not _present(job.get("type_body")) \
+                or not _present(job.get("type_body_sha256")):
+            return "Type body without its fingerprint"
     if mode == "sandbox":
         if not _present(job.get("spec_body")):
             return "Sandbox needs a spec_body"
@@ -638,8 +678,10 @@ def claim_line(job: dict, mode: str) -> str:
         return "job %s: claimed · mode features · %s · template item %s · %s" % (
             short, part_label(job), item, os.path.basename(str(job.get("step_file_name") or "")) or "?")
     if mode == "sandbox":
-        return "job %s: claimed · mode sandbox · %s · template item %s · spec %s · from CAD Rev %s" % (
-            short, part_label(job), item, job.get("spec"), tb.get("cad_revision") or "?")
+        type_sha = str(job.get("type_body_sha256") or "")
+        return "job %s: claimed · mode sandbox · %s · template item %s · spec %s%s · from CAD Rev %s" % (
+            short, part_label(job), item, job.get("spec"),
+            " + type %s" % type_sha[:8] if job.get("type_body") is not None else "", tb.get("cad_revision") or "?")
     number = str(tb.get("drawing_number") or "").strip()
     issue = str(tb.get("issue") or job.get("issue") or "").strip()
     return "job %s: claimed · mode %s · %s Issue %s · %s · spec %s%s · from CAD Rev %s" % (
@@ -744,6 +786,31 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
             if not isinstance(patch, dict):
                 raise StepFailed("spec_patch is not a JSON object")
             st["patch_sha256"] = patch_sha
+        # A sandbox's working copy (DRAWING_TEMPLATES.md §5.3): the string is hashed as received, must be the
+        # fingerprint the portal sent, and is written byte for byte to the job's temp folder for --type.
+        # Never under specs/ (the next registration would read it back as a Mac spec), never re-serialised.
+        type_path = None
+        type_body = job.get("type_body")
+        if type_body is not None:
+            if not isinstance(type_body, str):
+                raise StepFailed("type body is not a string")
+            type_sha = sha256_text(type_body)
+            if type_sha != str(job.get("type_body_sha256") or "").strip().lower():
+                raise StepFailed("type body differs from its fingerprint")
+            try:
+                parsed_type = json.loads(type_body)
+            except ValueError as exc:
+                raise StepFailed("type body is not JSON: %s" % exc)
+            if not isinstance(parsed_type, dict):
+                raise StepFailed("type body is not a JSON object")
+            type_path = os.path.join(tmp, TYPE_BODY_FILE)
+            specs_real = os.path.realpath(specs_dir(cfg))
+            if os.path.commonpath([os.path.realpath(type_path), specs_real]) == specs_real:
+                raise StepFailed("a type body is never written under specs/")
+            with open(type_path, "wb") as f:
+                f.write(type_body.encode("utf-8"))
+            st["type_body_sha256"] = type_sha
+            source += " + type %s" % type_sha[:8]
         today = datetime.date.today().isoformat()
         temp = build_temp_spec(spec, st["step_path"], tb, st["step_sha256"], today)
         temp.pop("patch", None)             # the body must not smuggle one; the job's patch is the only patch
@@ -759,6 +826,7 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         st["png_dir"] = png_dir
         # --png always: the sheet PNGs are an artefact the portal shows (poll says png: true)
         cmd = [cfg["python"], "drawset.py", temp_path, "--out", out_dir, "--png", png_dir]
+        if type_path: cmd += ["--type", type_path]
         log.info("job %s: %s (cwd %s)", short, " ".join(cmd), cfg["drawset_dir"])
         t0 = time.time()
         try:
@@ -777,7 +845,24 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
             log.debug("job %s: drawset stderr\n%s", short, st["stderr"])
         st["returncode"] = proc.returncode
         # exit 3 = rendered but the verification failed: the PDF exists, the verify step says why
+        # exit 4 = a named failure before any sheet (an edge test that cannot tell, a rule that cannot be
+        # evaluated): nothing was written. For a sandbox's OWN render (mode sandbox WITH a type body) that
+        # is a result, carried to the drive loop. A reference render (no type body) fails with the reason
+        # in words: a done item without sheets must never stand as a type's reference.
         if proc.returncode not in (0, 3):
+            failed = _parse_summary(st["stdout"])
+            reason = str(failed.get("failure") or "").strip() if isinstance(failed, dict) else ""
+            if proc.returncode == 4 and mode == "sandbox" and reason and st.get("type_body_sha256"):
+                echoed = str(failed.get("type_body_sha256") or "").lower()
+                if echoed != st["type_body_sha256"]:
+                    raise StepFailed("the engine drew another type body")
+                st["named_failure"] = {"failure": reason, "failure_kind": failed.get("failure_kind"),
+                                       "rule_findings": list(failed.get("rule_findings") or []),
+                                       "edges": failed.get("edges"), "type_body_sha256": st.get("type_body_sha256")}
+                return reason, {"failure": reason, "failure_kind": failed.get("failure_kind"), "seconds": round(elapsed, 1),
+                                "spec_source": source}
+            if reason:
+                raise StepFailed(reason)
             raise StepFailed("drawset exit %d: %s" % (proc.returncode, _tail(st["stderr"] or st["stdout"])))
         pdf = None
         for line in st["stdout"].splitlines():
@@ -797,6 +882,8 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         if patch is not None:
             data["patch_sha256"] = st.get("patch_sha256")
             data["patch"] = True
+        if st.get("type_body_sha256"):
+            data["type_body_sha256"] = st["type_body_sha256"]
         return ("%s · %d pages · %.0f s · %s%s" % (os.path.basename(pdf), pages, elapsed, source,
                                                   " · patch %s" % ((st.get("patch_sha256") or "?")[:8]) if patch is not None else ""),
                 data)
@@ -816,6 +903,11 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
             # A drawset before Phase 0 prints no summary and before Phase 1 ignores
             # "patch:": it would render the unpatched template as a silent no-op.
             raise StepFailed("drawset predates spec patches (no DRAWSET_SUMMARY); update the drawset folder")
+        if st.get("type_body_sha256"):
+            # the only proof the sandbox's rules reached the engine: its own hash of the file it read
+            echoed = str((summary or {}).get("type_body_sha256") or "").lower() if isinstance(summary, dict) else ""
+            if echoed != st["type_body_sha256"]:
+                raise StepFailed("the engine drew another type body")
         if summary is not None:
             if st.get("returncode") == 3 or not summary.get("pass"):
                 verdict_failed(_summary_reason(summary))
@@ -868,6 +960,11 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         if summary is not None:
             data["verify"] = {"round_trip": summary.get("round_trip"), "completeness_missing": summary.get("completeness_missing"),
                               "wall_flags": summary.get("wall_flags"), "regression": summary.get("regression")}
+            if isinstance(summary.get("rules"), list):
+                # a composed render: the counts only (the full rules go in the finish result)
+                data["rules"] = len(summary["rules"])
+                data["base_default"] = summary.get("base_default")
+                data["findings"] = len(summary.get("rule_findings") or [])
         if st.get("verify_fail"):
             # sandbox only: reported failed by the drive loop, the job goes on
             data["verify_ok"] = False
@@ -1045,6 +1142,28 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         except Exception as exc:
             log.error("job %s: finishDrawingRender(error) failed: %s", short, exc)
 
+    def finish_named_failure() -> dict:
+        """A sandbox render the engine refused by name (exit 4): a result with the reason and no file.
+        Nothing was drawn, so nothing is uploaded; the portal marks the item done with the words."""
+        nf = st["named_failure"]
+        result = {
+            "failure": nf["failure"], "failure_kind": nf.get("failure_kind"), "rule_findings": nf.get("rule_findings") or [],
+            "edges": nf.get("edges"), "type_body_sha256": nf.get("type_body_sha256"),
+            "spec_sha256": st.get("spec_sha256"), "spec_body_sha256": st.get("spec_body_sha256"),
+            "source_sha256": st.get("want_sha"), "drawset_version": drawset_version(cfg),
+            "verify_ok": False, "artifacts": None,
+        }
+        fin = portal.call("finishDrawingRender", job_id=job_id, source_sha256=st.get("want_sha"), result=result)
+        j = fin.get("job") if isinstance(fin, dict) else None
+        if j and j.get("status") != "done":
+            log.error("job %s: the portal did not accept the named failure — %s; files kept in %s",
+                      short, j.get("error") or j.get("status"), tmp)
+            return fin
+        log.info("job %s: done — not drawn for template item %s: %s", short,
+                 str(job.get("template_item_id") or "?")[:8], nf["failure"])
+        shutil.rmtree(tmp, ignore_errors=True)
+        return fin
+
     # ---- drive -------------------------------------------------------------
     refusal = claim_refusal(job, mode)
     if refusal:
@@ -1067,6 +1186,13 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
                 log.error("job %s: %s raised\n%s", short, key, tb_text)
                 raise StepFailed(tb_text.strip().splitlines()[-1][:300])
             detail, data = out if isinstance(out, tuple) else (out, None)
+            if key == "render" and st.get("named_failure"):
+                # sandbox: the engine refused by name before any sheet; that is the result
+                report(key, "failed", detail, data)
+                report("verify", "skipped", "nothing was drawn")
+                report("upload", "skipped", "nothing was drawn")
+                log.warning("job %s: not drawn — %s", short, detail)
+                return finish_named_failure()
             if key == "verify" and st.get("verify_fail"):
                 # sandbox: the failed verdict is the result; the sheets are still uploaded
                 report(key, "failed", detail, data)
@@ -1095,6 +1221,13 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
                                 "wall_flags": sm.get("wall_flags"), "regression": sm.get("regression")}
         result["unmatched_overrides"] = st.get("unmatched_overrides") or []
         result["unmatched_rules"] = st.get("unmatched_rules") or []
+        # a sandbox's own render: the fingerprint of the type body that was drawn, and what its rules did
+        if st.get("type_body_sha256"):
+            result["type_body_sha256"] = st["type_body_sha256"]
+        if isinstance(st.get("summary"), dict):
+            for k in RULE_SUMMARY_KEYS:
+                if k in st["summary"]:
+                    result[k] = st["summary"][k]
         if st.get("artifacts"):
             result["artifacts"] = st["artifacts"]
         # the STEP sha this render was made from, inside result as well as the
@@ -1113,8 +1246,9 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
                       j.get("error") or j.get("status"), tmp)
             return fin
         if mode == "sandbox":
-            log.info("job %s: done — reference render for template item %s%s; no drawing written",
-                     short, str(job.get("template_item_id") or "?")[:8],
+            log.info("job %s: done — %s for template item %s%s; no drawing written",
+                     short, "sandbox render (type %s)" % st["type_body_sha256"][:8] if st.get("type_body_sha256") else "reference render",
+                     str(job.get("template_item_id") or "?")[:8],
                      " (verification failed: %s)" % st["verify_fail"] if st.get("verify_fail") else "")
         elif mode == "iterate":
             log.info("job %s: done — candidate for %s Issue %s rendered (patch %s); the draft is untouched until Keep",

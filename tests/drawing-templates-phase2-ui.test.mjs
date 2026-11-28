@@ -204,7 +204,7 @@ test("Try on: + Part over the candidates, a count per rule, Assign, amber states
   assert.match(b, /"no features yet"/);
   assert.match(b, /`failed: \$\{out\.error \|\| "—"\}`/);
   assert.match(b, /"Base default"/);
-  assert.doesNotMatch(b, /"Render/, "Render per row is phase 5");
+  assert.match(b, /"Render all"/, "Render per row and Render all arrived in phase 5");
   assert.match(body("dtplSbPickPart"), /listPartTypeReferenceCandidates/);
 });
 

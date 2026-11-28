@@ -169,3 +169,37 @@ test("0071: the render job gains features and catch; part columns empty for catc
   assert.match(branches[0], /issue IS NOT NULL AND spec IS NOT NULL AND template_item_id IS NULL/);
   assert.match(branches[1], /spec_version_id IS NOT NULL/);
 });
+
+// ---------------------------------------------------------------------------
+// Phase 5 — 0072: a sandbox knows the Base version it was made on
+// ---------------------------------------------------------------------------
+const FILE_5 = "supabase/migrations/0072_template_sandbox_base.sql";
+const raw5 = () => readFileSync(join(root, FILE_5), "utf8");
+const sql5 = () => raw5().replace(/^\s*--.*$/gm, "").replace(/--.*$/gm, "");
+
+test("0072 exists and creates no table (the count stays 35)", () => {
+  assert.ok(existsSync(join(root, FILE_5)), `${FILE_5} is missing`);
+  assert.doesNotMatch(sql5(), /CREATE TABLE/i);
+  assert.doesNotMatch(sql5(), /DROP |DELETE /i, "nothing is removed");
+});
+
+test("0072: the sandbox gains base_version_id, a key to the spec versions", () => {
+  assert.match(sql5(), /ALTER TABLE drawing_template_changes\s+ADD COLUMN IF NOT EXISTS base_version_id UUID REFERENCES drawing_spec_versions\(id\);/);
+});
+
+test("0072: existing sandboxes read as made on today's Base of their own organisation, once", () => {
+  const src = sql5();
+  assert.match(src, /UPDATE drawing_template_changes c SET base_version_id = s\.current_version_id\s+FROM drawing_render_specs s\s+WHERE s\.organization_id = c\.organization_id AND s\.level = 'base' AND c\.base_version_id IS NULL;/);
+  assert.match(raw5(), /assumption/i, "the header states what the backfill assumes");
+});
+
+test("0072: the newest render per part of a sandbox is one index read", () => {
+  assert.match(sql5(), /CREATE INDEX IF NOT EXISTS idx_drawing_template_items_try\s+ON drawing_template_items \(change_id, component_id, created_at DESC\) WHERE purpose = 'try';/);
+});
+
+test("0072 changes no CHECK: purpose try and status skipped were admitted in 0070, and a try item fits the part shape", () => {
+  assert.doesNotMatch(sql5(), /CONSTRAINT|CHECK/i);
+  const items = table(sql(), "drawing_template_items");
+  assert.match(items, /purpose IN \('reference','features','catch','try','preview','rebase'\)/);
+  assert.match(items, /status IN \('queued','running','done','failed','skipped','cancelled'\)/);
+});

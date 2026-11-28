@@ -92,11 +92,12 @@ test("type page: drawing surface, Parts · Drawings · History, the rail, the re
   assert.match(app, /\["Number", "Title", "Issue", "Status", "Template"\]/);
   const r = body("dtplShowReference");
   assert.match(r, /getDrawingRenderArtifacts", \{ job_id: item\.job_id \}/);
-  assert.match(r, /PortalViewer\.renderSheets/);
+  assert.match(r, /await drMountSheets\(target, art, \{/);
   assert.match(r, /"Verification failed"/);
   const w = body("dtplWatchItem");
   assert.match(w, /getDrawingTemplateItem/);
-  assert.match(w, /setTimeout\(tick, 3000\)/);
+  assert.match(w, /again\(3000\)/);
+  assert.match(w, /const again = \(ms\) => hold\(setTimeout\(tick, ms\)\);/);
   assert.match(w, /"Waiting for the worker"/);
   assert.match(w, /drShowJobStage\(p, job, false\)/);
   assert.match(w, /isConnected/, "the poll stops once the page is left");
@@ -177,7 +178,8 @@ test("the bulk bar keeps its chosen type across repaints and never assigns an un
 test("the reference poll backs off on a blip, idles behind another sub-tab; compare keeps the last pair", () => {
   const w = body("dtplWatchItem");
   assert.match(w, /if \(_subTab !== "drawing_templates"\)/);
-  assert.match(w, /_dtplTimer = setTimeout\(tick, 6000\)/);
+  assert.match(w, /again\(6000\);/);
+  assert.match(w, /if \(o\.timerKey === "render"\) _dtplRenderTimer = h; else _dtplTimer = h;/);
   const c = app.slice(app.indexOf("async function dtplCompare("), app.indexOf("async function dtplCompare(") + 1200);
   assert.match(c, /target\.__seq !== seq/);
   const stage = app.slice(app.indexOf("function drJobStage("), app.indexOf("function drShowJobStage("));

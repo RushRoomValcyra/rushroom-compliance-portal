@@ -721,3 +721,21 @@ Design: `docs/DRAWING_TEMPLATES.md` §3, §3.9, §4.3, §4.4, §12 row 2. Words 
 | **Try on** | `+ Part` (any part with a released STEP); one row per part: Part · CAD · a count per rule · Base default; `Assign <type>` on a part of another type or none; amber rows "No CAD", "no features yet", "failed: <reason>" |
 | **Progress** | every operation runs under the button's bar; every catch shows the Catch bar from the click on and polls `getDrawingTemplateCatch` every 1.5 s |
 
+## 16 Drawing Templates, phase 5 — the sandbox draws (contract, 2026-11-28, v478)
+
+Design: `docs/DRAWING_TEMPLATES.md` §4.4, §7, §12 row 5 and its "As built in phase 5" block.
+Words come from `_shared/template-rules-core.mjs` (`renderVerdictWords`, `renderRuleNotes`,
+`compareWords`) and `_shared/drawing-spec-core.mjs` (`describeDiffHead`, `describeDiffRows`,
+`describeRowKind`), so a render and a diff read the same on every page.
+
+| where | what |
+|---|---|
+| **Sandbox head** | **Render** (the reference with the working copy). `Behind vN` and **Bring up** when the Base under the sandbox has a newer version |
+| **Render line** | above the sheets: the Render bar while queued or drawing ("Waiting for the worker", then the engine's stages; "No worker" after about six minutes), then `<part> · Rev B · PASS · 28/11 10:14`, `FAIL · …`, the engine's named failure, the error, or "Not rendered" (amber once the rules moved on) |
+| **Sheets** | the sandbox's own render of the reference when it has one, else the reference on the Base alone. Captions: "Before the last change" (drawn on other rules), "Previous render" (the newest left no sheets). A failed verification lists the engine's checks and findings above the sheets. Rings and marks work on the rendered sheet |
+| **Tabs** | **Rules · Try on · Compare** |
+| **Rules** | a rule's count reads `9 → 8` where the drawing differs from the catch; findings, overlaps and "not drawn yet" from the render under the rule they name |
+| **Try on** | **Render** per row and **Render all** (its own bar, "Rendering 2 of 5"); the Render cell reads `PASS · 28/11 10:14` / `FAIL · …` / the named failure / `—`; a rendered row opens its sheets, `← Reference` goes back |
+| **Compare** | left the saved state (`Base v3`), right `Sandbox` (or `Sandbox · before the last change`), sheets turning together, the differing rows amber on the right. Under them the diff head and one line per group of rows, in words. "Not rendered" with **Render** when there is nothing fresh; the newest render's error or named failure in its place when that is why. "No reference render on Base v4" (or "Drawing the reference on Base v4") when the reference has no render on the sandbox's Base; "Rows not read" when a dimension list could not be read |
+| **Bring up** | one click under its bar when nothing is lost. Otherwise a facts modal: From · To · Changes, each change that no longer fits with **Drop**; **Bring up** is disabled until every one is dropped. No `confirm()` |
+| **Drawing surface** | the Dimensions rail's kind title and the selection chip say the kind in words, by this drawing's datums and edge names ("from the top edge" for a y datum at max; an edge's own name wins). The Template line reads `v2 pending` and offers no **Rebase** while a carry on the current version is open; a refused Rebase says why |

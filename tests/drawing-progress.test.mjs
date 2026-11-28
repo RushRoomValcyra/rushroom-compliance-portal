@@ -101,7 +101,7 @@ test("unmatched pair rules: both report shapes read, Drop posts remove_pair, sho
   assert.match(u, /u\.rule === "pair" \|\| u\.kind === "pair"/, "folded into unmatched_overrides with kind pair");
   assert.match(u, /r\.unmatched_rules/, "or reported apart as unmatched_rules");
   assert.match(app, /\{ op: "remove_pair", D: Number\(u\.D\), cc: Number\(u\.cc\), reason: "" \}/);
-  assert.match(app, /editable && drUnmatchedDropOp\(u\) && \(!u\.pair \|\| drPatchHasPair\(state\.latest\?\.patch, u\)\)/, "no Drop on a template pair the core would refuse");
+  assert.match(app, /editable && drUnmatchedDropOp\(u\) && \(!u\.pair \|\| drPatchHasPair\(headPatch\(\), u\)\)/, "no Drop on a template pair the core would refuse");
   assert.match(app, /const list = drUnmatched\(spec\?\.issue_job\?\.result\);/, "the rail: the issue's job");
   assert.match(app, /const unmatched = drUnmatched\(result\);/, "the strip: the candidate's job");
   assert.match(app, /unmatched\.map\(\(u\) => unmatchedLine\(u, stripErr\)\)/, "the strip's lines carry Drop");
@@ -116,11 +116,11 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v477 on both shells and in CLAUDE.md", () => {
+test("cache v478 on both shells and in CLAUDE.md", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "477", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "478", `${f}: ${a}`);
   }
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=477/);
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=477/);
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=478/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=478/);
 });

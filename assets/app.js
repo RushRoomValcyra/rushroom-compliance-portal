@@ -14268,9 +14268,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     let _dtplSheets = null;    // the reference sheets' viewer (disposed on leave)
     let _dtplSeq = 0;          // radio group names in History
     let _dtplCatchTimer = null; // a sandbox's catch poll (phase 2)
+    let _dtplRenderTimer = null; // a sandbox's render poll (phase 5)
+    let _dtplCmp = [];          // the two sheet viewers of a sandbox's Compare (phase 5)
+    function dtplCmpStop() {
+      for (const v of _dtplCmp) { try { v.dispose(); } catch { /* already gone */ } }
+      _dtplCmp = [];
+    }
     function dtplStop() {
       if (_dtplTimer) { clearTimeout(_dtplTimer); _dtplTimer = null; }
       if (_dtplCatchTimer) { clearTimeout(_dtplCatchTimer); _dtplCatchTimer = null; }
+      if (_dtplRenderTimer) { clearTimeout(_dtplRenderTimer); _dtplRenderTimer = null; }
+      dtplCmpStop();
       if (_dtplSheets) { try { _dtplSheets.dispose(); } catch { /* already gone */ } _dtplSheets = null; }
     }
     const dtplDash = () => el("span", { class: "muted" }, "—");
@@ -14621,65 +14629,80 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!t.reference || !item) return;
       if (item.status === "queued" || item.status === "running") { dtplWatchItem(item.id, slot, onFinished); return; }
       if (item.status === "failed") { slot.replaceChildren(dtplWarn(item.error || "Failed")); return; }
+      // The engine refused the part by name: its reason, never a job without sheets.
+      if (item.summary && item.summary.verdict === "failure") { slot.replaceChildren(dtplWarn(item.summary.failure || "Not drawn")); return; }
       if (item.status !== "done" || !item.job_id) return;
       const target = el("div", { class: "drawing-file-target" }, drLoading("Loading the reference…"));
       slot.replaceChildren(...[item.summary && item.summary.verify_ok === false ? dtplWarn("Verification failed") : null, target].filter(Boolean));
       let art;
       try { art = await API.post(token, "getDrawingRenderArtifacts", { job_id: item.job_id }); }
       catch (ex) { target.replaceChildren(el("div", { class: "error" }, `Couldn't load the reference: ${ex.message}`)); return; }
-      const pngs = art && Array.isArray(art.pngs) ? art.pngs.filter(Boolean) : [];
-      const ents = pngs.length && art.entities ? await drFetchJson(art.entities) : null;
       if (!target.isConnected) return;
-      if (!pngs.length) { target.replaceChildren(dtplWarn("No sheets")); return; }
-      target.replaceChildren();
-      const entities = ents && Array.isArray(ents.sheets) ? ents : { sheets: [] };
-      _dtplSheets = window.PortalViewer.renderSheets(target, {
-        pngs, entities,
+      const viewer = await drMountSheets(target, art, {
         name: `${t.reference.part_number || t.name} Rev ${t.reference.revision || ""}`.trim(),
         // A sandbox marks holes by a click on the paper (phase 2, §3.9 step 1).
         onPaperClick: view && view.onPaperClick ? view.onPaperClick : null,
       });
-      if (view && view.onReady) view.onReady(_dtplSheets, entities);
+      if (!viewer) return;
+      if (!target.isConnected) { viewer.dispose(); return; }
+      _dtplSheets = viewer;
+      if (view && view.onReady) view.onReady(viewer, viewer.entities);
     }
 
     // Poll getDrawingTemplateItem every 3 s; stages from the job's steps, the
     // queue reads "Waiting for the worker" until the pump has given it a job.
-    // Stops on done / failed / cancelled and when the bar leaves the page.
-    function dtplWatchItem(itemId, slot, onFinished) {
-      const p = drProgress({ label: "Reference" });
-      slot.replaceChildren(p.el);
+    // Stops on done / failed / skipped / cancelled and when the bar leaves the page.
+    // `where` is the slot (the reference, as phase 1) or { label, slot, timerKey,
+    // bar, alive, onLost }: a sandbox's renders poll on their own timer
+    // (timerKey "render") into a bar the page keeps (`bar`), alive as long as
+    // `alive()` says so, since a Try on row's bar leaves the page with its tab.
+    // onFinished(item, job) is called on every end the item itself reached;
+    // onLost(words) when the poll gave up. `idleMax` (a sandbox's renders): after
+    // that many polls with no job the bar ends "No worker" and onLost is called
+    // (the catch's rule, with its back-off) — the item stays queued and is drawn
+    // when a worker gets to it; asking again replaces it.
+    function dtplWatchItem(itemId, where, onFinished) {
+      const o = where && where.nodeType ? { slot: where } : (where || {});
+      const p = o.bar || drProgress({ label: o.label || "Reference" });
+      if (o.slot) o.slot.replaceChildren(p.el);
+      const alive = o.alive || (() => p.el.isConnected);
+      const hold = (h) => { if (o.timerKey === "render") _dtplRenderTimer = h; else _dtplTimer = h; };
+      const again = (ms) => hold(setTimeout(tick, ms));
       p.stage(1, DR_QUEUE_TOP, 15000, "Waiting for the worker");
-      let misses = 0;
-      const tick = async () => {
-        _dtplTimer = null;
-        if (!p.el.isConnected) { p.stop(); return; }
+      let misses = 0, idle = 0;
+      async function tick() {
+        hold(null);
+        if (!alive()) { p.stop(); return; }
         // Another Drawings sub-tab in front: no calls; the poll picks up again
         // when Drawing Templates is shown.
-        if (_subTab !== "drawing_templates") { _dtplTimer = setTimeout(tick, 3000); return; }
+        if (_subTab !== "drawing_templates") { again(3000); return; }
         let r;
         try { r = await API.post(token, "getDrawingTemplateItem", { id: itemId }); misses = 0; }
         catch (ex) {
-          if (!p.el.isConnected) return;
+          if (!alive()) return;
           // A 4xx (auth, not found) ends the poll; a network blip or a 5xx backs off and tries again.
           const fatal = !!(ex && ex.status >= 400 && ex.status < 500);
-          if (fatal || ++misses > 5) { p.fail(ex.message); return; }
-          _dtplTimer = setTimeout(tick, 6000);
+          if (fatal || ++misses > 5) { p.fail(ex.message); if (o.onLost) o.onLost(ex.message); return; }
+          again(6000);
           return;
         }
-        if (!p.el.isConnected) { p.stop(); return; }
+        if (!alive()) { p.stop(); return; }
         const it = (r && r.item) || {};
         const job = (r && r.job) || null;
-        if (it.status === "done") { p.done(""); setTimeout(onFinished, 700); return; }
-        if (it.status === "failed" || it.status === "cancelled") {
+        if (it.status === "done") { p.done(""); setTimeout(() => onFinished(it, job), 700); return; }
+        if (it.status === "failed" || it.status === "cancelled" || it.status === "skipped") {
           const s = job ? drJobStage(job) : null;
-          p.fail(s && s.word ? s.word : (it.status === "cancelled" ? "Cancelled" : "Failed"));
-          setTimeout(onFinished, 700);
+          p.fail(s && s.word ? s.word : (it.status === "cancelled" ? "Cancelled" : it.status === "skipped" ? "Skipped" : "Failed"));
+          setTimeout(() => onFinished(it, job), 700);
           return;
         }
-        if (job) drShowJobStage(p, job, false);
-        else p.stage(1, DR_QUEUE_TOP, 15000, "Waiting for the worker");
-        _dtplTimer = setTimeout(tick, 3000);
-      };
+        if (job) { idle = 0; drShowJobStage(p, job, false); }
+        else {
+          if (o.idleMax && ++idle > o.idleMax) { p.fail("No worker"); if (o.onLost) o.onLost("No worker"); return; }
+          p.stage(1, DR_QUEUE_TOP, 15000, "Waiting for the worker");
+        }
+        again(job || !o.idleMax ? 3000 : idle > 20 ? 15000 : idle > 8 ? 5000 : 3000);
+      }
       tick();
     }
 
@@ -15024,7 +15047,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       try { page = await API.post(token, "getDrawingTemplateSandbox", { id }); }
       catch (ex) {
         if (!here()) return;
-        if (keep) { keep.flash(ex.message); return; }
+        // The page stays, rebuilt from what it holds: no control is left as the last paint made it.
+        if (keep) { keep.flash(ex.message); if (keep.repaint) keep.repaint(); return; }
         host.replaceChildren(dtplHead([el("strong", {}, "Sandbox")]), el("div", { class: "error" }, `Couldn't load: ${ex.message}`));
         return;
       }
@@ -15034,6 +15058,11 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         refSlot: el("div", { class: "dtpl-ref" }), handSlot: el("div", { class: "dtpl-hand-slot" }),
         catchSlot: el("div", { class: "dtpl-catch-slot" }), opSlot: el("div", { class: "dtpl-op-slot" }),
         warnEl: el("div", {}), hand: null, catchSeq: 0,
+        // Phase 5: the renders (newest per part), the queue being watched, the
+        // bars that outlive a repaint, and what the sheet slot shows.
+        renders: new Map(), saved: null, queue: [], watchId: null, rowBars: new Map(), topBar: null, all: null, asking: new Set(),
+        renderSlot: el("div", { class: "dtpl-render" }), allSlot: el("div", {}),
+        shown: null, showSeq: 0, capEl: null, verdictEl: null, cmp: null, cmpSeq: 0,
       };
       _dtplSb = S;
       S.page = page;
@@ -15042,16 +15071,21 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       S.parts = page.parts || [];
       S.catch = page.catch || null;
       S.marks = page.marks || [];
+      S.renders = new Map((Array.isArray(page.renders) ? page.renders : []).filter((r) => r && r.component_id).map((r) => [r.component_id, r]));
+      S.saved = page.saved || null;
       if (S.catch && S.catch.status === "done" && S.catch.summary) S.out = S.catch.summary;
       else if (!keep) S.out = null;
       S.flash = (msg) => S.warnEl.replaceChildren(msg ? dtplWarn(msg) : "");
       S.repaint = () => { if (here()) dtplSbPaint(S); };
       dtplSbPaint(S);
+      // The sheets: the sandbox's own render of the reference when it has one,
+      // else the reference on the Base alone (phase 1). A part's sheets stay up.
+      dtplSbShow(S, S.shown && S.shown.kind === "part" ? S.shown : {});
+      // Renders asked before this page was opened: watched in the pump's order.
       if (!keep) {
-        dtplShowReference(S.refSlot, S.t, () => { if (here()) dtplOpenSandbox(id, { tab: S.tab }); }, {
-          onPaperClick: (at) => dtplSbClick(S, at),
-          onReady: (viewer, ents) => { S.viewer = viewer; S.ents = ents; dtplSbRings(S); },
-        });
+        const open = [...S.renders.values()].filter((r) => r.state === "running" || r.state === "queued")
+          .sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1));
+        if (open.length) { dtplSbEnqueue(S, open); S.repaint(); }
       }
       // The catch on open: watch a queued one, ask for one when there is none,
       // it was skipped or cancelled, or it was taken on another body.
@@ -15079,19 +15113,30 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const back = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplOpenType(t.id || sb.part_type_id) }, `← ${t.name || "Part type"}`);
       const renameBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSandboxNameModal(t, sb) }, "Rename");
       const discardBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbDiscard(S) }, "Discard");
+      // Phase 5: Render draws the reference with the working copy; "Behind vN"
+      // and Bring up when the Base (or the type) under the sandbox has moved on.
+      const refKey = dtplSbRefKey(S);
+      const renderBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", onclick: () => dtplSbRequestRender(S, null) }, "Render");
+      renderBtn.disabled = !t.reference || !refKey || S.rowBars.has(refKey) || S.asking.has(refKey);
+      const ahead = sb.behind ? ((sb.behind.base || sb.behind.type || {}).to || null) : null;
+      const bringBtn = ahead ? el("button", { class: "btn btn-xs", type: "button" }, "Bring up") : null;
+      if (bringBtn) bringBtn.onclick = () => dtplSbBringUp(S, bringBtn);
       const head = el("div", { class: "drawing-head dtpl-sb-head" }, [
         back,
-        el("div", { class: "drawing-title" }, el("strong", {}, `${t.name || "Part type"} · Sandbox "${sb.name || ""}"`)),
+        el("div", { class: "drawing-title" }, [
+          el("strong", {}, `${t.name || "Part type"} · Sandbox "${sb.name || ""}"`),
+          ahead ? el("span", { class: "dtpl-behind" }, ahead.version != null ? `Behind v${ahead.version}` : "Behind") : null,
+        ].filter(Boolean)),
         el("span", { style: "flex:1" }),
-        renameBtn, discardBtn,
-      ]);
+        bringBtn, renderBtn, renameBtn, discardBtn,
+      ].filter(Boolean));
       // The shell is built once per page: a repaint never moves the reference
       // sheets (their scroll stays), and the box being typed in keeps its focus.
       let sh = S.shell;
       const fresh = !sh || sh.host !== host || !host.contains(sh.surface);
       if (fresh) {
         sh = S.shell = { host, head, tabs: el("div", {}), pane: el("div", { class: "dtpl-pane" }), rail: el("div", { class: "drawing-rail" }) };
-        sh.surface = el("div", { class: "drawing-surface" }, [el("div", { class: "drawing-file dtpl-file" }, [S.refSlot, sh.tabs, sh.pane]), sh.rail]);
+        sh.surface = el("div", { class: "drawing-surface" }, [el("div", { class: "drawing-file dtpl-file" }, [S.renderSlot, S.refSlot, sh.tabs, sh.pane]), sh.rail]);
         host.replaceChildren(head, S.warnEl, sh.surface);
       } else { sh.head.replaceWith(head); sh.head = head; }
       const focused = document.activeElement;
@@ -15100,8 +15145,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       try { if (inHand && typeof focused.selectionStart === "number") caret = [focused.selectionStart, focused.selectionEnd]; } catch { caret = null; }
       const pane = sh.pane;
       const tabs = dtplTabs([
-        { id: "rules", label: `Rules (${rules.length})`, build: (p) => { S.tab = "rules"; dtplSbRulesPane(S, p); } },
-        { id: "try", label: `Try on ${S.parts.length}`, build: (p) => { S.tab = "try"; dtplSbTryPane(S, p); } },
+        { id: "rules", label: `Rules (${rules.length})`, build: (p) => { dtplSbTab(S, "rules"); dtplSbRulesPane(S, p); } },
+        { id: "try", label: `Try on ${S.parts.length}`, build: (p) => { dtplSbTab(S, "try"); dtplSbTryPane(S, p); } },
+        // Compare has its own two panes: the sheet above the tabs steps aside.
+        { id: "compare", label: "Compare", build: (p) => { dtplSbTab(S, "compare"); dtplSbComparePane(S, p); } },
       ], pane, S.tab);
 
       // The rail: CHANGE (n) with × per operation, Marks, the catch's bar.
@@ -15128,6 +15175,13 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const stored = (S.marks || []).map((m) => el("div", { class: "muted t-sm" }, m.description || m.hole_id || "—"));
       const rerun = el("button", { class: "btn btn-xs", type: "button" }, "Catch");
       rerun.onclick = () => dtplSbRequestCatch(S, null);
+      // The reference's render in the rail: what it said, when, on which Base.
+      const rr = dtplSbRender(S), rState = dtplSbRenderState(S, rr);
+      const rNow = rState === "fresh" ? rr : null;
+      const rWords = RC ? RC.renderVerdictWords(rr, rState, "") : null;
+      const rSum = rNow && rNow.summary ? rNow.summary : null;
+      const notDrawn = RC && rSum ? RC.renderRuleNotes(rSum, rules, null).not_drawn : [];
+      const onBase = rNow && rNow.base_version != null ? `Base v${rNow.base_version}` : (sb.base && sb.base.label) || "—";
       sh.tabs.replaceWith(tabs); sh.tabs = tabs;
       sh.rail.replaceChildren(
         el("h4", { class: "drawing-rail-h" }, `Change (${changes.length})`),
@@ -15137,6 +15191,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("h4", { class: "drawing-rail-h" }, "Catch"),
         S.catchSlot,
         el("div", { class: "dtpl-catch-acts" }, rerun),
+        el("h4", { class: "drawing-rail-h" }, "Render"),
+        el("dl", { class: "drawing-meta dtpl-verify" }, [
+          el("dt", {}, "Verdict"), el("dd", { class: rWords && rWords.warn ? "is-warn" : null }, rWords ? rWords.text : "Not rendered"),
+          el("dt", {}, "Rendered"), el("dd", {}, rNow && rNow.finished_at ? dtplWhen(rNow.finished_at) : "—"),
+          el("dt", {}, "Sheets"), el("dd", {}, rSum && rNow.verdict !== "failure" && rSum.pages != null ? String(rSum.pages) : "—"),
+          el("dt", {}, "On"), el("dd", {}, onBase),
+        ]),
+        ...(notDrawn.length ? [
+          el("h4", { class: "drawing-rail-h" }, `Not drawn (${notDrawn.length})`),
+          el("div", { class: "dr-patch-lines" }, notDrawn.map((line) => el("div", { class: "dr-patch-line" }, el("span", {}, line)))),
+        ] : []),
         el("h4", { class: "drawing-rail-h" }, "Sandbox"),
         el("dl", { class: "drawing-meta" }, [
           el("dt", {}, "By"), el("dd", {}, sb.by_label || "—"),
@@ -15148,6 +15213,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         focused.focus();
         if (caret) try { focused.setSelectionRange(caret[0], caret[1]); } catch { /* not a text box */ }
       }
+      // The render line, the cap over the sheet and the verdict under it follow
+      // the sandbox as it is now: after an operation the render reads stale.
+      dtplSbRenderLine(S); dtplSbCap(S); dtplSbVerdict(S);
       dtplSbRings(S);
     }
 
@@ -15162,6 +15230,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const counts = RC && refOut ? RC.catchCounts(refOut) : null;
       const shortOf = new Map(((refOut && refOut.rules) || []).map((r) => [r.id, !!r.short]));
       const overlaps = RC && refOut ? RC.overlapLines(refOut, rules) : {};
+      // What the reference's render drew, while it is the render of these rules:
+      // a count that differs from the catch reads "catch → drawn" in amber.
+      const rr = dtplSbRender(S);
+      const notes = RC && rr && rr.summary && dtplSbRenderState(S, rr) === "fresh" ? RC.renderRuleNotes(rr.summary, rules, counts) : null;
+      const drawn = (id) => (notes && notes.counts[id]) || null;
+      const under = (id) => { const have = overlaps[id] || []; return [...have, ...((notes && notes.below[id]) || []).filter((l) => !have.includes(l))]; };
       const lines = RC ? RC.describeEdges(body.edges) : [];
       const reads = refOut && refOut.edges && refOut.edges.reads ? refOut.edges.reads : null;
       const edgeSlot = el("div", {});
@@ -15183,10 +15257,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         const edit = el("button", { class: "btn btn-xs", type: "button", "aria-label": "Edit", onclick: () => dtplHandRow(S, r) }, "✎");
         const x = el("button", { class: "btn btn-xs", type: "button", "aria-label": "Remove" }, "×");
         x.onclick = () => dtplSbApply(S, [{ op: "remove_rule", id: r.id }], { btn: x });
-        const row = dtplRuleRow(words, i + 1, counts && r.id in counts ? counts[r.id] : null, {
-          id: r.id, drag: true, selected: S.sel === r.id, short: shortOf.get(r.id),
+        const row = dtplRuleRow(words, i + 1, drawn(r.id) ? drawn(r.id).text : (counts && r.id in counts ? counts[r.id] : null), {
+          id: r.id, drag: true, selected: S.sel === r.id, short: shortOf.get(r.id) || !!(drawn(r.id) && drawn(r.id).differs),
           onClick: () => { S.sel = S.sel === r.id ? null : r.id; dtplSbRings(S); syncSel(); },
-          actions: [edit, x], below: overlaps[r.id] || [],
+          actions: [edit, x], below: under(r.id),
         });
         row.addEventListener("dragstart", (e) => { dragId = r.id; row.classList.add("is-dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", r.id); });
         row.addEventListener("dragend", () => { dragId = null; row.classList.remove("is-dragging"); });
@@ -15203,19 +15277,23 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       });
       if (!rules.length) list.append(el("div", { class: "muted t-sm" }, "No rules."));
       const addBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplHandRow(S, null) }, "+ Rule");
-      const baseRow = dtplRuleRow({ name: "Base default", takes: "", measured: "" }, "", counts ? counts.base_default : null, {
-        selected: S.sel === "base",
+      const baseRow = dtplRuleRow({ name: "Base default", takes: "", measured: "" }, "", notes && notes.base ? notes.base.text : (counts ? counts.base_default : null), {
+        selected: S.sel === "base", short: !!(notes && notes.base && notes.base.differs),
         onClick: () => { S.sel = S.sel === "base" ? null : "base"; dtplSbRings(S); syncSel(); },
       });
       baseRow.classList.add("dtpl-base");
+      const found = (refOut && refOut.findings) || [];
       p.append(list, el("div", { class: "dtpl-add" }, addBtn), S.handSlot, baseRow,
-        ...((refOut && refOut.findings) || []).map(dtplWarn));
+        ...found.map(dtplWarn),
+        ...(notes ? notes.lines.filter((l) => !found.includes(l)) : []).map(dtplWarn));
     }
 
     // Rings on the reference: the selected rule's holes (or BASE DEFAULT's), the marks numbered.
     function dtplSbRings(S) {
       if (!S.viewer || !S.viewer.setRings) return;
-      const refOut = dtplSbOut(S);
+      // The catch of the part whose sheet is shown; marks are the reference's.
+      const onPart = S.shown && S.shown.kind === "part" ? S.shown.component_id : null;
+      const refOut = dtplSbOut(S, onPart);
       const holes = refOut && Array.isArray(refOut.holes) ? refOut.holes : [];
       const byId = new Map(holes.map((h) => [h.id, h]));
       let ids = [];
@@ -15223,7 +15301,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       else if (S.sel) ids = (((refOut && refOut.rules) || []).find((r) => r.id === S.sel) || {}).taken || [];
       const sel = ids.map((x) => byId.get(x)).filter(Boolean);
       const markN = new Map(S.picks.map((m) => [m.hole_id, m.n]));
-      const marks = S.picks.map((m) => byId.get(m.hole_id) || m.hole).filter(Boolean);
+      const marks = onPart ? [] : S.picks.map((m) => byId.get(m.hole_id) || m.hole).filter(Boolean);
       S.viewer.setRings([
         ...dtplRingsFor(S.ents, sel, S.sel === "base" ? "is-base" : "is-rule"),
         ...dtplRingsFor(S.ents, marks, "is-mark", (h) => markN.get(h.id)),
@@ -15592,14 +15670,19 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       slot.replaceChildren(el("div", { class: "dtpl-hand-wrap" }, [el("div", { class: "dr-row" }, [...fields, apply, cancel]), err]));
     }
 
-    // TRY ON: [+ Part] and one row per part: Part · CAD · a count per rule · Base default.
+    // TRY ON: [+ Part] [Render all] and one row per part: Part · CAD · a count per
+    // rule · Base default · Render. A row whose render is of these rules opens
+    // its sheets above the tabs.
     function dtplSbTryPane(S, p) {
       const RC = dtplRC();
       const t = S.t;
       const rules = ((S.sb.body || {}).rules) || [];
       const addBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbPickPart(S) }, "+ Part");
+      const withCad = S.parts.filter((c) => c.cad_sha256).map((c) => c.component_id);
+      const allBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbRequestRender(S, withCad, { all: true }) }, "Render all");
+      allBtn.disabled = !withCad.length || !!S.all || withCad.some((id) => S.rowBars.has(id) || S.asking.has(id));
       const slot = el("div", {});
-      const cols = 3 + rules.length;
+      const cols = 4 + rules.length;
       const rows = S.parts.map((c) => {
         const out = dtplSbOut(S, c.component_id);
         const counts = RC && out ? RC.catchCounts(out) : null;
@@ -15635,15 +15718,32 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           ...rules.map((r) => el("td", { class: `num${shortOf.get(r.id) ? " is-warn" : ""}` }, counts && r.id in counts ? String(counts[r.id]) : "—")),
           el("td", { class: "num" }, counts ? String(counts.base_default) : "—"),
         ];
-        return el("tr", { class: out && out.status && out.status !== "ok" ? "is-warn" : null }, [label, cad, ...cells, el("td", {}, assign)]);
+        // Render: the verdict of this part's render of these rules, the button,
+        // and its bar while it is queued or drawn.
+        const r = dtplSbRender(S, c.component_id);
+        const state = dtplSbRenderState(S, r);
+        const words = RC ? RC.renderVerdictWords(r, state, dtplStamp(r && r.finished_at)) : null;
+        const bar = S.rowBars.get(c.component_id) || null;
+        const rowBtn = c.cad_sha256 ? el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbRequestRender(S, [c.component_id]) }, "Render") : null;
+        if (rowBtn) rowBtn.disabled = !!bar || S.asking.has(c.component_id);
+        const renderCell = el("td", { class: "dtpl-try-render" }, [
+          el("span", { class: words ? (words.warn ? "is-warn" : null) : "muted" }, words ? words.text : "—"),
+          rowBtn, bar ? bar.el : null,
+        ].filter(Boolean));
+        const opens = !!(RC && RC.renderHasSheets(r)) && state === "fresh";
+        const cls = [out && out.status && out.status !== "ok" ? "is-warn" : "", opens ? "dtpl-row" : ""].filter(Boolean).join(" ");
+        return el("tr", {
+          class: cls || null,
+          onclick: opens ? (e) => { if (!hitRowControl(e)) dtplSbShow(S, c.is_reference ? { kind: "reference" } : { kind: "part", component_id: c.component_id }); } : null,
+        }, [label, cad, ...cells, renderCell, el("td", {}, assign)]);
       });
       p.append(
-        el("div", { class: "dtpl-add" }, addBtn), slot,
+        el("div", { class: "dtpl-add" }, [addBtn, allBtn]), S.allSlot, slot,
         el("div", { class: "table-wrap" }, el("table", { class: "dtpl-try", style: "font-size:0.875rem" }, [
           el("thead", {}, el("tr", {}, [
             el("th", {}, "Part"), el("th", {}, "CAD"),
             ...rules.map((r, i) => el("th", { class: "num", title: r.name || "" }, String(i + 1))),
-            el("th", { class: "num" }, "Base default"), el("th", {}),
+            el("th", { class: "num" }, "Base default"), el("th", {}, "Render"), el("th", {}),
           ])),
           el("tbody", {}, rows.length ? rows : [dtplEmpty(cols + 1, "No parts.")]),
         ])),
@@ -15701,6 +15801,460 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       ])));
       paint();
       search.focus();
+    }
+
+    // ---- Phase 5: the sandbox draws (DRAWING_TEMPLATES §4.4: Render, Try on, Compare, Bring up) ----
+    // A render is an item of purpose try: the reference's, or a Try on part's.
+    // The server answers the newest per part (`renders`); whether it is still
+    // the render of the rules on the page is said by the rules core
+    // (renderStateNow) against the sandbox's fingerprint as the page holds it,
+    // so an Apply turns every line to "Not rendered" without a reload.
+    const dtplStamp = (iso) => {
+      if (!iso) return "";
+      const d = new Date(iso), z = (n) => String(n).padStart(2, "0");
+      return `${z(d.getDate())}/${z(d.getMonth() + 1)} ${z(d.getHours())}:${z(d.getMinutes())}`;
+    };
+    const dtplDot = () => el("span", { class: "muted" }, "·");
+    const dtplSbRender = (S, key) => S.renders.get(key || dtplSbRefKey(S)) || null;
+    const dtplSbRenderState = (S, r) => {
+      const RC = dtplRC();
+      return RC ? RC.renderStateNow(r, { bodySha: S.sb.body_sha256, baseVersionId: S.sb.base_version_id }) : (r && r.state) || "none";
+    };
+    // The tab in front; Compare has its own two panes, so the sheet above the tabs steps aside.
+    const dtplSbTab = (S, id) => { S.tab = id; S.refSlot.style.display = id === "compare" ? "none" : ""; };
+    const dtplSbAlive = (S) => _dtplSb === S && dtplState.view === "sandbox" && dtplState.sandboxId === S.id;
+    // An item as getDrawingTemplateItem answers it, in the shape of `renders`.
+    const dtplSbRenderOf = (it) => {
+      const sum = it.summary && typeof it.summary === "object" ? it.summary : null;
+      const rq = it.request && typeof it.request === "object" ? it.request : {};
+      return {
+        item_id: it.id, component_id: it.component_id, is_reference: rq.is_reference === true, status: it.status,
+        state: it.status === "done" ? "fresh" : (it.status === "queued" || it.status === "running") ? it.status : "failed",
+        error: it.error || (it.status === "cancelled" ? "Cancelled" : null),
+        verdict: sum ? sum.verdict || null : null, failure: sum ? sum.failure || null : null,
+        finished_at: it.finished_at || null, job_id: it.job_id || null,
+        body_sha256: rq.body_sha256 || null, base_version: rq.base_version ?? null, cad_revision: rq.cad_revision || null, summary: sum,
+      };
+    };
+
+    // The line above the sheet: the reference's render in words, or its bar.
+    function dtplSbRenderLine(S) {
+      if (S.topBar) { if (S.topBar.el.parentNode !== S.renderSlot) S.renderSlot.replaceChildren(S.topBar.el); return; }
+      const RC = dtplRC();
+      const key = dtplSbRefKey(S);
+      const r = dtplSbRender(S);
+      const state = dtplSbRenderState(S, r);
+      const part = S.parts.find((c) => c.component_id === key) || {};
+      const words = RC ? RC.renderVerdictWords(r, state, dtplStamp(r && r.finished_at)) : null;
+      const segs = [];
+      if (words && state === "fresh") {
+        segs.push(el("span", {}, part.name || part.part_number || S.t.name || "Reference"));
+        if (r.cad_revision) segs.push(dtplDot(), el("span", {}, `Rev ${r.cad_revision}`));
+        segs.push(dtplDot(), el("span", { class: words.warn ? "is-warn" : null }, words.text));
+      } else if (words) segs.push(el("span", { class: "is-warn" }, words.text));
+      else segs.push(el("span", { class: state === "stale" ? "is-warn" : "muted" }, "Not rendered"));
+      S.renderSlot.replaceChildren(el("div", { class: "dr-strip-head" }, segs));
+    }
+    // The cap over the sheet: a part's name with the way back, or that the
+    // sheet shown was drawn before the last change.
+    function dtplSbCap(S) {
+      const cap = S.capEl;
+      if (!cap) return;
+      const sh = S.shown || {};
+      let kids = [];
+      if (sh.kind === "part") {
+        const c = S.parts.find((x) => x.component_id === sh.component_id) || {};
+        const r = dtplSbRender(S, sh.component_id);
+        kids = [
+          el("span", {}, `${c.name || c.part_number || "Part"}${r && r.cad_revision ? ` · Rev ${r.cad_revision}` : ""}`),
+          el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbShow(S, { kind: "reference" }) }, "← Reference"),
+        ];
+      } else if (sh.kind === "render") {
+        const r = dtplSbRender(S);
+        // Drawn on other rules than the page holds now; or the newest render left no sheets and these are the ones before it.
+        const state = dtplSbRenderState(S, r);
+        if (r && r.job_id !== sh.job_id && state !== "stale") kids = [el("span", { class: "is-warn" }, "Previous render")];
+        else if (!r || r.job_id !== sh.job_id || state !== "fresh") kids = [el("span", { class: "is-warn" }, "Before the last change")];
+      }
+      cap.replaceChildren(...kids);
+      cap.style.display = kids.length ? "" : "none";
+    }
+    // Under the cap: a render whose verification failed says so, with the
+    // engine's four checks and its findings in its own words.
+    function dtplSbVerdict(S) {
+      const box = S.verdictEl;
+      if (!box) return;
+      const sh = S.shown || {};
+      const r = sh.kind === "part" ? dtplSbRender(S, sh.component_id) : dtplSbRender(S);
+      if (!r || r.job_id !== sh.job_id || r.verdict !== "fail") { box.replaceChildren(); return; }
+      const RC = dtplRC();
+      const sum = r.summary || {};
+      const verify = drVerifyLines({ verify: sum.verify });
+      // No rule list given: every finding is a line of its own.
+      const lines = RC ? RC.renderRuleNotes(sum, [], null).lines : [];
+      box.replaceChildren(...[
+        dtplWarn("Verification failed"),
+        verify.length ? el("dl", { class: "drawing-meta dtpl-verify" }, verify.flatMap((l) => [el("dt", {}, l.label), el("dd", { class: l.warn ? "is-warn" : null }, l.text)])) : null,
+        ...lines.map(dtplWarn),
+      ].filter(Boolean));
+    }
+    // What the sheet slot shows: a Try on part's render when asked for, else the
+    // sandbox's render of the reference (fresh, or stale under its cap), else
+    // the reference on the Base alone as phase 1 drew it. A newest render that
+    // left no sheets (a named failure, an error) leaves what is shown in place.
+    // S.viewer and S.ents are always those of the sheet shown: rings and marks
+    // are placed with them and with nothing else.
+    async function dtplSbShow(S, want = {}) {
+      const RC = dtplRC();
+      const refKey = dtplSbRefKey(S);
+      const has = (r) => !!(RC && RC.renderHasSheets(r));
+      let kind = "reference", cid = refKey, r = null;
+      const asked = want.kind === "part" && want.component_id && want.component_id !== refKey ? dtplSbRender(S, want.component_id) : null;
+      if (asked && has(asked)) { kind = "part"; cid = want.component_id; r = asked; }
+      else {
+        const mine = dtplSbRender(S);
+        const state = dtplSbRenderState(S, mine);
+        if (has(mine) && (state === "fresh" || state === "stale")) { kind = "render"; r = mine; }
+        else if (S.shown && S.shown.kind !== "part") { dtplSbCap(S); dtplSbVerdict(S); return; }
+      }
+      const jobId = kind === "reference" ? ((S.t.last_item || {}).job_id || null) : r.job_id;
+      if (S.shown && S.shown.kind === kind && S.shown.component_id === cid && S.shown.job_id === jobId) { dtplSbCap(S); dtplSbVerdict(S); return; }
+      const seq = ++S.showSeq;
+      if (_dtplSheets) { try { _dtplSheets.dispose(); } catch { /* already gone */ } _dtplSheets = null; }
+      S.viewer = null; S.ents = null;
+      S.shown = { kind, component_id: cid, job_id: jobId };
+      if (kind === "reference") {
+        S.capEl = null; S.verdictEl = null;
+        if (_dtplTimer) { clearTimeout(_dtplTimer); _dtplTimer = null; }
+        S.refSlot.replaceChildren();
+        dtplShowReference(S.refSlot, S.t, () => { if (dtplSbAlive(S)) dtplOpenSandbox(S.id, { tab: S.tab }); }, {
+          onPaperClick: (at) => dtplSbClick(S, at),
+          onReady: (viewer, ents) => { if (seq !== S.showSeq) return; S.viewer = viewer; S.ents = ents; dtplSbRings(S); },
+        });
+        return;
+      }
+      const part = S.parts.find((c) => c.component_id === cid) || {};
+      S.capEl = el("div", { class: "dtpl-cap" });
+      S.verdictEl = el("div", {});
+      const target = el("div", { class: "drawing-file-target" }, drLoading("Loading the sheets…"));
+      S.refSlot.replaceChildren(S.capEl, S.verdictEl, target);
+      dtplSbCap(S); dtplSbVerdict(S);
+      let art;
+      try { art = await API.post(token, "getDrawingRenderArtifacts", { job_id: jobId }); }
+      catch (ex) { if (seq === S.showSeq) target.replaceChildren(el("div", { class: "error" }, `Couldn't load the sheets: ${ex.message}`)); return; }
+      if (seq !== S.showSeq || !dtplSbAlive(S)) return;
+      const viewer = await drMountSheets(target, art, {
+        name: `${part.part_number || part.name || S.t.name || "Part"} Rev ${r.cad_revision || ""}`.trim(),
+        // Marks are made on the reference: a part's sheet takes no click.
+        onPaperClick: kind === "render" ? (at) => dtplSbClick(S, at) : null,
+      });
+      if (seq !== S.showSeq || !dtplSbAlive(S)) { if (viewer) viewer.dispose(); return; }
+      _dtplSheets = viewer;
+      S.viewer = viewer; S.ents = viewer ? viewer.entities : null;
+      dtplSbRings(S);
+    }
+
+    // ---- Render: ask, then watch the items one at a time (the pump is serial) ----
+    // A part being asked for or drawn has a bar in its Try on cell (S.rowBars);
+    // the reference's also stands above the sheet (S.topBar). The bars belong to
+    // S, not to a pane, so a repaint or another tab in front never loses them.
+    function dtplSbBars(S, cid) {
+      const start = (b) => { b.stage(1, DR_QUEUE_TOP, 15000, "Waiting for the worker"); return b; };
+      if (!S.rowBars.has(cid)) S.rowBars.set(cid, start(drProgress({ label: "Render", inline: true })));
+      if (cid === dtplSbRefKey(S) && !S.topBar) S.topBar = start(drProgress({ label: "Render" }));
+    }
+    function dtplSbDropBars(S, cid) {
+      const b = S.rowBars.get(cid);
+      if (b) { b.stop(); S.rowBars.delete(cid); }
+      if (cid === dtplSbRefKey(S) && S.topBar) { S.topBar.stop(); S.topBar = null; }
+    }
+    function dtplSbAllOver(S, ok) {
+      if (!S.all) return;
+      const bar = S.all.bar;
+      S.all = null;
+      if (ok) bar.done(""); else bar.fail("");
+      bar.remove(ok ? 900 : 1800);
+    }
+    // [Render] in the head (ids null = the reference), [Render] on a Try on row,
+    // [Render all]. A 409 means the sandbox moved on in another tab: reload it.
+    async function dtplSbRequestRender(S, ids, o = {}) {
+      const refKey = dtplSbRefKey(S);
+      const want = ids && ids.length ? ids.slice() : (refKey ? [refKey] : []);
+      if (!want.length || want.some((c) => S.asking.has(c) || S.rowBars.has(c))) return;
+      S.flash("");
+      for (const c of want) { S.asking.add(c); dtplSbBars(S, c); }
+      if (o.all) {
+        S.all = { total: want.length, done: 0, bar: drProgress({ label: "Render all" }) };
+        S.allSlot.replaceChildren(S.all.bar.el);
+        S.all.bar.stage(1, DR_QUEUE_TOP, 15000, "Waiting for the worker");
+      }
+      S.repaint();
+      let res = null;
+      try {
+        res = await API.post(token, "requestDrawingTemplateSandboxRender", { id: S.id, rev: S.sb.rev, ...(ids && ids.length ? { component_ids: want } : {}) });
+      } catch (ex) {
+        for (const c of want) { S.asking.delete(c); dtplSbDropBars(S, c); }
+        if (o.all) dtplSbAllOver(S, false);
+        if (!dtplSbAlive(S)) return;
+        S.flash(ex.message);
+        S.repaint();
+        if (ex.status === 409 && ex.body && ex.body.rev != null) dtplOpenSandbox(S.id, { keep: true });
+        return;
+      }
+      for (const c of want) S.asking.delete(c);
+      if (!dtplSbAlive(S)) return;
+      const items = (res && Array.isArray(res.items) ? res.items : []).filter((i) => i && i.item_id && i.component_id);
+      const skipped = res && Array.isArray(res.skipped) ? res.skipped : [];
+      const got = new Set(items.map((i) => i.component_id));
+      for (const c of want) if (!got.has(c)) dtplSbDropBars(S, c);
+      if (skipped.length) {
+        const nameOf = (id) => { const c = S.parts.find((x) => x.component_id === id) || {}; return c.name || c.part_number || "Part"; };
+        S.flash(skipped.map((x) => `${nameOf(x.component_id)}: ${x.reason || "Skipped"}`).join(" · "));
+      }
+      if (o.all && S.all) { if (items.length) S.all.total = items.length; else dtplSbAllOver(S, false); }
+      dtplSbEnqueue(S, items);
+      S.repaint();
+    }
+    // Items to watch, in the order the pump will take them.
+    function dtplSbEnqueue(S, items) {
+      for (const it of items || []) {
+        if (!it || !it.item_id || !it.component_id) continue;
+        const had = S.queue.find((q) => q.component_id === it.component_id);
+        if (had) had.item_id = it.item_id;      // asked again: the same place, the new item
+        else S.queue.push({ item_id: it.item_id, component_id: it.component_id });
+        dtplSbBars(S, it.component_id);
+      }
+      dtplSbNextRender(S);
+    }
+    function dtplSbNextRender(S) {
+      if (S.watchId || !dtplSbAlive(S)) return;
+      const q = S.queue[0];
+      if (!q) {
+        dtplSbAllOver(S, true);
+        // The server's own reading of every render (stale by Base or by STEP too).
+        if (S.sawRender) { S.sawRender = false; dtplOpenSandbox(S.id, { keep: true }); }
+        return;
+      }
+      const refKey = dtplSbRefKey(S);
+      const watched = q.item_id;
+      S.watchId = watched;
+      // One poll feeds the row's bar, the bar above the sheet when it is the
+      // reference, and Render all's "Rendering 2 of 5".
+      const bars = () => [S.rowBars.get(q.component_id), q.component_id === refKey ? S.topBar : null].filter(Boolean);
+      const fan = {
+        el: S.renderSlot,
+        stage: (f, c, ms, w) => {
+          for (const b of bars()) b.stage(f, c, ms, w);
+          if (S.all) { const k = Math.min(S.all.done, S.all.total - 1), n = S.all.total; S.all.bar.stage(Math.max(1, (k / n) * 100), ((k + 1) / n) * 100, 30000, `Rendering ${k + 1} of ${n}`); }
+        },
+        done: (w) => { for (const b of bars()) b.done(w); },
+        fail: (w) => { for (const b of bars()) b.fail(w); },
+        jump: (v, ok, w) => { for (const b of bars()) b.jump(v, ok, w); },
+        stop: () => { for (const b of bars()) b.stop(); },
+      };
+      dtplWatchItem(watched, {
+        label: "Render", bar: fan, timerKey: "render", alive: () => dtplSbAlive(S), idleMax: 40,
+        onLost: (words) => {
+          S.watchId = null;
+          for (const x of S.queue.splice(0)) dtplSbDropBars(S, x.component_id);
+          dtplSbAllOver(S, false);
+          S.flash(words);
+          // The state is consistent now (nothing watched, no bars): repaint
+          // at once, so Render is live again and no dead bar stands, whether
+          // or not the reload below answers.
+          S.repaint();
+          dtplOpenSandbox(S.id, { keep: true });
+        },
+      }, (it) => {
+        if (!dtplSbAlive(S)) return;
+        S.watchId = null;
+        // Asked again while this one was watched: its item was replaced; watch the new one.
+        if (S.queue[0] !== q || q.item_id !== watched || it.id !== watched) { dtplSbNextRender(S); return; }
+        S.queue.shift();
+        dtplSbDropBars(S, q.component_id);
+        // An item that never drew (skipped: the sandbox moved on before the
+        // worker took it) does not replace a render that still matches the
+        // rules on the page; the reload below is the server's own pick.
+        const before = S.renders.get(q.component_id) || null;
+        if (!(it.status === "skipped" && before && dtplSbRenderState(S, before) === "fresh")) S.renders.set(q.component_id, dtplSbRenderOf(it));
+        S.sawRender = true;
+        if (S.all) S.all.done += 1;
+        S.repaint();
+        if (q.component_id === refKey) { if (!(S.shown && S.shown.kind === "part")) dtplSbShow(S); }
+        else if (S.shown && S.shown.kind === "part" && S.shown.component_id === q.component_id) dtplSbShow(S, S.shown);
+        dtplSbNextRender(S);
+      });
+    }
+
+    // ---- Compare: the saved state beside the sandbox on the reference ----
+    // The pane is kept on S and shown again as long as it is the compare of the
+    // same rules and the same render (a repaint must not reload two sets of
+    // sheets). The rows that differ come in words from the server, built with
+    // the spec core's diff, the one the drawing surface's strip is made with.
+    function dtplSbComparePane(S, p) {
+      const mine = dtplSbRender(S);
+      const state = dtplSbRenderState(S, mine);
+      // Its Render button is live or not with the reference's bar: part of the key, so a kept pane never shows it frozen.
+      const refKey = dtplSbRefKey(S);
+      const busy = refKey && (S.rowBars.has(refKey) || S.asking.has(refKey)) ? "busy" : "";
+      const key = [S.sb.body_sha256 || "", S.sb.base_version_id || "", mine ? mine.item_id : "", mine ? mine.status : "", state, (S.saved || {}).job_id || "", busy].join("|");
+      if (S.cmp && S.cmp.key === key) { p.append(S.cmp.el); return; }
+      dtplCmpStop();
+      const box = el("div", {}, drLoading("Loading the compare…"));
+      S.cmp = { key, el: box };
+      p.append(box);
+      dtplSbCompareLoad(S, S.cmp, state, mine);
+    }
+    async function dtplSbCompareLoad(S, cmp, state, mine) {
+      const box = cmp.el;
+      const mineNow = () => S.cmp === cmp && dtplSbAlive(S);
+      // The tab was left while this loaded (its pane is rebuilt on every tab
+      // click, so the box is out of the page): nothing can be mounted in it.
+      // The kept pane is dropped, so the next visit loads again instead of
+      // showing "Loading the sheets…" for good.
+      const left = () => { if (box.isConnected) return false; if (S.cmp === cmp) S.cmp = null; return true; };
+      const seq = ++S.cmpSeq;
+      let r;
+      try { r = await API.post(token, "getDrawingTemplateSandboxCompare", { id: S.id }); }
+      catch (ex) { if (mineNow()) { box.replaceChildren(el("div", { class: "error" }, `Couldn't load the compare: ${ex.message}`)); S.cmp = null; } return; }
+      if (!mineNow() || seq !== S.cmpSeq) return;
+      if (left()) return;
+      const RC = dtplRC();
+      const saved = r && r.saved ? r.saved : null;
+      const sbx = r && r.sandbox ? r.sandbox : null;
+      const savedBase = (r && r.saved_base) || "Base";
+      // The caption words the render SHOWN, the line the NEWEST render (compareWords).
+      const words = RC && RC.compareWords
+        ? RC.compareWords(sbx, mine, state, dtplStamp(mine && mine.finished_at))
+        : { cap: "Sandbox", line: { text: "Not rendered", warn: true }, empty: "Not rendered" };
+      const nodes = [];
+      if (words.line) {
+        const refKey = dtplSbRefKey(S);
+        const again = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbRequestRender(S, null) }, "Render");
+        again.disabled = !refKey || S.rowBars.has(refKey) || S.asking.has(refKey);
+        nodes.push(el("div", { class: "dtpl-line is-warn dtpl-cap" }, [el("span", {}, words.line.text), again]));
+      }
+      // No saved side: the reference has no render on the Base this sandbox is on.
+      const noSaved = r && r.saved_pending ? `Drawing the reference on ${savedBase}` : `No reference render on ${savedBase}`;
+      if (!sbx && !saved) { nodes.push(el("div", { class: "muted", style: "padding:1rem" }, noSaved)); box.replaceChildren(...nodes); return; }
+      const split = drSplit(saved ? saved.label || "Saved" : savedBase, words.cap);
+      const leftT = el("div", { class: "drawing-file-target" }, saved ? drLoading("Loading the sheets…") : el("div", { class: "muted", style: "padding:1rem" }, noSaved));
+      const rightT = el("div", { class: "drawing-file-target" }, sbx ? drLoading("Loading the sheets…") : el("div", { class: "muted", style: "padding:1rem" }, words.empty));
+      split.left.append(leftT); split.right.append(rightT);
+      const head = [];
+      for (const h of Array.isArray(r.head) ? r.head : []) { if (head.length) head.push(dtplDot()); head.push(el("span", { class: h.warn ? "is-warn" : null }, h.text)); }
+      const lines = Array.isArray(r.lines) ? r.lines : [];
+      // A dimension list that was not read is said so: never a diff, never amber.
+      const unread = !!(r && r.rows_missing);
+      split.strip.replaceChildren(...(unread ? [el("div", { class: "dtpl-line is-warn" }, "Rows not read")] : [
+        head.length ? el("div", { class: "dr-strip-head" }, head) : null,
+        lines.length ? el("ul", { class: "dtpl-diff" }, lines.map((l) => el("li", {}, l))) : null,
+      ].filter(Boolean)));
+      nodes.push(split.el);
+      if (unread || head.length || lines.length) nodes.push(split.strip);
+      box.replaceChildren(...nodes);
+      // Both panes turn sheets together; the rows that differ are amber on the right.
+      const pair = { left: null, right: null };
+      const mount = async (side, target, jobId, name) => {
+        let art;
+        try { art = await API.post(token, "getDrawingRenderArtifacts", { job_id: jobId }); }
+        catch (ex) { if (mineNow()) target.replaceChildren(el("div", { class: "error" }, `Couldn't load the sheets: ${ex.message}`)); return; }
+        if (!mineNow()) return;
+        if (!target.isConnected) { if (S.cmp === cmp) S.cmp = null; return; }
+        const other = side === "left" ? "right" : "left";
+        const viewer = await drMountSheets(target, art, { name, onSheet: drSyncSheets(() => pair[other]) });
+        // null with the target still on the page is "No sheets" (kept); null because the tab was left is a miss.
+        if (!viewer) { if (!target.isConnected && S.cmp === cmp) S.cmp = null; return; }
+        if (!mineNow()) { viewer.dispose(); return; }
+        pair[side] = viewer;
+        _dtplCmp.push(viewer);
+        if (pair[other] && Number(pair[other].sheet) !== Number(viewer.sheet)) viewer.showSheet(pair[other].sheet);
+        if (side === "right" && !unread) {
+          const touched = new Set((Array.isArray(r.touched) ? r.touched : []).map(drTouchKey));
+          const rows = touched.size && art.dimensions ? await drFetchDims(art.dimensions) : [];
+          if (mineNow() && pair.right === viewer) viewer.setTouched(rows.filter((x) => touched.has(drTouchKey(x))).map(drEntId).filter(Boolean));
+        }
+      };
+      if (saved && saved.job_id) mount("left", leftT, saved.job_id, saved.label || "Saved");
+      if (sbx && sbx.job_id) mount("right", rightT, sbx.job_id, "Sandbox");
+    }
+
+    // ---- Bring up: the sandbox's changes replayed on the newer version ----
+    // Nothing lost: one click, under its bar. A change whose rule is gone is
+    // listed in the facts modal with Drop; Bring up there stays disabled until
+    // every lost change is dropped. Never a browser dialog.
+    async function dtplSbBringUp(S, btn) {
+      const sb = S.sb;
+      const lost = sb.behind && Array.isArray(sb.behind.blocked) ? sb.behind.blocked : [];
+      if (lost.length) { dtplSbBringUpModal(S, lost); return; }
+      S.flash("");
+      let again = null;
+      const res = await drBusy(btn, async () => {
+        try { return await API.post(token, "bringUpDrawingTemplateSandbox", { id: S.id, rev: sb.rev }); }
+        catch (ex) {
+          if (ex.status === 409 && ex.body && Array.isArray(ex.body.blocked) && ex.body.blocked.length) { again = ex.body.blocked; return false; }
+          S.flash(ex.message);
+          if (ex.status === 409) dtplOpenSandbox(S.id, { keep: true });
+          return false;
+        }
+      });
+      if (btn.isConnected) btn.disabled = false;
+      if (again) { dtplSbBringUpModal(S, again); return; }
+      if (!res) return;
+      await dtplOpenSandbox(S.id, { keep: true });
+      dtplSbRequestCatch(S, null);
+    }
+    function dtplSbBringUpModal(S, lost) {
+      const sb = S.sb;
+      const move = sb.behind ? (sb.behind.base || sb.behind.type || {}) : {};
+      const label = (v) => (v && (v.label || (v.version != null ? `v${v.version}` : ""))) || "—";
+      const n = Array.isArray(sb.changes) ? sb.changes.length : (Array.isArray(sb.operations) ? sb.operations.length : 0);
+      const dropped = new Set();
+      const err = el("div", { class: "dr-error", style: "display:none;margin-top:0.5rem" });
+      const go = el("button", { class: "btn btn-sm btn-primary", type: "button", disabled: true }, "Bring up");
+      const cancel = el("button", { class: "btn btn-sm", type: "button" }, "Cancel");
+      const rows = lost.map((b) => {
+        const text = el("span", {}, b.line || b.error || "Change");
+        const drop = el("button", { class: "btn btn-xs", type: "button" }, "Drop");
+        drop.onclick = () => {
+          dropped.add(Number(b.index));
+          text.classList.add("dtpl-dropped");
+          drop.disabled = true;
+          go.disabled = dropped.size < lost.length;
+        };
+        return el("div", { class: "dr-patch-line" }, [text, drop]);
+      });
+      const close = openModal(`Bring up "${sb.name || "Sandbox"}"`, el("div", { style: "min-width:min(480px,88vw)" }, [
+        el("dl", { class: "drawing-meta" }, [
+          el("dt", {}, "From"), el("dd", {}, label(move.from)),
+          el("dt", {}, "To"), el("dd", {}, label(move.to)),
+          el("dt", {}, "Changes"), el("dd", {}, `${n} ${n === 1 ? "change" : "changes"}`),
+        ]),
+        el("h4", { class: "drawing-rail-h" }, `No longer fits (${lost.length})`),
+        el("div", { class: "dr-patch-lines" }, rows),
+        err,
+        el("div", { style: "display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:1rem" }, [el("span", { style: "flex:1" }), cancel, go]),
+      ]));
+      cancel.onclick = () => close();
+      go.onclick = async () => {
+        if (go.__drBusy) return;
+        err.style.display = "none"; cancel.disabled = true;
+        let moved = false;
+        const ok = await drBusy(go, async () => {
+          try { await API.post(token, "bringUpDrawingTemplateSandbox", { id: S.id, rev: sb.rev, drop: [...dropped] }); return true; }
+          catch (ex) {
+            // 409: the sandbox moved on meanwhile; what is true now is read again.
+            if (ex.status === 409) { moved = true; S.flash(ex.message); return false; }
+            err.textContent = ex.message; err.style.display = "";
+            return false;
+          }
+        });
+        cancel.disabled = false;
+        if (!ok && !moved) { go.disabled = false; return; }
+        close();
+        await dtplOpenSandbox(S.id, { keep: true });
+        if (ok) dtplSbRequestCatch(S, null);
+      };
     }
 
     // Discard: the facts modal, never a browser dialog: n changes · marks · started by.
@@ -16421,7 +16975,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   }
 
   /** The kind-level tolerance a row offers when it cannot carry a per-feature
-   *  override (§4.1): position kinds → hole_position, pos_t → edge_bore_depth,
+   *  override (§4.1): position kinds and relations → hole_position, the two
+   *  thickness positions → edge_bore_depth,
    *  the outline → outline, a counterbore → counterbore_depth. Null = the
    *  change is code, not spec (§4.3). */
   function drToleranceKindFor(row) {
@@ -16430,8 +16985,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     if (row.feature === "outline" || (at && at.type === "outline")) return "outline";
     const core = specCore();
     if (core && core.TOLERANCE_KINDS.includes(kind) && kind !== "general") return kind;
-    if (["pos", "pos_x", "pos_y", "pos_y_top", "cc", "ctq", "twin", "ends_in", "from", "to"].includes(kind)) return "hole_position";
-    if (kind === "pos_t") return "edge_bore_depth";
+    if (["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "cc", "ctq", "ctq_across", "twin", "ends_in", "from", "to"].includes(kind)) return "hole_position";
+    if (kind === "pos_t" || kind === "pos_t_far") return "edge_bore_depth";
     if (at && at.type === "hole" && kind === "depth" && String(at.axis || "").toUpperCase() !== "Z") return "edge_bore_depth";
     if (/cbore|counterbore/.test(kind)) return "counterbore_depth";
     return null;
@@ -16440,18 +16995,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   const drNum = (v) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : String(v ?? ""));
   const drDimKey = (r) => `${r.sheet}|${r.feature}|${r.kind}`;
   // The touched set keys a row by the kind pair a datum move swaps between
-  // (pos_y ↔ pos_y_top, pos_x ↔ pos_x_far), so the candidate's row lights amber
-  // under its new kind (DRAWING_DIALOGUE §4.2).
-  const drTouchKey = (r) => `${r.sheet}|${r.feature}|${String(r.kind).replace(/^pos_y_top$/, "pos_y").replace(/^pos_x_far$/, "pos_x")}`;
+  // (pos_y ↔ pos_y_top, pos_x ↔ pos_x_far, and across the thickness pos_t ↔
+  // pos_t_far), so the candidate's row lights amber under its new kind
+  // (DRAWING_DIALOGUE §4.2).
+  const drTouchKey = (r) => `${r.sheet}|${r.feature}|${String(r.kind).replace(/^pos_y_top$/, "pos_y").replace(/^pos_x_far$/, "pos_x").replace(/^pos_t_far$/, "pos_t")}`;
 
-  /** An address in words: "Ø5 at (37, 58.5)", "groove X at 12", "pocket at (40, 300)". */
-  function drAtWords(at) {
-    if (!at || typeof at !== "object") return "";
-    if (at.type === "hole") return `Ø${drNum(at.D)} at (${drNum(at.pos?.[0])}, ${drNum(at.pos?.[1])})`;
-    if (at.type === "groove") return `groove ${String(at.axis || "").toUpperCase()} at ${drNum(at.offset)}`;
-    if (at.type === "pocket") return `pocket at (${drNum(at.at?.[0])}, ${drNum(at.at?.[1])})`;
-    return "";
-  }
+  /** An address in words: "Ø5 at (37, 58.5)", "groove X at 12", "pocket at (40, 300)".
+   *  The words are the spec core's (describeAt), the same the server's diff lines use. */
+  const drAtWords = (at) => { const c = specCore(); return c ? c.describeAt(at) : ""; };
+  /** A row kind in words for a title ("from the rear edge"); "" without the core. */
+  const drKindWords = (kind, ctx) => { const c = specCore(); return c && c.describeRowKind ? c.describeRowKind(kind, ctx) : ""; };
 
   /** A job result's unmatched list in one shape: carried overrides that met no
    *  feature, and pair rules that met no two holes. drawset reports the pairs
@@ -16736,6 +17289,40 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     return [];
   }
 
+  /** Two panes side by side with a caption each and the strip under both: the
+   *  drawing surface's Compare and a sandbox's Compare are this one markup. */
+  function drSplit(leftCap, rightCap) {
+    const cap = (txt) => el("div", { class: "drawing-split-cap" }, txt);
+    const left = el("div", { class: "drawing-split-pane" }, cap(leftCap));
+    const right = el("div", { class: "drawing-split-pane" }, cap(rightCap));
+    return { el: el("div", { class: "drawing-split" }, [left, right]), left, right, strip: el("div", { class: "dr-strip" }) };
+  }
+  /** onSheet for one of two viewers shown together: the other turns to the same
+   *  sheet. `other()` answers the other handle (or null while it is not there). */
+  const drSyncSheets = (other) => (n) => { const o = other(); if (o && Number(o.sheet) !== Number(n)) o.showSheet(n); };
+  /** A render's sheets in `target` from its artefacts (getDrawingRenderArtifacts):
+   *  the viewer handle with `entities` on it, or null when there is nothing to
+   *  show ("No sheets" unless opts.quiet). opts: name, onSelect, onSheet,
+   *  onPaperClick, needEntities (no sidecar = nothing to show), quiet. */
+  async function drMountSheets(target, art, opts = {}) {
+    const pngs = art && Array.isArray(art.pngs) ? art.pngs.filter(Boolean) : [];
+    const ents = pngs.length && art.entities ? await drFetchJson(art.entities) : null;
+    if (!target.isConnected) return null;
+    const read = !!(ents && Array.isArray(ents.sheets));
+    if (!pngs.length || (opts.needEntities && !(read && ents.sheets.length))) {
+      if (!opts.quiet) target.replaceChildren(el("div", { class: "dtpl-line is-warn" }, "No sheets"));
+      return null;
+    }
+    target.replaceChildren();
+    const entities = read ? ents : { sheets: [] };
+    const viewer = window.PortalViewer.renderSheets(target, {
+      pngs, entities, name: opts.name || "",
+      onSelect: opts.onSelect || null, onSheet: opts.onSheet || null, onPaperClick: opts.onPaperClick || null,
+    });
+    viewer.entities = entities;
+    return viewer;
+  }
+
   /** drawset's verdict on a job as label · value pairs (DRAWINGS_TAB_UX §13.4):
    *  Round trip · Completeness · Wall flags · Regression; `warn` marks the
    *  amber ones (a mismatch, a missing kind, a flag, anything but OK). */
@@ -16767,7 +17354,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     const pngs = Array.isArray(ctx.pngs) ? ctx.pngs.filter(Boolean) : [];
     const core = specCore();
     const state = {
+      // Two rows, two questions (DRAWING_TEMPLATES §7). `latest` is the chain's
+      // tail (the highest seq of any status): only parent_seq reads it. `head`
+      // is the live head — the newest row that is not discarded or failed, what
+      // the server builds the next change on: every read of patch CONTENT is
+      // from it, never from a dead tail.
       latest: spec?.latest || null,
+      head: spec?.head || null,
+      // The body the live head is based on when that is not On's (an open carry
+      // after Promote or Rebase); null = the head is on the Template line's version.
+      headBody: spec?.head_template?.body || null,
       history: Array.isArray(spec?.history) ? spec.history.slice() : [],
       cadRev: null, live: false,
       touched: _drSurfaceTouched.get(drawing.id) || new Set(),
@@ -16788,15 +17384,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // rows open nothing.
     const editable = isDraft && viewingCurrent;
     const parentSeq = () => (state.latest ? Number(state.latest.seq) || 0 : 0);
-    const proposed = () => (state.latest && state.latest.status === "proposed" ? state.latest : null);
+    const headPatch = () => (state.head && state.head.patch) || null;
+    const headSeq = () => (state.head ? Number(state.head.seq) || 0 : 0);
+    const proposed = () => (state.head && state.head.status === "proposed" ? state.head : null);
     const setMsg = (node, text, kind) => { node.textContent = text || ""; node.className = kind === "error" ? "dr-error" : "dr-refused"; node.style.display = text ? "" : "none"; };
     // After a reload the page memory is empty but the Patch lines are not: the
     // rows they touch are amber again, rebuilt from the pending diff (the same
     // blast radius the server answers on Apply).
-    if (!state.touched.size && core && state.latest?.patch) {
+    if (!state.touched.size && core && headPatch()) {
       const accP = (spec?.patch && spec.patch.patch) || null, accS = spec?.patch ? Number(spec.patch.seq) || 0 : 0;
-      if (parentSeq() > accS) {
-        const pend = drPendingLines(accP, state.latest.patch).map((l) => ({ ...l.op, reason: "" }));
+      if (headSeq() > accS) {
+        const pend = drPendingLines(accP, headPatch()).map((l) => ({ ...l.op, reason: "" }));
         for (const t of core.touchedEntities(pend, dims)) state.touched.add(drTouchKey(t));
       }
     }
@@ -16828,7 +17426,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const rejected = Array.isArray(res?.rejected) ? res.rejected : [];
       if (rejected.length) setMsg(msg, rejected.map((r) => r.reason).join(" · "), "refused");
       if (!res || !res.patch_id) return false;
+      // The new row is both the tail and the live head.
       state.latest = { patch_id: res.patch_id, seq: res.seq, patch: res.patch, patch_sha256: res.patch_sha256, status: "proposed", origin };
+      state.head = state.latest;
       // The server stores the ops as the validator normalised them (tolerance
       // grammar, address case) and does not echo them: the same validator runs
       // here so the history words match after the next reload.
@@ -16900,8 +17500,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // pos_x_far, so the row's kind maps back to the op's kind.
     const POS_FORM = { pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y" };
     const isPosRow = (r) => !!POS_FORM[r.kind] && !!r.at && typeof r.at === "object" && r.at.type === "hole";
-    const edgeNames = () => ({ ...((spec?.template?.body || {}).edge_names || {}), ...((state.latest?.patch || {}).edge_names || {}) });
-    const datumSide = (axis) => (state.latest?.patch?.datums || {})[axis] || ((spec?.template?.body || {}).datums || {})[axis] || "min";
+    // The template body the next change builds on: the live head's base when an
+    // open carry sits on a newer version than the Template line's, else On's.
+    const tmplBody = () => (state.headBody ?? spec?.head_template?.body ?? spec?.template?.body ?? {});
+    const edgeNames = () => ({ ...(tmplBody().edge_names || {}), ...((headPatch() || {}).edge_names || {}) });
+    const datumSide = (axis) => ((headPatch() || {}).datums || {})[axis] || (tmplBody().datums || {})[axis] || "min";
+    // A row kind in words for THIS drawing: which edge a position row starts
+    // from follows its datums and edge names (describeRowKind's context).
+    const kindWords = (kind) => drKindWords(kind, { datums: { x: datumSide("x"), y: datumSide("y") }, edge_names: edgeNames() });
     // A row opens the form only when the vocabulary has an op for it (§13.2):
     // an override kind with an address, or a kind with a kind-level tolerance.
     // A kind in neither list opens nothing. A relation row ("through",
@@ -16985,7 +17591,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       for (const r of dims) {
         const opens = canOpen(r);
         const tr = el("tr", { class: `dr-dim${opens ? " is-clickable" : ""}` }, [
-          td(r.sheet), td(r.feature), td(r.kind, "mono"), td(drNum(r.value), "num"), td(r.tol || "—"), td(r.view || ""),
+          td(r.sheet), td(r.feature), el("td", { class: "mono", title: kindWords(r.kind) || null }, r.kind == null ? "" : String(r.kind)), td(drNum(r.value), "num"), td(r.tol || "—"), td(r.view || ""),
         ]);
         tr.__row = r;
         tr.onclick = () => {
@@ -17061,9 +17667,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!rows.length && !state.region) { setChildren(selSlot); return; }
       const kinds = new Map();
       for (const r of rows) kinds.set(r.kind, (kinds.get(r.kind) || 0) + 1);
-      const kindText = [...kinds.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).map(([k, n]) => `${k} ×${n}`).join(", ");
+      const kindList = [...kinds.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
+      const kindText = kindList.map(([k, n]) => `${k} ×${n}`).join(", ");
       setChildren(selSlot, el("div", { class: "dr-selection" }, [
-        el("span", {}, [`${rows.length} selected`, kindText ? ` · ${kindText}` : ""].join("")),
+        el("span", { title: kindList.map(([k, n]) => `${kindWords(k)} ×${n}`).join(", ") || null }, [`${rows.length} selected`, kindText ? ` · ${kindText}` : ""].join("")),
         state.region ? el("span", { class: "muted" }, drRegionWords(state.region)) : null,
         el("button", { class: "btn btn-xs", type: "button", "aria-label": "Clear selection", onclick: clearSelection }, "×"),
       ].filter(Boolean)));
@@ -17271,7 +17878,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     };
     const unmatchedLine = (u, errNode) => el("div", { class: "dr-patch-line" }, [
       el("span", { class: "is-warn" }, drUnmatchedWords(u)),
-      editable && drUnmatchedDropOp(u) && (!u.pair || drPatchHasPair(state.latest?.patch, u))
+      editable && drUnmatchedDropOp(u) && (!u.pair || drPatchHasPair(headPatch(), u))
         ? el("button", { class: "btn btn-xs", type: "button", onclick: (e) => dropUnmatched(u, e.currentTarget, errNode) }, "Drop")
         : null,
     ].filter(Boolean));
@@ -17294,7 +17901,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     const acceptedSeq = () => (spec?.patch ? Number(spec.patch.seq) || 0 : 0);
     function paintPatch() {
       if (!dims.length) { setChildren(patchSlot); return; }
-      const lines = parentSeq() > acceptedSeq() && state.latest?.patch ? drPendingLines(acceptedPatch(), state.latest.patch) : [];
+      // Pending = the live head above the accepted row; a discarded or failed tail lists nothing.
+      const lines = headSeq() > acceptedSeq() && headPatch() ? drPendingLines(acceptedPatch(), headPatch()) : [];
       let renderBtn = null;
       if (editable) {
         renderBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: true, onclick: () => startIterate(renderBtn, patchErr) }, "Render");
@@ -17334,6 +17942,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!dims.length) { setChildren(specSlot); return; }
       const t = spec?.template || null;
       const acc = spec?.patch || null;
+      // An open carry already on the template's current version (after Rebase or
+      // Promote): the move is pending Keep, and Rebase has nothing left to do.
+      const pend = spec?.pending || null;
+      const rebaseOpen = !!(t && t.current_version_id && (
+        (pend && pend.spec_version_id === t.current_version_id)
+        || (state.head && ["proposed", "candidate"].includes(state.head.status) && state.head.spec_version_id === t.current_version_id && t.drift)));
       const rows = state.history.slice().sort((x, y) => Number(y.seq) - Number(x.seq));
       const shown = rows.slice(0, 3);
       setChildren(specSlot,
@@ -17341,10 +17955,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("dl", { class: "drawing-meta" }, [
           el("dt", {}, "Template"),
           el("dd", {}, t ? [`${t.name} v${t.version}${t.origin === "portal" ? " · promoted" : ""}`, t.drift && t.current_version != null
-              ? el("span", { class: "dr-refused", style: "margin-left:0.4rem" }, `v${t.current_version} available`) : null,
+              ? el("span", { class: "dr-refused", style: "margin-left:0.4rem" }, `v${t.current_version} ${rebaseOpen ? "pending" : "available"}`) : null,
               // Rebase (Phase 6): a carry row on the current version, rendered and
               // diffed like any other step; nothing moves until Keep.
-              t.drift && t.current_version != null && editable
+              t.drift && t.current_version != null && editable && !rebaseOpen
                 ? el("button", { class: "btn btn-xs", type: "button", style: "margin-left:0.4rem", onclick: async (e) => {
                     const b = e.currentTarget;
                     await drBusy(b, async () => {
@@ -17352,7 +17966,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
                         await API.post(token, "rebaseDrawingSpec", { drawing_id: drawing.id, parent_seq: parentSeq() });
                         await reload();
                       } catch (ex) {
-                        if (ex.status === 409) { await reload(); return false; }
+                        // A 409 (the chain moved, or nothing to rebase onto) repaints to what
+                        // is true now and says why, in the reopened surface.
+                        if (ex.status === 409) { _drSurfaceReopen.set(drawing.id, { error: ex.message, form: null }); await reload(); return false; }
                         setMsg(patchErr, ex.message, "error"); b.disabled = false;
                         return false;
                       }
@@ -17384,7 +18000,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // disabled and carries the reason as its title.
     function openHistory() {
       const snapshots = new Map();
-      for (const p of [spec?.patch, state.latest, ...(Array.isArray(spec?.open) ? spec.open : [])]) if (p && p.patch) snapshots.set(Number(p.seq), p.patch);
+      for (const p of [spec?.patch, state.latest, state.head, ...(Array.isArray(spec?.open) ? spec.open : [])]) if (p && p.patch) snapshots.set(Number(p.seq), p.patch);
       const rows = state.history.slice().sort((x, y) => Number(y.seq) - Number(x.seq));
       const msg = el("div", { class: "dr-refused", style: "display:none;margin-top:0.5rem" });
       let close = () => {};
@@ -17392,11 +18008,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("thead", {}, el("tr", {}, ["Seq", "Origin", "Status", "Ops", "Time", ""].map((h) => el("th", {}, h)))),
         el("tbody", {}, rows.map((h) => {
           const seq = Number(h.seq);
-          const isLatest = state.latest && Number(state.latest.seq) === seq;
+          // "Current" is the live head: a dead tail can be reverted to, the head not to itself.
+          const isHead = state.head && Number(state.head.seq) === seq;
           let action = null;
-          if (!isLatest && editable && ["accepted", "discarded", "candidate", "failed"].includes(h.status)) {
+          if (!isHead && editable && ["accepted", "discarded", "candidate", "failed"].includes(h.status)) {
             const to = snapshots.get(seq);
-            const r = to ? drRevertOps(state.latest?.patch || null, to) : { refused: "snapshot not loaded" };
+            const r = to ? drRevertOps(headPatch(), to) : { refused: "snapshot not loaded" };
             if (r.ops && r.ops.length) {
               action = el("button", { class: "btn btn-xs", type: "button", onclick: async (e) => {
                 const b = e.currentTarget;
@@ -17419,31 +18036,31 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     async function mountCompare(job) {
       if (!job || !filePane.isConnected) return;
       const failed = job.status !== "done";
-      const cap = (txt) => el("div", { class: "drawing-split-cap" }, txt);
       const candTarget = el("div", { class: "drawing-file-target" }, drLoading("Loading the candidate…"));
-      const strip = el("div", { class: "dr-strip" }, el("div", { class: "loading" }, ""));
-      const left = el("div", { class: "drawing-split-pane" }, [cap(`Issue ${letter}`), fileTarget]);
-      const right = el("div", { class: "drawing-split-pane" }, [cap("Candidate"), candTarget]);
-      setChildren(filePane, failed ? fileTarget : el("div", { class: "drawing-split" }, [left, right]), strip);
+      const split = drSplit(`Issue ${letter}`, "Candidate");
+      const strip = split.strip;
+      strip.append(el("div", { class: "loading" }, ""));
+      if (!failed) { split.left.append(fileTarget); split.right.append(candTarget); }
+      setChildren(filePane, failed ? fileTarget : split.el, strip);
 
       let candDims = [];
       if (!failed) {
         try {
           const art = await API.post(token, "getDrawingRenderArtifacts", { job_id: job.id });
           if (art && art.dimensions) candDims = await drFetchDims(art.dimensions);
-          const candPngs = art && Array.isArray(art.pngs) ? art.pngs.filter(Boolean) : [];
-          const candEnts = state.sheets && candPngs.length && art.entities ? await drFetchJson(art.entities) : null;
-          if (state.sheets && candPngs.length && candEnts && Array.isArray(candEnts.sheets) && candEnts.sheets.length) {
-            // The candidate's sheets beside the current issue's, same sheet, the
-            // same overlay; the boxes the patch touched amber (§6 Compare).
-            const candByEnt = new Map();
-            for (const r of candDims) { const id = drEntId(r); if (id) { if (!candByEnt.has(id)) candByEnt.set(id, []); candByEnt.get(id).push(r); } }
+          // The candidate's sheets beside the current issue's, same sheet, the
+          // same overlay; the boxes the patch touched amber (§6 Compare).
+          const candByEnt = new Map();
+          for (const r of candDims) { const id = drEntId(r); if (id) { if (!candByEnt.has(id)) candByEnt.set(id, []); candByEnt.get(id).push(r); } }
+          const cand = state.sheets ? await drMountSheets(candTarget, art, {
+            name: `${drawing.drawing_number} candidate`, needEntities: true, quiet: true,
+            onSelect: onSheetSelect((id) => candByEnt.get(id) || []),
+            onSheet: drSyncSheets(() => state.sheets),
+          }) : null;
+          if (!filePane.isConnected || !candTarget.isConnected) { if (cand) cand.dispose(); return; }
+          if (cand && state.sheets) {
             state.candDims = candDims;
-            state.cand = window.PortalViewer.renderSheets(candTarget, {
-              pngs: candPngs, entities: candEnts, name: `${drawing.drawing_number} candidate`,
-              onSelect: onSheetSelect((id) => candByEnt.get(id) || []),
-              onSheet: (n) => { if (state.sheets && Number(state.sheets.sheet) !== Number(n)) state.sheets.showSheet(n); },
-            });
+            state.cand = cand;
             state.cand.setTouched(touchedIds(candDims)); state.cand.setSelected(selIds(candDims));
             if (Number(state.cand.sheet) !== Number(state.sheets.sheet)) state.cand.showSheet(state.sheets.sheet);
             if (ctx.onCandidateDispose) ctx.onCandidateDispose(() => { if (state.cand) state.cand.dispose(); state.cand = null; state.candDims = null; });
@@ -17460,16 +18077,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!filePane.isConnected) return;
       const result = job.result || {};
       const seg = (txt, warn) => el("span", { class: warn ? "is-warn" : null }, txt);
-      const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
       const head = [];
       if (!failed) {
-        const c = core.diffDimensionLists(dims, candDims).counts;
-        head.push(seg(`${c.a} → ${c.b}`), dot(), seg(`${plural(c.tol_changed, "tolerance")} changed`), dot(), seg(`${plural(c.value_changed, "value")} changed`, c.value_changed > 0));
-        // A per-dimension datum move is one row gone and one new at the same
-        // address with the kind swapped (DRAWING_DIALOGUE §4.2): said as such.
-        const swaps = Number(c.datum_swaps) || 0;
-        if (swaps) head.push(dot(), seg(`${plural(swaps, "dimension")} measured from the other edge`));
-        if (c.added - swaps > 0 || c.removed - swaps > 0) head.push(dot(), seg(`+${c.added - swaps} added · ${c.removed - swaps} removed`, true));
+        // The counts in words are the spec core's (describeDiffHead), the same
+        // a sandbox's Compare prints: a datum move reads "measured from the
+        // other edge", never one row gone and one new (DRAWING_DIALOGUE §4.2).
+        for (const h of core.describeDiffHead(core.diffDimensionLists(dims, candDims))) { if (head.length) head.push(dot()); head.push(seg(h.text, h.warn)); }
         const curGeo = spec?.issue_job?.result?.geometry_sha256 || null, candGeo = result.geometry_sha256 || null;
         if (curGeo && candGeo) head.push(dot(), seg(curGeo === candGeo ? `geometry same as Issue ${letter}` : `geometry differs from Issue ${letter}`, curGeo !== candGeo));
       }
@@ -17692,12 +18305,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
             ])
           : (sw.includes("spec_not_recorded") ? amber("not recorded") : dash())));
         const c = p.dimensions_vs_superseded || null;
-        const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+        // The counts in words are the spec core's (describeDiffHead), as on the
+        // Compare strip; this row leaves out the totals and the added / removed
+        // segment, as it always has.
+        const sc = specCore();
+        const vs = c && sc ? sc.describeDiffHead({ counts: c }).slice(1).filter((h) => !/^\+\d+ added · \d+ removed$/.test(h.text)) : [];
         specRows.push(el("dt", {}, sup && sup.revision ? `vs Issue ${sup.revision}` : "vs previous"), el("dd", {}, c
           ? line([
-              el("span", {}, `${plural(c.tol_changed || 0, "tolerance")} changed`),
-              el("span", { class: c.value_changed ? "is-warn" : null }, `${plural(c.value_changed || 0, "value")} changed`),
-              c.datum_swaps ? el("span", {}, `${plural(c.datum_swaps, "dimension")} measured from the other edge`) : null,
+              ...vs.map((h) => el("span", { class: h.warn ? "is-warn" : null }, h.text)),
               p.geometry_same === true ? el("span", {}, "geometry same") : (p.geometry_same === false ? amber("geometry differs") : null),
             ])
           : dash()));

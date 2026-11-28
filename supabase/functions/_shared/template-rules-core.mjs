@@ -468,6 +468,67 @@ export function describeRuleOps(startBody, ops) {
   return lines;
 }
 
+/**
+ * replayRuleOps(startBody, ops, oldStartBody) → { body, kept: number[], blocked: [{ index, line, error }] }.
+ * Bring up (§4.4): a sandbox's operations replayed one at a time on another
+ * start body. An operation that no longer fits (its rule is gone, its id is
+ * taken, a reorder that no longer lists every rule) is skipped and listed with
+ * its CHANGE line, worded against the body so far; the ones after it still apply.
+ * `kept` are the indexes of the operations that applied, in order.
+ * `oldStartBody` is the start the operations were made on. A set_rule replaces
+ * the whole rule, so replaying one over a rule the new start ALSO changed would
+ * take that change back out without a word: such an operation (and a
+ * remove_rule of that rule) is listed instead. An add_rule whose id the new
+ * start already holds is listed, and so is every later operation on that id —
+ * it would act on the other side's rule. With no old start, or the same one,
+ * nothing more is listed.
+ */
+export function replayRuleOps(startBody, ops, oldStartBody = null) {
+  let body = normaliseRuleBody(startBody);
+  const kept = [], blocked = [];
+  const tainted = new Map();   // rule id → why an operation on it is listed
+  if (oldStartBody != null) {
+    const stable = (v) => (Array.isArray(v) ? `[${v.map(stable).join(",")}]`
+      : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}`
+      : JSON.stringify(v ?? null));
+    const sig = (b) => new Map(normaliseRuleBody(b).rules.map((r) => [r.id, stable(r)]));
+    const was = sig(oldStartBody), now = sig(body);
+    for (const [id, j] of was) if (now.has(id) && now.get(id) !== j) tainted.set(id, "changed in the newer version as well");
+  }
+  const ruleIdOf = (op) => (!isObj(op) ? null
+    : op.op === "set_rule" || op.op === "add_rule" ? (isObj(op.rule) ? op.rule.id : null)
+    : op.op === "remove_rule" ? op.id : null);
+  (Array.isArray(ops) ? ops : []).forEach((op, index) => {
+    const id = ruleIdOf(op);
+    const block = (error) => blocked.push({ index, line: describeRuleOp(op, body), error });
+    if (id != null && tainted.has(id) && (op.op === "set_rule" || op.op === "remove_rule")) { block(tainted.get(id)); return; }
+    const r = applyRuleOps(body, [op]);
+    if (r.ok) { body = r.body; kept.push(index); return; }
+    if (op && op.op === "add_rule" && id != null && body.rules.some((x) => x.id === id)) tainted.set(id, "the newer version has a rule of its own here");
+    block(r.errors.map((e) => e.error).join("; "));
+  });
+  return { body, kept, blocked };
+}
+
+/**
+ * sandboxBehind(...) → null | { base: { from, to } | null, type: { from, to } | null }.
+ * A sandbox is behind when the Base it was started on, or the type version it
+ * started from, has a newer current version (§4.4 "Behind vN"). from / to are
+ * { id, version }. `baseVersionId` null (a sandbox from before it was recorded)
+ * is not behind; a type with no version is never behind on the type.
+ * `baseVersion` / `startedFromVersion` are the version NUMBERS of the two ids
+ * the sandbox holds, when the caller knows them.
+ */
+export function sandboxBehind({ baseVersionId, baseVersion, baseCurrent, startedFromVersionId, startedFromVersion, typeCurrent } = {}) {
+  const cur = (v) => (isObj(v) && v.id ? { id: v.id, version: v.version ?? null } : null);
+  const bc = cur(baseCurrent), tc = cur(typeCurrent);
+  const base = baseVersionId && bc && bc.id !== baseVersionId
+    ? { from: { id: baseVersionId, version: baseVersion ?? null }, to: bc } : null;
+  const type = tc && tc.id !== (startedFromVersionId ?? null)
+    ? { from: { id: startedFromVersionId ?? null, version: startedFromVersion ?? null }, to: tc } : null;
+  return base || type ? { base, type } : null;
+}
+
 /** A fresh rule id from 6+ random characters (the caller supplies the randomness). */
 export function ruleIdFrom(seed) {
   const s = String(seed || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
@@ -505,5 +566,112 @@ export function overlapLines(part, rules) {
   for (const [loser, by] of Object.entries(tally)) {
     out[loser] = Object.entries(by).map(([w, n]) => `loses ${n} ${n === 1 ? "hole" : "holes"} to ${nameOf(w)}`);
   }
+  return out;
+}
+
+// ---- Phase 5: a sandbox render as the page reads it (§4.4 Render, Try on) ----
+// The server answers a render's state when the page was loaded; the page holds
+// the sandbox's fingerprint as it is NOW (an Apply moves it), so the last word
+// on fresh / stale is said here, by one function, for the line, the Try on
+// cell, the Rules counts and Compare alike.
+
+/** "none" | "queued" | "running" | "fresh" | "stale" | "failed" for a render of
+ *  getDrawingTemplateSandbox against the sandbox's fingerprint and Base now. */
+export function renderStateNow(render, { bodySha, baseVersionId } = {}) {
+  if (!isObj(render)) return "none";
+  const s = String(render.state || "");
+  if (!["queued", "running", "fresh", "stale", "failed"].includes(s)) return "none";
+  if (s !== "fresh") return s;
+  if (bodySha && render.body_sha256 && render.body_sha256 !== bodySha) return "stale";
+  const on = isObj(render.summary) ? render.summary.base_version_id : null;
+  if (baseVersionId && on && on !== baseVersionId) return "stale";
+  return "fresh";
+}
+
+/** A render that left sheets: drawn, whether its verification passed or not. */
+export function renderHasSheets(render) {
+  return isObj(render) && !!render.job_id && (render.verdict === "pass" || render.verdict === "fail");
+}
+
+/** The verdict of a render in words, or null when there is nothing to say yet
+ *  (none, stale, queued, running): "PASS · 28/11 10:14", "FAIL · …" (amber),
+ *  the named failure (amber), the item's error (amber). `when` is the stamp. */
+export function renderVerdictWords(render, state, when) {
+  if (!isObj(render)) return null;
+  if (state === "failed") return { text: String(render.error || "Failed"), warn: true };
+  if (state !== "fresh") return null;
+  const at = when ? ` · ${when}` : "";
+  if (render.verdict === "pass") return { text: `PASS${at}`, warn: false };
+  if (render.verdict === "fail") return { text: `FAIL${at}`, warn: true };
+  if (render.verdict === "failure") return { text: String(render.failure || "Not drawn"), warn: true };
+  return null;
+}
+
+/** Compare's words (§4.4), each from its own source. The caption of the right
+ *  pane describes the render it SHOWS (`shown`, the server's pick: the newest
+ *  render of the reference with sheets, state fresh | stale); the line above
+ *  describes the NEWEST render (`newest` with `state` = renderStateNow): its
+ *  error or the engine's named failure in words, "Not rendered" when the rules
+ *  moved on or nothing was drawn, nothing when the render shown is the newest
+ *  and fresh. `empty` is what the right pane says when there is nothing to show.
+ *  → { cap, line: { text, warn } | null, empty }. */
+export function compareWords(shown, newest, state, when) {
+  const sh = isObj(shown) ? shown : null;
+  const shownFresh = !!sh && sh.state === "fresh";
+  const cap = sh && sh.state === "stale" ? "Sandbox · before the last change" : "Sandbox";
+  const words = renderVerdictWords(newest, state, when);
+  const refused = state === "failed" || (state === "fresh" && isObj(newest) && newest.verdict === "failure");
+  let line = null;
+  if (refused && words) line = { text: words.text, warn: true };
+  else if (!(shownFresh && state === "fresh")) line = { text: "Not rendered", warn: true };
+  const empty = !sh && refused && words && state !== "failed" ? words.text : "Not rendered";
+  return { cap, line, empty };
+}
+
+/** What a render's summary adds to the Rules tab: per rule the count as text
+ *  ("8", or "9 → 8" where the drawing differs from the catch), the lines under
+ *  a rule, the lines that belong to no rule, and what is not drawn yet.
+ *  `caught` = catchCounts(part) or null. */
+export function renderRuleNotes(summary, rules, caught) {
+  const out = { counts: {}, base: null, below: {}, lines: [], not_drawn: [] };
+  if (!isObj(summary)) return out;
+  const list = Array.isArray(rules) ? rules : [];
+  const drawnOf = new Map((Array.isArray(summary.rules) ? summary.rules : []).filter(isObj).map((r) => [r.id, r.count]));
+  const cell = (c, d) => {
+    const has = (v) => typeof v === "number" && Number.isFinite(v);
+    if (!has(d)) return has(c) ? { text: String(c), differs: false } : null;
+    if (!has(c) || c === d) return { text: String(d), differs: false };
+    return { text: `${c} → ${d}`, differs: true };
+  };
+  for (const r of list) {
+    const c = cell(caught ? caught[r.id] : null, drawnOf.get(r.id));
+    if (c) out.counts[r.id] = c;
+  }
+  out.base = cell(caught ? caught.base_default : null, summary.base_default);
+  const under = (id, text) => { if (text) (out.below[id] = out.below[id] || []).push(String(text)); };
+  for (const f of Array.isArray(summary.rule_findings) ? summary.rule_findings : []) {
+    const text = String(f || "");
+    if (!text) continue;
+    // The engine starts a rule's finding with the rule's name; the longest name wins.
+    const owner = list.filter((r) => r.name && text.startsWith(`${r.name}:`)).sort((a, b) => b.name.length - a.name.length)[0];
+    if (owner) under(owner.id, text); else out.lines.push(text);
+  }
+  for (const l of Array.isArray(summary.lost_partners) ? summary.lost_partners : []) {
+    if (!isObj(l) || !l.text) continue;
+    if (list.some((r) => r.id === l.rule)) under(l.rule, l.text); else out.lines.push(String(l.text));
+  }
+  // An overlap is worded with rule names: one that names a rule the page does not hold is left out, never printed by id.
+  const known = new Set(list.map((r) => r.id));
+  const overlaps = (Array.isArray(summary.overlaps) ? summary.overlaps : [])
+    .filter((o) => isObj(o) && Array.isArray(o.rules) && o.rules.every((id) => known.has(id)));
+  for (const [id, lines] of Object.entries(overlapLines({ overlaps }, list))) for (const l of lines) under(id, l);
+  const edges = isObj(summary.edges) ? summary.edges : null;
+  if (edges && edges.error) out.lines.push(String(edges.error));
+  for (const f of Array.isArray(summary.shall_be_findings) ? summary.shall_be_findings : []) if (f) out.lines.push(String(f));
+  const mism = Number(summary.rule_rows_mismatches) || 0;
+  if (mism) out.lines.push(`${mism} ${mism === 1 ? "row differs" : "rows differ"} from what the rules resolve`);
+  const mis = Number(summary.misprints) || 0;
+  if (mis) out.lines.push(`${mis} ${mis === 1 ? "misprint" : "misprints"}`);
+  for (const n of Array.isArray(summary.not_drawn_yet) ? summary.not_drawn_yet : []) if (isObj(n) && n.text) out.not_drawn.push(String(n.text));
   return out;
 }

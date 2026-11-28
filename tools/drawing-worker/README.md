@@ -95,6 +95,50 @@ The job draws a part on a template version and writes no drawing.
 Behaviour test (stdlib, no network): `python3 tools/drawing-worker/test_worker_sandbox.py`
 (also run by `node --test tests/`).
 
+### A sandbox's own render (mode `sandbox` with a type body)
+
+`docs/DRAWING_TEMPLATES.md` §4.4, §5.3 (phase 5). In a sandbox, Render draws a part with the Base
+**and the sandbox's working copy** (its rules and edges) as the type body. The job is still mode
+`sandbox`; the poll answer adds three fields: `purpose` (`reference` | `try`), `type_body` (the
+working copy as a canonical JSON **string**; `null` for a reference render) and `type_body_sha256`.
+
+- `type_body` on any other mode is refused at claim (`Only a sandbox takes a type body`); one that is
+  not a string, or comes without `type_body_sha256`: `Type body without its fingerprint`.
+- In `render` the string is hashed exactly as received and must equal `type_body_sha256`
+  (`type body differs from its fingerprint`, before drawset runs). It is written **byte for byte**
+  to `<temp>/type.json` (never re-serialised, never YAML, **never under `specs/`**: the next
+  registration would read it back as a Mac spec) and handed to the engine on the same command line
+  as before plus `--type <temp>/type.json`. No `--no-regression`: the engine still builds twice.
+- In `verify` the summary's `type_body_sha256` (the engine's hash of the file it read) must equal
+  it: `the engine drew another type body`.
+- The finish result carries `type_body_sha256` and the per-rule keys of `DRAWSET_SUMMARY`: `rules`
+  (with places, taken and pairs), `base_default`, `base_default_holes`, `rule_findings`, `overlaps`,
+  `lost_partners`, `not_drawn_yet`, `edges`, `layout`, `bands_moved`, `rule_rows`, `shall_be`,
+  `misprints`. The `verify` step's `data` carries the counts only (`rules`, `base_default`,
+  `findings`). The portal refuses a sandbox render whose result does not echo the fingerprint
+  (`The worker drew without the sandbox's rules; restart the worker`): that is what a worker
+  started before this change answers, since it ignores `type_body` and draws the Base alone.
+- A failed verdict (exit 3) is a result as for the reference render; the reason shown is the first
+  rule finding in the engine's words (`Pin pairs, front: found 8, at least 99`), then
+  `n rows differ from what the rules resolve`, the first "shall be" finding, `n misprints`, and
+  only then the regression line.
+- **Exit 4** is the engine's named failure before any sheet (`failure` and `failure_kind` in the
+  summary: an edge test that cannot tell, a rule the selector cannot evaluate). In mode `sandbox`
+  WITH a type body (a sandbox's own render) that is a **result**: `render` is reported `failed` with the reason, `verify`
+  and `upload` `skipped`, nothing is uploaded, and the worker calls `finishDrawingRender { job_id,
+  source_sha256, result: { failure, failure_kind, rule_findings, edges, type_body_sha256,
+  spec_sha256, spec_body_sha256, source_sha256, drawset_version, verify_ok: false, artifacts: null
+  } }` with no `storage_path`, `file_name` or `sha256`. In mode `issue` / `iterate`, and in mode
+  `sandbox` with no type body (the reference on the Base alone), exit 4 fails the job with the
+  reason in words (no traceback tail): a done item without sheets must never stand as a type's
+  reference.
+
+Tests: `python3 tools/drawing-worker/test_worker_sandbox.py` (a fake engine that takes `--type`),
+and `python3 tools/drawing-worker/test_worker_type.py` — the **real** engine through the worker on
+Side Panel Left Rev B and Side Panel Shared Rev F with `proofs/types/side_panel_seed.json` (four
+renders, about 40 s; skipped when the venv, `drawset.py`, the seed or a STEP is missing). It writes
+nothing into the drawset folder.
+
 ### Modes `features` and `catch` (a part type's rules, no render)
 
 `docs/DRAWING_TEMPLATES.md` §3.9, §10.3 item 13. The catch answers "which holes
@@ -138,6 +182,12 @@ job's component, catch names the template item, the number of parts and rules.
 before these modes refuses the job at claim (`Unknown mode features`); the
 item fails and the catch must be asked for again.
 
+**Restart the worker before the first Render in a sandbox.** A worker started
+before the type body ignores it, draws the Base alone and uploads that; the
+portal refuses the result (`The worker drew without the sandbox's rules;
+restart the worker`), so nothing wrong is shown, and the render must be asked
+for again after the restart.
+
 **Restart the worker before the first reference is chosen.** A worker
 started before sandbox mode claims the job, renders it and only then fails
 at upload with `unknown job mode 'sandbox'`; the item fails and the
@@ -148,6 +198,7 @@ reference must be chosen again.
 | where | what |
 |---|---|
 | `tools/drawing-worker/worker.log` | every poll error, claim, step, finish; drawset's stdout/stderr at DEBUG (gitignored) |
+| `$TMPDIR/drawing-worker-*/type.json` | a sandbox's working copy, exactly the string the poll carried, for `--type`. Removed with the folder; never under `specs/` |
 | `$TMPDIR/drawing-worker-*/` (features / catch) | the STEP (features), `features.json` or `catch_input.json` + `catch.json`. Removed when done, kept on failure |
 | `$TMPDIR/drawing-worker-*/` | the STEP, the temp spec (with `patch:` when the job carries one), `out/` with the PDF, `.sources.json`, `<set>_dimensions.json` and `<set>_entities.json`, `png/` with one PNG per sheet, `drawset.stdout.txt` / `drawset.stderr.txt`. Removed when the job is done; kept when it fails (the log names the folder) |
 | the portal | mode `issue`: the PDF under the documents bucket (`docUploadUrl`) and the issue on the drawing (`finishDrawingRender`); every mode: the PDF, the sheet PNGs, `dimensions.json` and `entities.json` under `drawings/<drawing_id>/renders/<job_id>/` (`drawingRenderUploadUrl`) (mode `sandbox`: `drawing-templates/items/<item>/renders/<job_id>/`, no drawing); the spec catalogue with bodies (`registerDrawingSpecs`) |

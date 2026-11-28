@@ -106,7 +106,8 @@ test("create starts from emptyRuleBody; discard cancels queued items; the type p
 
 test("getDrawingTemplateSandbox answers sandbox, part_type, parts, catch and marks", () => {
   const b = block("getDrawingTemplateSandbox");
-  assert.match(b, /return json\(\{ sandbox, part_type, parts, catch: caught, marks: marks \|\| \[\] \}\);/);
+  // phase 5 added renders and saved beside the five (tests/drawing-templates-phase5-api.test.mjs)
+  assert.match(b, /return json\(\{ sandbox, part_type, parts, catch: caught, marks: marks \|\| \[\], renders, saved \}\);/);
   assert.match(b, /loadSandboxParts\(tdb, part_type, sandbox\.try_component_ids\)/);
   const view = between("function sandboxView(", "/** The 409 every sandbox write");
   assert.match(view, /changes: describeRuleOps\(row\.start_body, operations\)/);

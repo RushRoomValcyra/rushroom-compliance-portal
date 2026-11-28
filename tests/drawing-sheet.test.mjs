@@ -55,7 +55,8 @@ test("the sheets replace the iframe only for the current issue made by a render 
 });
 
 test("the compare pane shows the candidate's sheets with the same overlay, touched boxes amber", () => {
-  assert.ok(/state\.cand = window\.PortalViewer\.renderSheets\(candTarget/.test(layer), "the candidate is not drawn as sheets");
+  assert.ok(/await drMountSheets\(candTarget, art, \{/.test(layer) && /state\.cand = cand;/.test(layer), "the candidate is not drawn as sheets");
+  assert.ok(/const viewer = window\.PortalViewer\.renderSheets\(target, \{/.test(app.slice(app.indexOf("async function drMountSheets("))), "drMountSheets draws the sheets");
   assert.ok(/state\.cand\.setTouched\(touchedIds\(candDims\)\)/.test(layer), "touched rows are not amber on the candidate");
   assert.ok(/\.sheet-ent\.is-touched \{ stroke: var\(--amber\)/.test(css), "a touched box is not amber");
   assert.ok(/\.sheet-ent\.is-selected \{ stroke: var\(--accent\)/.test(css), "a selected box is not in the accent");

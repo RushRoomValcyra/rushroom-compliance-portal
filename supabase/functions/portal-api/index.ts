@@ -51,13 +51,17 @@ import {
   pickNextItem, sandboxTitleBlock, ITEM_PUMP_ORDER, ITEM_CLAIM_STALE_MS, partTypeChange, sandboxFinishCheck,
   FEATURES_FORMAT, featuresFinishCheck, catchFinishCheck, buildCatchInput, newestReleasedStep,
   FEATURES_FAIL_WINDOW_MS, featureKey, featureRetryBlocked, featureErrors,
+  sandboxRenderState, sandboxRenderSummary, pickSandboxRender, pickSavedRender, compareSides,
 } from "../_shared/render-job-core.mjs";
 import {
   applyRuleOps, describeRuleOps, describeEdges, emptyRuleBody, normaliseRuleBody, DEFAULT_EDGES, RULE_ID,
+  replayRuleOps, sandboxBehind,
 } from "../_shared/template-rules-core.mjs";
 import {
   applySpecOps, canonicalJson, canonicalSha, diffDimensionLists, emptyPatch, touchedEntities, validateOps,
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, diffTemplateBodies,
+  liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
+  describeDiffHead, describeDiffRows, diffTouchedKeys,
 } from "../_shared/drawing-spec-core.mjs";
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
@@ -1477,23 +1481,30 @@ function specArtifactUrls(signed: { pdf: string | null; pngs: string[]; dimensio
   };
 }
 
-/** The dimension rows of a finished job's sidecar (artifacts.dimensions), or
- *  [] when the job has none — the sidecar is a list, or an object holding
- *  one under `rows` / `dimensions`. */
-async function loadJobDimensions(result: any): Promise<any[]> {
+/** The dimension rows of a finished job's sidecar (artifacts.dimensions) —
+ *  the sidecar is a list, or an object holding one under `rows` /
+ *  `dimensions` — or NULL when no list was read (no sidecar named, a storage
+ *  error, a file that does not parse). Null is not an empty list: a reader
+ *  that diffs must tell the two apart (Compare). */
+async function readJobDimensions(result: any): Promise<any[] | null> {
   const path = result?.artifacts?.dimensions;
-  if (!path || typeof path !== "string") return [];
+  if (!path || typeof path !== "string") return null;
   try {
     const { data, error } = await db.storage.from(DOC_BUCKET).download(path);
-    if (error || !data) return [];
+    if (error || !data) return null;
     const parsed = JSON.parse(await data.text());
     if (Array.isArray(parsed)) return parsed;
     if (parsed && typeof parsed === "object") {
       if (Array.isArray(parsed.rows)) return parsed.rows;
       if (Array.isArray(parsed.dimensions)) return parsed.dimensions;
     }
-  } catch { /* an unreadable sidecar means no blast radius, not a failure */ }
-  return [];
+  } catch { /* not read */ }
+  return null;
+}
+/** As readJobDimensions, with [] for "not read": for a reader that only counts
+ *  (an unreadable sidecar means no blast radius there, not a failure). */
+async function loadJobDimensions(result: any): Promise<any[]> {
+  return (await readJobDimensions(result)) ?? [];
 }
 
 /** Every object under a job's render folder removed (best effort; the paths
@@ -1515,25 +1526,50 @@ async function removeRenderArtifacts(job: any): Promise<number> {
   return error ? 0 : paths.size;
 }
 
-/** The spec version a drawing's patches build on: the latest patch's base,
- *  else the current issue's render job's version, else the catalogue's current
- *  version of drawings.render_spec. Null when the drawing has no governed spec. */
+/** On (DRAWING_TEMPLATES §7): the spec version this drawing's file is made
+ *  with — the version pinned on its current issue; for a draft, the base of
+ *  its accepted patch; else the issue's render job's version, else the
+ *  catalogue's current version of drawings.render_spec. An open carry or a
+ *  dead row never moves it (onVersionId, _shared/drawing-spec-core.mjs).
+ *  Null when the drawing has no governed spec. */
 async function resolveDrawingSpecVersion(tdb: any, drawing: any, patches: any[]): Promise<any | null> {
-  const latest = patches.length ? patches[patches.length - 1] : null;
-  if (latest) return await loadSpecVersion(tdb, latest.spec_version_id);
+  return (await resolveDrawingOn(tdb, drawing, patches)).on;
+}
+/** On, with what it was read from: the current issue's row (its created_at
+ *  bounds the live head, liveHead's `since`) and the accepted patch row. */
+async function resolveDrawingOn(tdb: any, drawing: any, patches: any[]): Promise<{ on: any | null; revision: any | null; accepted: any | null }> {
+  let revision: any = null;
   if (drawing.current_revision_id) {
-    const { data: rev } = await tdb("drawing_revisions").select("id, spec_version_id, render_job_id").eq("id", drawing.current_revision_id).maybeSingle();
-    if (rev?.spec_version_id) return await loadSpecVersion(tdb, rev.spec_version_id);
-    if (rev?.render_job_id) {
-      const { data: job } = await tdb("drawing_render_jobs").select("spec_version_id").eq("id", rev.render_job_id).maybeSingle();
-      if (job?.spec_version_id) return await loadSpecVersion(tdb, job.spec_version_id);
-    }
+    const { data: rev } = await tdb("drawing_revisions").select("id, status, spec_version_id, render_job_id, created_at").eq("id", drawing.current_revision_id).maybeSingle();
+    revision = rev || null;
   }
-  if (drawing.render_spec) {
+  const accepted = drawing.spec_patch_id ? (patches || []).find((p) => p.id === drawing.spec_patch_id) || null : null;
+  // The job and the catalogue are read only when nothing nearer answers.
+  let on = onVersionId({ revision, accepted });
+  if (!on && revision?.render_job_id) {
+    const { data: job } = await tdb("drawing_render_jobs").select("spec_version_id").eq("id", revision.render_job_id).maybeSingle();
+    on = onVersionId({ revision, accepted, jobVersionId: job?.spec_version_id ?? null });
+  }
+  if (!on && drawing.render_spec) {
     const { data: specRow } = await tdb("drawing_render_specs").select("current_version_id").eq("name", drawing.render_spec).maybeSingle();
-    if (specRow?.current_version_id) return await loadSpecVersion(tdb, specRow.current_version_id);
+    on = onVersionId({ revision, accepted, catalogueVersionId: specRow?.current_version_id ?? null });
   }
-  return null;
+  return { on: on ? await loadSpecVersion(tdb, on) : null, revision, accepted };
+}
+
+/** Live head (DRAWING_TEMPLATES §7): what the next change builds on — the
+ *  newest patch row of the current issue that is not discarded or failed, and
+ *  the version it is based on (On's when the drawing has no live row). A step
+ *  left open on an earlier issue is not it (liveHead's accepted / since).
+ *  `tail` is the highest seq of any status: seq numbering and the parent_seq
+ *  guard read that. */
+async function resolveLiveHead(tdb: any, drawing: any, patches: any[]): Promise<{ head: any | null; tail: any | null; on: any | null; version: any | null }> {
+  const { on, revision, accepted } = await resolveDrawingOn(tdb, drawing, patches);
+  const head = liveHead(patches, { accepted, since: revision?.created_at ?? null });
+  const tail = chainTail(patches);
+  const vid = headVersionId({ head, on: on?.id ?? null });
+  const version = !vid ? null : on && on.id === vid ? on : await loadSpecVersion(tdb, vid);
+  return { head, tail, on, version };
 }
 
 /** The catalogue with each row's current version attached (version,
@@ -1563,32 +1599,30 @@ async function templateList(tdb: any): Promise<{ name: string; version: number |
     .map((r) => ({ name: r.name, version: r.version, body_sha256: r.body_sha256, origin: r.origin }));
 }
 
-/** How many drawings sit on each version of a template: the latest patch's
- *  base, else the current issue's pin. For the rail's "flat_panel: 3 on v2,
+/** How many drawings are On each version of a template (DRAWING_TEMPLATES
+ *  §7): the version pinned on the current issue, overridden only by a DRAFT's
+ *  accepted patch (countOnVersions). A carry not yet kept, or a discarded or
+ *  failed row, counts for nothing. For the rail's "flat_panel: 3 on v2,
  *  48 on v1" (DRAWING_DIALOGUE §5). */
 async function drawingsPerVersion(tdb: any, name: string): Promise<Record<string, number>> {
   const { data: versions } = await tdb("drawing_spec_versions").select("id, version").eq("name", name);
-  const vnum: Record<string, number> = {};
-  for (const v of (versions || []) as any[]) vnum[v.id] = Number(v.version);
-  const ids = Object.keys(vnum);
-  if (!ids.length) return {};
-  const { data: drawings } = await tdb("drawings").select("id, current_revision_id").eq("render_spec", name);
-  const dIds = ((drawings || []) as any[]).map((d) => d.id);
-  if (!dIds.length) return {};
-  const onVersion: Record<string, string> = {};
-  const { data: revs } = await tdb("drawing_revisions").select("id, spec_version_id").in("id", ((drawings || []) as any[]).map((d) => d.current_revision_id).filter(Boolean));
-  const revVersion: Record<string, string> = {};
-  for (const r of (revs || []) as any[]) if (r.spec_version_id) revVersion[r.id] = r.spec_version_id;
-  for (const d of (drawings || []) as any[]) if (d.current_revision_id && revVersion[d.current_revision_id]) onVersion[d.id] = revVersion[d.current_revision_id];
-  const { data: patches } = await tdb("drawing_spec_patches").select("drawing_id, seq, spec_version_id").in("drawing_id", dIds).order("seq", { ascending: true });
-  for (const p of (patches || []) as any[]) onVersion[p.drawing_id] = p.spec_version_id; // ascending: the last wins
-  const counts: Record<string, number> = {};
-  for (const vid of Object.values(onVersion)) {
-    if (!(vid in vnum)) continue;
-    const k = String(vnum[vid]);
-    counts[k] = (counts[k] || 0) + 1;
-  }
-  return counts;
+  const versionNumbers: Record<string, number> = {};
+  for (const v of (versions || []) as any[]) versionNumbers[v.id] = Number(v.version);
+  if (!Object.keys(versionNumbers).length) return {};
+  const { data: drawingRows } = await tdb("drawings").select("id, current_revision_id, spec_patch_id").eq("render_spec", name);
+  const drawings = (drawingRows || []) as any[];
+  if (!drawings.length) return {};
+  const revIds = drawings.map((d) => d.current_revision_id).filter(Boolean);
+  const patchIds = drawings.map((d) => d.spec_patch_id).filter(Boolean);
+  const [{ data: revs }, { data: acc }] = await Promise.all([
+    revIds.length ? tdb("drawing_revisions").select("id, status, spec_version_id").in("id", revIds) : { data: [] },
+    patchIds.length ? tdb("drawing_spec_patches").select("id, spec_version_id").in("id", patchIds) : { data: [] },
+  ]);
+  const revisions: Record<string, any> = {};
+  for (const r of (revs || []) as any[]) revisions[r.id] = { status: r.status, spec_version_id: r.spec_version_id };
+  const accepted: Record<string, any> = {};
+  for (const p of (acc || []) as any[]) accepted[p.id] = { spec_version_id: p.spec_version_id };
+  return countOnVersions({ drawings, revisions, accepted, versionNumbers });
 }
 
 /** The render job behind a drawing's current issue (render_job_id on the
@@ -1877,8 +1911,10 @@ function partTypeKey(name: string, taken: Set<string>): string {
 // finish checks and the catch input in _shared/render-job-core.mjs.
 // ---------------------------------------------------------------------------
 const TEMPLATE_CHANGE_FIELDS =
-  "id, part_type_id, name, started_from_version_id, start_body, operations, body, body_sha256, request, origin, "
+  "id, part_type_id, name, started_from_version_id, base_version_id, start_body, operations, body, body_sha256, request, origin, "
   + "from_drawing_id, state, rev, try_component_ids, created_by, created_by_label, created_at, updated_at";
+/** One template item as the page reads it, with the sandbox it belongs to and what was asked (no part list). */
+const TEMPLATE_RENDER_FIELDS = `${TEMPLATE_ITEM_FIELDS}, change_id, request`;
 const TEMPLATE_CATCH_FIELDS = `${TEMPLATE_ITEM_FIELDS}, change_id, request, parts`;
 const TEMPLATE_MARK_FIELDS = "id, change_id, rule_id, component_id, cad_sha256, hole_id, description, paper, created_by, created_at";
 const SANDBOX_MAX_TRY_PARTS = 20;
@@ -1894,6 +1930,8 @@ function sandboxView(row: any): any {
     operations, body: normaliseRuleBody(row.body), body_sha256: row.body_sha256 ?? null,
     changes: describeRuleOps(row.start_body, operations),
     try_component_ids: Array.isArray(row.try_component_ids) ? row.try_component_ids : [],
+    // The Base version it was made on (0072) and the type version it started from (none before phase 6).
+    base_version_id: row.base_version_id ?? null, started_from_version_id: row.started_from_version_id ?? null,
   };
 }
 
@@ -1996,6 +2034,166 @@ async function loadSandboxMarks(tdb: any, changeId: string): Promise<any[]> {
   return (data || []) as any[];
 }
 
+// ---------------------------------------------------------------------------
+// Drawing Templates phase 5 (docs/DRAWING_TEMPLATES.md §4.4): the sandbox
+// draws. A render is a `try` item of the sandbox; its fingerprint is the
+// working copy (request.body_sha256), the Base version (spec_version_id) and
+// the STEP bytes (cad_sha256). The states, the short summary and the finish
+// checks live in _shared/render-job-core.mjs; Bring up's replay in
+// _shared/template-rules-core.mjs; the compare words in drawing-spec-core.mjs.
+// ---------------------------------------------------------------------------
+
+/** The current version of a part type's own rule set, or null. No type has a
+ *  version before phase 6 (Save), so this answers null until then. */
+async function loadTypeVersion(tdb: any, partTypeId: string): Promise<any | null> {
+  const { data: spec } = await tdb("drawing_render_specs").select("name, current_version_id").eq("part_type_id", partTypeId).maybeSingle();
+  return spec?.current_version_id ? await loadSpecVersion(tdb, spec.current_version_id) : null;
+}
+
+/** Where a sandbox stands against what it was made on: the Base version it
+ *  holds, the current Base and type versions, whether it is behind, and its
+ *  operations replayed on the start Bring up would give it. */
+async function sandboxStanding(tdb: any, row: any, partType: any): Promise<{
+  base: any | null; baseCurrent: any | null; typeCurrent: any | null; behind: any | null;
+  targetStart: any; replay: { body: any; kept: number[]; blocked: any[] };
+}> {
+  const [baseRow, typeCurrent] = await Promise.all([loadBaseRow(tdb), loadTypeVersion(tdb, row.part_type_id)]);
+  const baseCurrent = baseRow?.version ?? null;
+  const base = !row.base_version_id ? null
+    : baseCurrent && baseCurrent.id === row.base_version_id ? baseCurrent : await loadSpecVersion(tdb, row.base_version_id);
+  const startedFrom = !row.started_from_version_id ? null
+    : typeCurrent && typeCurrent.id === row.started_from_version_id ? typeCurrent : await loadSpecVersion(tdb, row.started_from_version_id);
+  const raw: any = sandboxBehind({
+    baseVersionId: row.base_version_id ?? null, baseVersion: base?.version ?? null, baseCurrent,
+    startedFromVersionId: row.started_from_version_id ?? null, startedFromVersion: startedFrom?.version ?? null, typeCurrent,
+  });
+  const targetStart = typeCurrent ? normaliseRuleBody(typeCurrent.body) : row.start_body;
+  // The old start goes with it: an operation on a rule the newer version also
+  // changed is listed, never replayed over that change.
+  const replay: any = replayRuleOps(targetStart, Array.isArray(row.operations) ? row.operations : [], row.start_body);
+  const typeName = partType?.name ?? "Type";
+  const label = (name: string, v: any) => (v?.version != null ? `${name} v${v.version}` : name);
+  const behind = raw ? {
+    base: raw.base ? { from: { ...raw.base.from, label: label("Base", raw.base.from) }, to: { ...raw.base.to, label: label("Base", raw.base.to) } } : null,
+    type: raw.type ? {
+      from: { ...raw.type.from, label: raw.type.from.id ? label(typeName, raw.type.from) : "Base alone" },
+      to: { ...raw.type.to, label: label(typeName, raw.type.to) },
+    } : null,
+    blocked: replay.blocked,
+  } : null;
+  return { base, baseCurrent, typeCurrent, behind, targetStart, replay };
+}
+
+/** The saved state a sandbox is compared with (§4.4 Compare): the type's
+ *  newest DONE reference render WITH SHEETS, made from the reference's pinned
+ *  STEP on the Base version the sandbox is on — the reference on the Base
+ *  alone, since no type has a version before phase 6. A render on another Base
+ *  version is not it: Compare would read that Base's own changes as the
+ *  sandbox's. A reference item the engine refused (no sheets) is not it either
+ *  (pickSavedRender). `baseVersionId` null (a sandbox from before the Base was
+ *  recorded) takes the newest on any version.
+ *  → { label: "Base v3", base_version_id, item_id, job_id, finished_at, verify_ok } | null. */
+async function loadSavedRender(tdb: any, partType: any, baseVersionId: string | null): Promise<any | null> {
+  const sha = String(partType?.reference?.sha256 ?? "").toLowerCase();
+  if (!partType?.id || !sha) return null;
+  let q = tdb("drawing_template_items").select(TEMPLATE_ITEM_FIELDS)
+    .eq("part_type_id", partType.id).eq("purpose", "reference").eq("status", "done").eq("cad_sha256", sha);
+  if (baseVersionId) q = q.eq("spec_version_id", baseVersionId);
+  const { data: rows } = await q.order("created_at", { ascending: false }).limit(20);
+  const it: any = pickSavedRender((rows || []) as any[]);
+  if (!it) return null;
+  const v = await loadSpecVersion(tdb, it.spec_version_id);
+  return {
+    label: v?.version != null ? `Base v${v.version}` : "Base",
+    base_version_id: it.spec_version_id ?? null,
+    item_id: it.id, job_id: it.job_id, finished_at: it.finished_at ?? null,
+    verify_ok: it.summary?.verify_ok !== false,
+  };
+}
+
+/** Whether the type's reference is being drawn on this Base version right now
+ *  (a reference item queued or running for the pinned STEP). */
+async function savedRenderPending(tdb: any, partType: any, baseVersionId: string | null): Promise<boolean> {
+  const sha = String(partType?.reference?.sha256 ?? "").toLowerCase();
+  if (!partType?.id || !sha || !baseVersionId) return false;
+  const { data: rows } = await tdb("drawing_template_items").select("id")
+    .eq("part_type_id", partType.id).eq("purpose", "reference").in("status", ["queued", "running"])
+    .eq("cad_sha256", sha).eq("spec_version_id", baseVersionId).limit(1);
+  return ((rows || []) as any[]).length > 0;
+}
+
+/** The render of each part of a sandbox, as the page reads it: per part the
+ *  item pickSandboxRender chooses out of its try items, newest first. An item
+ *  that never drew (cancelled, or skipped because the sandbox moved on) or
+ *  that failed for another working copy does not hide a render that matches
+ *  the sandbox as it is now.
+ *  `parts` loadSandboxParts' rows (the STEP each part has NOW). */
+async function loadSandboxRenders(tdb: any, row: any, parts: any[]): Promise<any[]> {
+  const { data: rows } = await tdb("drawing_template_items").select(TEMPLATE_RENDER_FIELDS)
+    .eq("change_id", row.id).eq("purpose", "try").neq("status", "cancelled")
+    .order("created_at", { ascending: false }).limit(400);
+  const partOf = new Map<string, any>((parts || []).map((p: any) => [p.component_id, p]));
+  const byPart = new Map<string, any[]>();
+  for (const it of (rows || []) as any[]) {
+    if (!it.component_id) continue;
+    if (!byPart.has(it.component_id)) byPart.set(it.component_id, []);
+    byPart.get(it.component_id)!.push(it);
+  }
+  const out: any[] = [];
+  for (const [componentId, list] of byPart) {
+    const part = partOf.get(componentId) ?? null;
+    const now = { bodySha: row.body_sha256, baseVersionId: row.base_version_id, cadSha: part?.cad_sha256 ?? null };
+    const it: any = pickSandboxRender(list, now);
+    if (!it) continue;
+    const sum = it.summary && typeof it.summary === "object" ? it.summary : null;
+    out.push({
+      item_id: it.id, component_id: it.component_id, is_reference: it.request?.is_reference === true,
+      status: it.status,
+      state: sandboxRenderState(it, now),
+      error: it.error ?? null, verdict: sum?.verdict ?? null, failure: sum?.failure ?? null,
+      finished_at: it.finished_at ?? null, job_id: it.job_id ?? null,
+      body_sha256: it.request?.body_sha256 ?? null, base_version: it.request?.base_version ?? null,
+      cad_revision: it.request?.cad_revision ?? null,
+      summary: sum,
+    });
+  }
+  return out;
+}
+
+/** A render asked of the sandbox as it WAS is no longer wanted once its rules
+ *  change: the queued try items are cancelled (as Bring up does), so the next
+ *  Render is first in line and the rows read "not rendered", not "skipped".
+ *  One the worker has already taken finishes and reads stale. */
+async function cancelQueuedTryItems(tdb: any, before: any, after: any): Promise<void> {
+  if ((before?.body_sha256 ?? null) === (after?.body_sha256 ?? null)) return;
+  await tdb("drawing_template_items").update({ status: "cancelled", finished_at: new Date().toISOString() })
+    .eq("change_id", before.id).eq("purpose", "try").eq("status", "queued");
+}
+
+/** The reference drawn on the Base alone is what Compare sets a sandbox
+ *  beside, and it must be on the Base version the sandbox is on. It is only
+ *  drawn when the reference is pinned, so after the Base moved there is none:
+ *  a sandbox render of the reference asks for it as well — one reference item
+ *  on the CURRENT Base, when the sandbox is on that version and no such item is
+ *  done, queued or running. A sandbox that is behind asks for nothing (Bring up
+ *  comes first; the type's reference render stays the current Base's).
+ *  → true when an item was queued. */
+async function queueReferenceOnBase(tdb: any, session: any, partType: any, row: any): Promise<boolean> {
+  const ref = partType?.reference;
+  const sha = String(ref?.sha256 ?? "").toLowerCase();
+  if (!partType?.id || !ref?.component_id || !ref?.cad_model_revision_id || !ref?.cad_file_id || !sha || !row?.base_version_id) return false;
+  const base = await loadBaseRow(tdb);
+  if (!base?.spec?.current_version_id || base.spec.current_version_id !== row.base_version_id) return false;
+  if (await loadSavedRender(tdb, partType, row.base_version_id)) return false;
+  if (await savedRenderPending(tdb, partType, row.base_version_id)) return false;
+  const { error } = await tdb("drawing_template_items").insert({
+    purpose: "reference", part_type_id: partType.id, spec_version_id: row.base_version_id,
+    component_id: ref.component_id, cad_model_revision_id: ref.cad_model_revision_id, cad_file_id: ref.cad_file_id, cad_sha256: sha,
+    status: "queued", requested_by: session?.uid ?? null, requested_by_label: actorLabel(session),
+  });
+  return !error;
+}
+
 /** Queue a `features` item for every STEP whose (file, sha, format) has no
  *  cache row, no open features item and no recent failed read (§5.2;
  *  featureRetryBlocked holds the cooldown). Returns how many were queued.
@@ -2037,18 +2235,18 @@ async function queueFeatureItems(tdb: any, session: any, parts: any[]): Promise<
 /** The pump's half for `features` and `catch` items (§5.2, §5.3): no render.
  *  features: one STEP, signed, read by catch.py. catch: the sandbox's rules
  *  and edges, the Base's datums and every part's cached features. */
-async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, failItem: (reason: string) => Promise<void>): Promise<any | null> {
+async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, failItem: (reason: string) => Promise<void>): Promise<any | null | typeof PUMP_CLOSED> {
   const isCatch = item.purpose === "catch";
   const skipItem = async (reason: string) => {
     await tdb("drawing_template_items").update({ status: "skipped", error: reason.slice(0, 2000), finished_at: at })
       .eq("id", item.id).eq("status", "running");
-    return null;
+    return PUMP_CLOSED;
   };
   let catch_input: any = null;
   let stepFile: any = null;
   if (isCatch) {
     const change = await loadSandbox(tdb, item.change_id);
-    if (!change) { await failItem("the sandbox no longer exists"); return null; }
+    if (!change) { await failItem("the sandbox no longer exists"); return PUMP_CLOSED; }
     if (change.state !== "sandbox") return await skipItem(`the sandbox is ${change.state}`);
     if (item.request?.body_sha256 && item.request.body_sha256 !== change.body_sha256) {
       return await skipItem("the sandbox changed after the catch was asked");
@@ -2073,7 +2271,7 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
     });
   } else {
     const { data: f } = await tdb("cad_model_files").select("id, file_name, sha256, storage_path").eq("id", item.cad_file_id).maybeSingle();
-    if (!f) { await failItem("the STEP file no longer exists"); return null; }
+    if (!f) { await failItem("the STEP file no longer exists"); return PUMP_CLOSED; }
     if (String(f.sha256 ?? "").toLowerCase() !== String(item.cad_sha256 ?? "").toLowerCase()) {
       return await skipItem("the STEP changed after it was queued");
     }
@@ -2093,7 +2291,7 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
   if (error || !job) {
     // As the reference path: once back to the queue, a second failure fails the item.
     const reason = `the ${item.purpose} job could not be created: ${error?.message || "no row"}`;
-    if (item.error) { await failItem(reason); return null; }
+    if (item.error) { await failItem(reason); return PUMP_CLOSED; }
     await tdb("drawing_template_items").update({ status: "queued", taken_at: null, error: reason.slice(0, 2000) })
       .eq("id", item.id).eq("status", "running");
     return null;
@@ -2108,7 +2306,7 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
     const reason = `STEP could not be signed: ${signErr?.message || "no url"}`;
     await tdb("drawing_render_jobs").update(renderFailPatch(job.steps, reason, at)).eq("id", job.id).eq("status", "running");
     await failItem(reason);
-    return null;
+    return PUMP_CLOSED;
   }
   return {
     ...out, mode: "features", id: job.id, template_item_id: item.id,
@@ -2119,10 +2317,21 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
   };
 }
 
+/** What pumpOneTemplateItem answers when it CLOSED the item it took (skipped
+ *  or failed it before a job was handed out): the pump takes the next one in
+ *  the same poll instead of answering "no job". */
+const PUMP_CLOSED = Symbol("pump closed an item");
+/** How many items one poll may close before it answers "no job" all the same. */
+const PUMP_MAX_CLOSED = 25;
+
 /** The pump (DRAWING_TEMPLATES §5.2): called by the poll only when no real job
  *  is requested, so real work always goes first. Takes the next queued item
  *  with a guarded claim, inserts its job already running for this worker, and
- *  answers the job in the poll's shape — or null for "no job". */
+ *  answers the job in the poll's shape — or null for "no job". An item that is
+ *  closed instead of drawn (its sandbox moved on, its STEP was resent) does not
+ *  cost the worker a poll cycle: the next item is taken at once, at most
+ *  PUMP_MAX_CLOSED times. An empty queue, a lost claim and an item put back in
+ *  the queue end the poll, so the loop never spins on one item. */
 async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
   const at = new Date().toISOString();
   // An item claimed but never given a job (the function died between the claim
@@ -2130,6 +2339,15 @@ async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
   await tdb("drawing_template_items")
     .update({ status: "failed", error: "worker stopped reporting", finished_at: at })
     .eq("status", "running").is("job_id", null).lt("taken_at", new Date(Date.now() - ITEM_CLAIM_STALE_MS).toISOString());
+  for (let i = 0; i <= PUMP_MAX_CLOSED; i++) {
+    const r = await pumpOneTemplateItem(tdb, agent, at);
+    if (r !== PUMP_CLOSED) return r;
+  }
+  return null;
+}
+
+/** One turn of the pump: → the job | null (nothing handed out, stop) | PUMP_CLOSED (the item was closed, take the next). */
+async function pumpOneTemplateItem(tdb: any, agent: string, at: string): Promise<any | null | typeof PUMP_CLOSED> {
   // The oldest 50 hold every queued item in the common case; a full window may
   // hide a higher purpose behind older lower ones, so then each purpose's
   // oldest is read on its own and pickNextItem orders those.
@@ -2153,10 +2371,28 @@ async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
   };
   // Phase 2: a features item reads one STEP, a catch item runs the rules; neither renders.
   if (item.purpose === "features" || item.purpose === "catch") return await pumpRuleItem(tdb, item, agent, at, failItem);
-  // A reference item renders; try, preview and rebase are not built yet.
-  if (item.purpose !== "reference") { await failItem(`Purpose ${item.purpose} is not built yet`); return null; }
+  // A reference item renders the type's reference on the Base alone; a try
+  // item (phase 5) renders one part with the sandbox's working copy as the
+  // type body. Preview and rebase are not built yet.
+  if (item.purpose !== "reference" && item.purpose !== "try") { await failItem(`Purpose ${item.purpose} is not built yet`); return PUMP_CLOSED; }
+  const skipItem = async (reason: string) => {
+    await tdb("drawing_template_items").update({ status: "skipped", error: reason.slice(0, 2000), finished_at: at })
+      .eq("id", item.id).eq("status", "running");
+    return PUMP_CLOSED;
+  };
+  // A try item is drawn only for the sandbox as it was when the render was
+  // asked: the working copy and the Base version are its fingerprint.
+  let change: any = null;
+  if (item.purpose === "try") {
+    change = await loadSandbox(tdb, item.change_id);
+    if (!change) { await failItem("the sandbox no longer exists"); return PUMP_CLOSED; }
+    if (change.state !== "sandbox") return await skipItem("the sandbox was closed");
+    if ((item.request?.body_sha256 ?? null) !== (change.body_sha256 ?? null) || item.spec_version_id !== change.base_version_id) {
+      return await skipItem("the sandbox changed after the render was asked");
+    }
+  }
   const version = await loadSpecVersion(tdb, item.spec_version_id);
-  if (!version) { await failItem("the template version no longer exists"); return null; }
+  if (!version) { await failItem("the template version no longer exists"); return PUMP_CLOSED; }
   const { data: job, error } = await tdb("drawing_render_jobs").insert({
     mode: "sandbox", template_item_id: item.id,
     component_id: item.component_id, cad_model_revision_id: item.cad_model_revision_id, cad_file_id: item.cad_file_id,
@@ -2170,7 +2406,7 @@ async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
     // Once back to the queue (a blip); a second failure fails the item with
     // the insert error instead of flapping queued ↔ running on every poll.
     const reason = `the render job could not be created: ${error?.message || "no row"}`;
-    if (item.error) { await failItem(reason); return null; }
+    if (item.error) { await failItem(reason); return PUMP_CLOSED; }
     await tdb("drawing_template_items").update({ status: "queued", taken_at: null, error: reason.slice(0, 2000) })
       .eq("id", item.id).eq("status", "running");
     return null;
@@ -2179,13 +2415,20 @@ async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
   const closeAs = async (reason: string) => {
     await tdb("drawing_render_jobs").update(renderFailPatch(job.steps, reason, at)).eq("id", job.id).eq("status", "running");
     await failItem(reason);
-    return null;
+    return PUMP_CLOSED;
   };
   const [{ data: component }, { data: stepFile }] = await Promise.all([
     tdb("bom_components").select("id, part_number, name").eq("id", item.component_id).maybeSingle(),
     tdb("cad_model_files").select("id, file_name, sha256, storage_path").eq("id", item.cad_file_id).maybeSingle(),
   ]);
   if (!stepFile) return await closeAs("the STEP file no longer exists");
+  // A resend from Fusion replaces a file row's bytes in place: the item was
+  // queued for other bytes, so it is not drawn (its fingerprint names them).
+  if (stepFile.sha256 && String(stepFile.sha256).toLowerCase() !== String(item.cad_sha256 ?? "").toLowerCase()) {
+    const reason = "the STEP changed after it was queued";
+    await tdb("drawing_render_jobs").update(renderFailPatch(job.steps, reason, at)).eq("id", job.id).eq("status", "running");
+    return await skipItem(reason);
+  }
   const { data: signed, error: signErr } = await db.storage.from(DOC_BUCKET).createSignedUrl(stepFile.storage_path, 3600);
   if (signErr || !signed?.signedUrl) return await closeAs(`STEP could not be signed: ${signErr?.message || "no url"}`);
   const spec_body = canonicalJson(version.body);
@@ -2193,10 +2436,21 @@ async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
   if (version.body_sha256 && spec_body_sha256 !== version.body_sha256) {
     return await closeAs(`spec body ${version.name} v${version.version} does not hash to its stored sha`);
   }
+  // The type body (DRAWING_TEMPLATES §5.3): the sandbox's working copy as a
+  // canonical JSON STRING with its fingerprint, beside the Base body, never
+  // inside it. The worker writes it to a temp file outside specs/ and hands it
+  // to the engine as --type; it hashes the string as received. If the jsonb
+  // round trip ever changed the canonical form the item fails here, by name.
+  let type_body: string | null = null, type_body_sha256: string | null = null;
+  if (change) {
+    type_body = canonicalJson(change.body);
+    type_body_sha256 = await canonicalSha(type_body);
+    if (type_body_sha256 !== change.body_sha256) return await closeAs("the sandbox's rules do not hash to their fingerprint");
+  }
   const [out] = await withRenderJobContext(tdb, [job]);
   return {
     ...out,
-    mode: "sandbox", template_item_id: item.id,
+    mode: "sandbox", template_item_id: item.id, purpose: item.purpose, type_body, type_body_sha256,
     component_id: item.component_id, cad_model_revision_id: item.cad_model_revision_id, cad_file_id: item.cad_file_id,
     spec: version.name, spec_body, spec_body_sha256, spec_patch: null, patch_sha256: null,
     title_block: sandboxTitleBlock(component?.name ?? null, out?.cad_revision ?? null),
@@ -8966,10 +9220,16 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
-    // mode=sandbox (DRAWING_TEMPLATES phase 1, the reference render): no
-    // drawing, revision, document, history or supplier row is touched. Checked
-    // BEFORE the verification guard below: a failed verify is a result here —
-    // the reference shows the engine's output on today's Base, failures too.
+    // mode=sandbox (DRAWING_TEMPLATES phase 1, the reference render; phase 5, a
+    // sandbox's own render): no drawing, revision, document, history or
+    // supplier row is touched. Checked BEFORE the verification guard below: a
+    // failed verify is a result here — the sheets show the engine's output,
+    // failures too. A NAMED failure (the engine's exit 4: an edge test that
+    // cannot tell, a rule it cannot evaluate) is a result as well FOR A
+    // SANDBOX'S OWN RENDER (purpose try): the item is done with the reason in
+    // words and no sheets. A reference render refused by name fails, with the
+    // reason (sandboxFinishCheck): a done item without sheets must never be
+    // the type's reference or Compare's saved side.
     if (job.mode === "sandbox") {
       const res = body.result && typeof body.result === "object" && !Array.isArray(body.result) ? body.result : {};
       const hex = (v: unknown) => /^[0-9a-f]{64}$/i.test(String(v ?? "")) ? String(v).toLowerCase() : null;
@@ -8977,22 +9237,36 @@ Deno.serve(async (req) => {
       if (!item) return await fail("the template item no longer exists");
       const version = await loadSpecVersion(tdb, job.spec_version_id);
       const sheets = normaliseRenderArtifacts(job, res.artifacts);
-      // The three checks (STEP, template, sheets) and verify_ok: _shared/render-job-core.mjs.
-      const check = sandboxFinishCheck({
+      // A sandbox's render must come back with the fingerprint of the working
+      // copy it was asked on: a worker from before phase 5 ignores the type
+      // body and draws the Base alone, which must never be shown as the sandbox's.
+      const wantTypeSha = item.purpose === "try" ? (item.request?.body_sha256 ?? null) : null;
+      if (item.purpose === "try" && !wantTypeSha) return await fail("the render lost the fingerprint it was asked on");
+      // The checks (type fingerprint, STEP, template, sheets) and verify_ok: _shared/render-job-core.mjs.
+      const check: any = sandboxFinishCheck({
         result: res, bodySourceSha: body.source_sha256, itemCadSha: item.cad_sha256,
-        versionSha: version?.body_sha256 ?? null, sheets,
+        versionSha: version?.body_sha256 ?? null, sheets, wantTypeSha, purpose: item.purpose,
       });
       if ("error" in check) return await fail(check.error);
       const { source, verify_ok, verify: verifyFacts } = check;
+      const failed = check.failure === true;
+      const short = sandboxRenderSummary({ ...res, verify_ok, verify: verifyFacts });
       const summary = {
-        pages: res.pages ?? null, verify_ok, verify: verifyFacts,
+        ...short,
         drawset_version: res.drawset_version ?? null,
-        dimension_list_sha256: hex(res.dimension_list_sha256), artifacts: sheets,
+        dimension_list_sha256: hex(res.dimension_list_sha256), artifacts: failed ? null : sheets,
+        body_sha256: item.request?.body_sha256 ?? null, base_version_id: item.spec_version_id ?? null,
       };
-      const steps = setRenderStep(job.steps, "register", "passed", "Reference drawn · no drawing written", at);
+      const words = failed ? `Not drawn · ${short.failure}`.slice(0, 600)
+        : item.purpose === "try" ? "Sandbox drawn · no drawing written" : "Reference drawn · no drawing written";
+      const steps = setRenderStep(job.steps, "register", "passed", words, at);
       const { data: upd, error } = await tdb("drawing_render_jobs").update({
         status: "done", finished_at: at, error: null, steps,
-        result: {
+        // The engine's full answer stays here (the rules with their places and pairs); the item holds the short form.
+        result: failed ? {
+          ...res, mode: "sandbox", verify_ok: false, verify: null, artifacts: null, source_sha256: source,
+          storage_path: null, file_name: null, sha256: null,
+        } : {
           ...res, mode: "sandbox", verify_ok, verify: verifyFacts, artifacts: sheets, source_sha256: source,
           storage_path: sheets.pdf, file_name: String(body.file_name ?? "").trim() || null,
           sha256: String(body.sha256 ?? "").trim().toLowerCase() || null,
@@ -9103,6 +9377,15 @@ Deno.serve(async (req) => {
       spec_version_id: job.spec_version_id ?? null, spec_patch_id: job.spec_patch_id ?? null, render_job_id: job.id,
       dimension_list_sha256: facts.dimension_list_sha256, geometry_sha256: facts.geometry_sha256,
     }).eq("id", r.id);
+    // A step left open on the issue before this one (proposed or rendered,
+    // never Kept, never Discarded) is not this issue's: it is closed here, so
+    // it neither reads as pending on the new issue nor is built on (liveHead
+    // guards the read side as well).
+    {
+      let q = tdb("drawing_spec_patches").update({ status: "discarded" }).eq("drawing_id", drawing.id).in("status", ["proposed", "candidate"]);
+      if (job.spec_patch_id) q = q.neq("id", job.spec_patch_id);
+      await q;
+    }
     // A carry row rendered into a new issue is the drawing's accepted patch now.
     if (job.spec_patch_id) {
       await closeJobPatch(tdb, job, "accepted");
@@ -9219,14 +9502,26 @@ Deno.serve(async (req) => {
     if (!drawing) return json({ error: "Drawing not found" }, 404);
     const patches = await loadSpecPatches(tdb, drawing_id);
     const accepted = patches.find((p) => p.id === drawing.spec_patch_id) || null;
-    const latest = patches.length ? patches[patches.length - 1] : null;
-    const pinned = await resolveDrawingSpecVersion(tdb, drawing, patches);
+    // `latest` keeps its meaning (the highest seq of any status): pages and
+    // parent_seq read it. `head` is what the next change builds on, `pinned`
+    // is On: what the drawing's file is made with (DRAWING_TEMPLATES §7).
+    const latest = chainTail(patches);
+    const { on: pinned, revision: onRevision } = await resolveDrawingOn(tdb, drawing, patches);
+    // The live head of the CURRENT issue: a step left open on an earlier issue is not it.
+    const head = liveHead(patches, { accepted, since: onRevision?.created_at ?? null });
+    const pendingId = pendingVersionId({ head, on: pinned?.id ?? null });
+    const pendingVersion = pendingId ? await loadSpecVersion(tdb, pendingId) : null;
+    // The body's own keys (never views or sheets: derived per part).
+    const templateBodyKeys = (v: any) => {
+      const out: Record<string, unknown> = {};
+      for (const k of TEMPLATE_KEYS as readonly string[]) if (v?.body && v.body[k] !== undefined) out[k] = v.body[k];
+      return out;
+    };
     let template: any = null;
     if (pinned) {
       const { data: cat } = await tdb("drawing_render_specs").select("name, current_version_id, template").eq("name", pinned.name).maybeSingle();
       const currentVersion = cat?.current_version_id ? await loadSpecVersion(tdb, cat.current_version_id) : null;
-      const bodyKeys: Record<string, unknown> = {};
-      for (const k of TEMPLATE_KEYS as readonly string[]) if (pinned.body && pinned.body[k] !== undefined) bodyKeys[k] = pinned.body[k];
+      const bodyKeys = templateBodyKeys(pinned);
       template = {
         name: pinned.name, version: pinned.version, kind: pinned.kind, body_sha256: pinned.body_sha256, spec_version_id: pinned.id,
         origin: pinned.origin ?? "mac", note: pinned.note ?? null, parent_version_id: pinned.parent_version_id ?? null,
@@ -9248,6 +9543,16 @@ Deno.serve(async (req) => {
     return json({
       drawing: { id: drawing.id, drawing_number: drawing.drawing_number, title: drawing.title, render_spec: drawing.render_spec ?? null },
       template,
+      on: pinned ? { spec_version_id: pinned.id, name: pinned.name, version: pinned.version } : null,
+      // The body the live head is based on, when that is not On's (an open
+      // carry after a Promote or a Rebase): what the page's forms read their
+      // current values from — the next change builds on it. Null: the head is on On.
+      head_template: pendingVersion ? {
+        name: pendingVersion.name, version: pendingVersion.version, spec_version_id: pendingVersion.id,
+        body: templateBodyKeys(pendingVersion),
+      } : null,
+      head: patchOut(head),
+      pending: pendingId ? { spec_version_id: pendingId, name: pendingVersion?.name ?? null, version: pendingVersion?.version ?? null } : null,
       patch: patchOut(accepted),
       latest: patchOut(latest),
       open: patches.filter((p) => p.status === "proposed" || p.status === "candidate").map(patchOut),
@@ -9289,8 +9594,11 @@ Deno.serve(async (req) => {
     // Linear chain: the caller names the seq it built on; a stale parent is a
     // second engineer on the same draft, not something to merge silently.
     const patches = await loadSpecPatches(tdb, drawing_id);
-    const latest = patches.length ? patches[patches.length - 1] : null;
-    const latestSeq = latest ? Number(latest.seq) : 0;
+    // The seq numbers and the guard read the chain's tail (any status: seq is
+    // unique per drawing); the step itself builds on the LIVE head, so a
+    // discarded or failed row is never built on (DRAWING_TEMPLATES §7).
+    const tail = chainTail(patches);
+    const latestSeq = tail ? Number(tail.seq) : 0;
     // Required, never defaulted: a caller that omits it would always append to
     // the head and the 409 below would guard nothing (§5.1).
     if (body.parent_seq == null || body.parent_seq === "") {
@@ -9300,15 +9608,15 @@ Deno.serve(async (req) => {
     if (!Number.isInteger(parent_seq) || parent_seq !== latestSeq) {
       return json({ error: `parent_seq ${body.parent_seq} is not the latest (${latestSeq}); reload the drawing`, latest_seq: latestSeq }, 409);
     }
-    const version = await resolveDrawingSpecVersion(tdb, drawing, patches);
+    const { head, version } = await resolveLiveHead(tdb, drawing, patches);
     if (!version) return json({ error: "The drawing has no governed spec yet; render an issue from a registered template first" }, 400);
-    const basePatch = latest ? latest.patch : emptyPatch({ name: version.name, version: version.version });
+    const basePatch = head ? head.patch : emptyPatch({ name: version.name, version: version.version });
     const applied = applySpecOps(basePatch, checked.ok);
     for (const r of applied.rejected || []) rejected.push(r);
     const patch = applied.patch;
     const patch_sha256 = await canonicalSha(patch);
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
-      drawing_id, seq: latestSeq + 1, parent_id: latest?.id ?? null, spec_version_id: version.id,
+      drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: version.id,
       patch, patch_sha256, operations: checked.ok, origin, turn_id,
       prompt: body.prompt != null ? String(body.prompt).slice(0, 4000) : null,
       selection: body.selection && typeof body.selection === "object" ? body.selection : null,
@@ -9352,8 +9660,8 @@ Deno.serve(async (req) => {
       if (rev && (rev.status || "draft") !== "draft") return json({ error: `Issue ${rev.revision} is ${rev.status}; render the next letter before changing the template from it` }, 409);
     }
     const patches = await loadSpecPatches(tdb, drawing_id);
-    const latest = patches.length ? patches[patches.length - 1] : null;
-    const latestSeq = latest ? Number(latest.seq) : 0;
+    const tail = chainTail(patches);
+    const latestSeq = tail ? Number(tail.seq) : 0;
     if (body.parent_seq == null || body.parent_seq === "") {
       return json({ error: "parent_seq required: the seq this step builds on (0 when the drawing has no patch yet)", latest_seq: latestSeq }, 400);
     }
@@ -9361,7 +9669,8 @@ Deno.serve(async (req) => {
     if (!Number.isInteger(parent_seq) || parent_seq !== latestSeq) {
       return json({ error: `parent_seq ${body.parent_seq} is not the latest (${latestSeq}); reload the drawing`, latest_seq: latestSeq }, 409);
     }
-    const version = await resolveDrawingSpecVersion(tdb, drawing, patches);
+    // The version promoted from and the patch carried are the LIVE head's (§7).
+    const { head, version } = await resolveLiveHead(tdb, drawing, patches);
     if (!version) return json({ error: "The drawing has no governed spec yet; render an issue from a registered template first" }, 400);
     if (version.kind !== "template") return json({ error: `${version.name} is a per-part spec, not a template; migrate the drawing to flat_panel first` }, 400);
     const pro = promoteTemplate(version.body, ops);
@@ -9389,7 +9698,7 @@ Deno.serve(async (req) => {
     await tdb("drawing_render_specs").update({ current_version_id: have.id, template: true }).eq("name", version.name);
     // This drawing onto the new base: the accepted-or-latest patch minus what
     // the body now says, plus the ops below the template ceiling.
-    const basePatch = latest ? latest.patch : emptyPatch({ name: version.name, version: version.version });
+    const basePatch = head ? head.patch : emptyPatch({ name: version.name, version: version.version });
     const stripped = stripPromoted(basePatch, pro.promoted);
     const applied = pro.kept.length ? applySpecOps(stripped, pro.kept) : { patch: stripped, rejected: [] };
     for (const r of applied.rejected || []) rejected.push(r);
@@ -9397,7 +9706,7 @@ Deno.serve(async (req) => {
     const patch_sha256 = await canonicalSha(patch);
     const operations = [...pro.promoted.map((o: any) => ({ ...o, promoted_to: `${version.name} v${have.version}` })), ...pro.kept];
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
-      drawing_id, seq: latestSeq + 1, parent_id: latest?.id ?? null, spec_version_id: have.id,
+      drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: have.id,
       patch, patch_sha256, operations, origin: "carry", turn_id,
       prompt: body.prompt != null ? String(body.prompt).slice(0, 4000) : note,
       selection: body.selection && typeof body.selection === "object" ? body.selection : null,
@@ -9443,8 +9752,8 @@ Deno.serve(async (req) => {
       if (cur && (cur.status || "draft") !== "draft") return json({ error: `Issue ${cur.revision} is ${cur.status}; New issue from CAD renders the next letter on the current template` }, 409);
     }
     const patches = await loadSpecPatches(tdb, drawing_id);
-    const latest = patches.length ? patches[patches.length - 1] : null;
-    const latestSeq = latest ? Number(latest.seq) : 0;
+    const tail = chainTail(patches);
+    const latestSeq = tail ? Number(tail.seq) : 0;
     if (body.parent_seq == null || body.parent_seq === "") {
       return json({ error: "parent_seq required: the seq this step builds on (0 when the drawing has no patch yet)", latest_seq: latestSeq }, 400);
     }
@@ -9452,17 +9761,19 @@ Deno.serve(async (req) => {
     if (!Number.isInteger(parent_seq) || parent_seq !== latestSeq) {
       return json({ error: `parent_seq ${body.parent_seq} is not the latest (${latestSeq}); reload the drawing`, latest_seq: latestSeq }, 409);
     }
-    const pinned = await resolveDrawingSpecVersion(tdb, drawing, patches);
+    // From the LIVE head's version (§7): a discarded carry no longer reads as
+    // "already on the current version". The target rule is unchanged (by name).
+    const { head, version: pinned } = await resolveLiveHead(tdb, drawing, patches);
     if (!pinned) return json({ error: "The drawing has no governed spec yet; render an issue from a registered template first" }, 400);
     const { data: cat } = await tdb("drawing_render_specs").select("name, current_version_id").eq("name", pinned.name).maybeSingle();
     const target = cat?.current_version_id ? await loadSpecVersion(tdb, cat.current_version_id) : null;
     if (!target) return json({ error: `${pinned.name} has no current version registered` }, 400);
     if (target.id === pinned.id) return json({ error: `${pinned.name} v${pinned.version} is the current version; nothing to rebase onto` }, 409);
-    const base = latest ? latest.patch : emptyPatch(null);
+    const base = head ? head.patch : emptyPatch(null);
     const patch = { ...(base || emptyPatch(null)), v: 1, base: { name: target.name, version: target.version } };
     const patch_sha256 = await canonicalSha(patch);
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
-      drawing_id, seq: latestSeq + 1, parent_id: latest?.id ?? null, spec_version_id: target.id,
+      drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: target.id,
       patch, patch_sha256, operations: [], origin: "carry",
       prompt: `rebase ${pinned.name} v${pinned.version} → v${target.version}`,
       status: "proposed", created_by: session.uid || null,
@@ -9963,7 +10274,7 @@ Deno.serve(async (req) => {
     const id = String(body.id ?? "").trim();
     if (!id) return json({ error: "Item not found" }, 404);
     await expireDrawingRenderJobs(tdb, session);
-    const { data: item } = await tdb("drawing_template_items").select(TEMPLATE_ITEM_FIELDS).eq("id", id).maybeSingle();
+    const { data: item } = await tdb("drawing_template_items").select(TEMPLATE_RENDER_FIELDS).eq("id", id).maybeSingle();
     if (!item) return json({ error: "Item not found" }, 404);
     let job: any = null;
     if (item.job_id) {
@@ -9989,10 +10300,13 @@ Deno.serve(async (req) => {
     if (pt.retired_at) return json({ error: "Part type is retired" }, 409);
     if (!name) return json({ error: "Name required" }, 400);
     if (name.length > 80) return json({ error: "Name too long" }, 400);
-    // No type version exists in phase 2: every sandbox starts from no rules.
+    // No type version exists before phase 6: every sandbox starts from no rules.
     const start = emptyRuleBody();
+    // The Base version it is made on (0072): what its renders are drawn on and
+    // what "Behind vN" is measured against. Null only for an org with no Base.
+    const baseNow = await loadBaseRow(tdb);
     const { data: row, error } = await tdb("drawing_template_changes").insert({
-      part_type_id: pt.id, name, started_from_version_id: null,
+      part_type_id: pt.id, name, started_from_version_id: null, base_version_id: baseNow?.spec?.current_version_id ?? null,
       start_body: start, operations: [], body: start, body_sha256: await canonicalSha(start),
       origin: "page", state: "sandbox", rev: 1, try_component_ids: [],
       created_by: session.uid ?? null, created_by_label: actorLabel(session),
@@ -10011,18 +10325,24 @@ Deno.serve(async (req) => {
     const part_type = view.part_types[0] ?? null;
     if (!part_type) return json({ error: "Part type not found" }, 404);
     const sandbox = sandboxView(row);
-    const [parts, { data: items }, marks] = await Promise.all([
+    const [parts, { data: items }, marks, standing, saved] = await Promise.all([
       loadSandboxParts(tdb, part_type, sandbox.try_component_ids),
       tdb("drawing_template_items").select(TEMPLATE_CATCH_FIELDS).eq("change_id", row.id).eq("purpose", "catch")
         .order("created_at", { ascending: false }).limit(1),
       loadSandboxMarks(tdb, row.id),
+      sandboxStanding(tdb, row, part_type),
+      loadSavedRender(tdb, part_type, row.base_version_id ?? null),
     ]);
+    // Phase 5: the Base it is on, whether it is behind, its renders and the saved state beside it.
+    sandbox.base = standing.base ? { version_id: standing.base.id, version: standing.base.version, label: `Base v${standing.base.version}` } : null;
+    sandbox.behind = standing.behind;
+    const renders = await loadSandboxRenders(tdb, row, parts);
     const it = ((items || []) as any[])[0] ?? null;
     const caught = it ? {
       item_id: it.id, status: it.status, error: it.error ?? null,
       body_sha256: it.request?.body_sha256 ?? null, mark: it.request?.mark ?? null, summary: it.summary ?? null,
     } : null;
-    return json({ sandbox, part_type, parts, catch: caught, marks: marks || [] });
+    return json({ sandbox, part_type, parts, catch: caught, marks: marks || [], renders, saved });
   }
 
   // --- operations on the sandbox's rules: all or nothing, rev-guarded --------
@@ -10081,6 +10401,7 @@ Deno.serve(async (req) => {
     });
     if (!next && markIds.length) await tdb("drawing_template_marks").delete().in("id", markIds);
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+    await cancelQueuedTryItems(tdb, row, next);
     return json({ sandbox: sandboxView(next), marks: await loadSandboxMarks(tdb, row.id) });
   }
 
@@ -10115,6 +10436,7 @@ Deno.serve(async (req) => {
     const { data: ruled } = await tdb("drawing_template_marks").select("id, rule_id").eq("change_id", row.id).not("rule_id", "is", null);
     const gone = ((ruled || []) as any[]).filter((m) => !live.has(m.rule_id)).map((m) => m.id);
     if (gone.length) await tdb("drawing_template_marks").delete().in("id", gone);
+    await cancelQueuedTryItems(tdb, row, next);
     return json({ sandbox: sandboxView(next), marks: await loadSandboxMarks(tdb, row.id) });
   }
 
@@ -10220,6 +10542,185 @@ Deno.serve(async (req) => {
       if (jr) [job] = await withRenderJobContext(tdb, [jr]);
     }
     return json({ item, job: job ?? null });
+  }
+
+  // ==========================================================================
+  // Drawing Templates phase 5 — the sandbox draws (docs/DRAWING_TEMPLATES.md
+  // §4.4: Render, Try on, Compare, Bring up). Rushroom only; none is a
+  // supplier action and none is heavy (the render is the worker's).
+  // ==========================================================================
+
+  // --- Render: the reference alone, or the parts named, with the working copy
+  // as the type body. One `try` item per part through the pump; the item holds
+  // the fingerprint it was asked on, so it reads stale after the next change.
+  if (action === "requestDrawingTemplateSandboxRender") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    let row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (body.rev != null && body.rev !== "" && Number(body.rev) !== row.rev) return sandboxConflict(row);
+    const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
+    const part_type = view.part_types[0] ?? null;
+    if (!part_type) return json({ error: "Part type not found" }, 404);
+    if (!part_type.reference) return json({ error: "No reference" }, 409);
+    // The Base it is drawn on: the version the sandbox was made on. A sandbox
+    // from before that was recorded is given today's Base here, in a write
+    // guarded on the column still being empty (its rev does not move).
+    if (!row.base_version_id) {
+      const baseNow = await loadBaseRow(tdb);
+      if (!baseNow?.spec?.current_version_id || !baseNow.version) return json({ error: "No Base" }, 409);
+      await tdb("drawing_template_changes").update({ base_version_id: baseNow.spec.current_version_id })
+        .eq("id", row.id).eq("state", "sandbox").is("base_version_id", null);
+      row = await loadSandbox(tdb, row.id);
+      if (!row || row.state !== "sandbox") return json({ error: "Sandbox not found" }, 404);
+    }
+    const baseVersion = await loadSpecVersion(tdb, row.base_version_id);
+    if (!baseVersion) return json({ error: "No Base" }, 409);
+    if (!row.body_sha256) return json({ error: "The sandbox has no fingerprint; change a rule and render again" }, 409);
+    const raw = Array.isArray(body.component_ids) ? body.component_ids : [];
+    let ids = [...new Set(raw.map((v: unknown) => String(v ?? "").trim()).filter(Boolean))] as string[];
+    if (!ids.length) ids = [part_type.reference.component_id];
+    if (ids.length > SANDBOX_MAX_TRY_PARTS + 1) return json({ error: `At most ${SANDBOX_MAX_TRY_PARTS + 1} parts in one render` }, 400);
+    const all = await loadSandboxParts(tdb, part_type, Array.isArray(row.try_component_ids) ? row.try_component_ids : []);
+    const partOf = new Map<string, any>(all.map((p) => [p.component_id, p]));
+    if (ids.some((cid) => !partOf.has(cid))) return json({ error: "Part is not on this sandbox" }, 400);
+    const skipped: any[] = [];
+    const want: any[] = [];
+    for (const cid of ids) {
+      const p = partOf.get(cid);
+      if (!p.cad_sha256 || !p.cad_file_id || !p.cad_model_revision_id) skipped.push({ component_id: cid, reason: "No CAD" });
+      else want.push(p);
+    }
+    const items: any[] = [];
+    if (want.length) {
+      const at = new Date().toISOString();
+      const wantIds = want.map((p) => p.component_id);
+      // A queued render of the same part is replaced; one already running for
+      // this very fingerprint is the answer (the worker is on it).
+      await tdb("drawing_template_items").update({ status: "cancelled", finished_at: at })
+        .eq("change_id", row.id).eq("purpose", "try").eq("status", "queued").in("component_id", wantIds);
+      const { data: running } = await tdb("drawing_template_items").select("id, component_id, spec_version_id, cad_sha256, request")
+        .eq("change_id", row.id).eq("purpose", "try").eq("status", "running").in("component_id", wantIds);
+      const rows: any[] = [];
+      for (const p of want) {
+        const same = ((running || []) as any[]).find((it) => it.component_id === p.component_id
+          && it.request?.body_sha256 === row.body_sha256 && it.spec_version_id === row.base_version_id
+          && String(it.cad_sha256 ?? "").toLowerCase() === p.cad_sha256);
+        if (same) { items.push({ item_id: same.id, component_id: p.component_id }); continue; }
+        rows.push({
+          purpose: "try", part_type_id: row.part_type_id, change_id: row.id, spec_version_id: row.base_version_id,
+          component_id: p.component_id, cad_model_revision_id: p.cad_model_revision_id, cad_file_id: p.cad_file_id, cad_sha256: p.cad_sha256,
+          request: { body_sha256: row.body_sha256, base_version: baseVersion.version, is_reference: p.is_reference === true, cad_revision: p.cad_revision ?? null },
+          status: "queued", requested_by: session.uid ?? null, requested_by_label: actorLabel(session),
+        });
+      }
+      if (rows.length) {
+        const { data: ins, error } = await tdb("drawing_template_items").insert(rows).select("id, component_id");
+        if (error) return json({ error: error.message }, 400);
+        for (const it of (ins || []) as any[]) items.push({ item_id: it.id, component_id: it.component_id });
+      }
+      // In the order asked.
+      items.sort((a, b) => ids.indexOf(a.component_id) - ids.indexOf(b.component_id));
+      // Compare's saved side: the reference on this Base alone, drawn once.
+      if (wantIds.includes(part_type.reference.component_id)) await queueReferenceOnBase(tdb, session, part_type, row);
+    }
+    return json({ items, skipped });
+  }
+
+  // --- Compare: the saved state beside the sandbox on the reference, and the
+  // differing rows in words. The diff is the drawing surface's (one
+  // implementation, _shared/drawing-spec-core.mjs). Reads only.
+  if (action === "getDrawingTemplateSandboxCompare") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
+    const part_type = view.part_types[0] ?? null;
+    if (!part_type) return json({ error: "Part type not found" }, 404);
+    // The saved side is the reference on the Base version the sandbox is on:
+    // never a render on another Base (its differences are not the sandbox's).
+    const [saved, baseOn] = await Promise.all([
+      loadSavedRender(tdb, part_type, row.base_version_id ?? null),
+      row.base_version_id ? loadSpecVersion(tdb, row.base_version_id) : null,
+    ]);
+    const saved_base = baseOn?.version != null ? `Base v${baseOn.version}` : "Base";
+    const saved_pending = saved ? false : await savedRenderPending(tdb, part_type, row.base_version_id ?? null);
+    // The sandbox's side: its newest render of the reference that has sheets
+    // (a pass or a failed verify), whatever its state — the page words a stale one.
+    let sandbox: any = null;
+    if (part_type.reference) {
+      const { data: rows } = await tdb("drawing_template_items").select(TEMPLATE_RENDER_FIELDS)
+        .eq("change_id", row.id).eq("purpose", "try").eq("status", "done").eq("component_id", part_type.reference.component_id)
+        .order("created_at", { ascending: false }).limit(20);
+      const it = ((rows || []) as any[]).find((r) => r.job_id && (r.summary?.verdict === "pass" || r.summary?.verdict === "fail"));
+      if (it) {
+        sandbox = {
+          item_id: it.id, job_id: it.job_id,
+          state: sandboxRenderState(it, { bodySha: row.body_sha256, baseVersionId: row.base_version_id, cadSha: part_type.reference.sha256 }),
+          verdict: it.summary.verdict, finished_at: it.finished_at ?? null,
+          base_version_id: it.spec_version_id ?? null,
+        };
+      }
+    }
+    const savedOut = saved ? { label: saved.label, job_id: saved.job_id, finished_at: saved.finished_at, verify_ok: saved.verify_ok } : null;
+    const empty = { saved: savedOut, saved_base, saved_pending, sandbox, head: [], lines: [], touched: [], counts: null, rows_missing: null };
+    if (!saved || !sandbox) return json(empty);
+    const { data: jobs, error: jErr } = await tdb("drawing_render_jobs").select("id, result").in("id", [saved.job_id, sandbox.job_id]);
+    if (jErr) return json({ error: jErr.message }, 400);
+    const resultOf = new Map<string, any>(((jobs || []) as any[]).map((j) => [j.id, j.result]));
+    // null = the list was not read (never an empty list: that would read as every row added or removed).
+    const [savedRows, sandboxRows] = await Promise.all([
+      readJobDimensions(resultOf.get(saved.job_id)), readJobDimensions(resultOf.get(sandbox.job_id)),
+    ]);
+    const sides: any = compareSides({
+      savedRows, sandboxRows, savedBaseId: saved.base_version_id ?? null,
+      // The sandbox's render says which Base it was drawn on; a stale one may be on an earlier Base.
+      sandboxBaseId: sandbox.base_version_id ?? null,
+    });
+    if (!sides.diff) return json({ ...empty, rows_missing: sides.rows_missing });
+    const diff = diffDimensionLists(savedRows, sandboxRows);
+    return json({
+      ...empty,
+      // A sandbox render is composed: front and bottom are the datum edges by definition.
+      head: describeDiffHead(diff), lines: describeDiffRows(diff, { composed: true }), touched: diffTouchedKeys(diff), counts: diff.counts,
+    });
+  }
+
+  // --- Bring up: the sandbox's operations replayed on the newer version (the
+  // Base's, or the type's once a type has one). An operation that no longer
+  // fits is listed; nothing is written until every one of those is dropped.
+  if (action === "bringUpDrawingTemplateSandbox") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (Number(body.rev) !== row.rev) return sandboxConflict(row);
+    const { data: pt } = await tdb("part_types").select("id, name").eq("id", row.part_type_id).maybeSingle();
+    const standing = await sandboxStanding(tdb, row, pt);
+    if (!standing.behind) return json({ error: "Nothing to bring up" }, 409);
+    const drop = new Set((Array.isArray(body.drop) ? body.drop : []).map((v: unknown) => Number(v)).filter((v: number) => Number.isInteger(v)));
+    const blocked = standing.replay.blocked as any[];
+    const left = blocked.filter((b) => !drop.has(b.index));
+    if (left.length) {
+      return json({ error: `${left.length} ${left.length === 1 ? "change no longer fits" : "changes no longer fit"}`, blocked }, 409);
+    }
+    const prior = Array.isArray(row.operations) ? row.operations : [];
+    const next = await writeSandbox(tdb, row, {
+      start_body: standing.targetStart, operations: standing.replay.kept.map((i) => prior[i]),
+      body: standing.replay.body, body_sha256: await canonicalSha(standing.replay.body),
+      base_version_id: standing.baseCurrent?.id ?? row.base_version_id ?? null,
+      started_from_version_id: standing.typeCurrent?.id ?? null,
+    });
+    if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+    // A mark whose rule is gone no longer says where a rule came from (as removeDrawingTemplateOp).
+    const live = new Set((standing.replay.body.rules as any[]).map((r) => r.id));
+    const { data: ruled } = await tdb("drawing_template_marks").select("id, rule_id").eq("change_id", row.id).not("rule_id", "is", null);
+    const gone = ((ruled || []) as any[]).filter((m) => !live.has(m.rule_id)).map((m) => m.id);
+    if (gone.length) await tdb("drawing_template_marks").delete().in("id", gone);
+    // What was asked of the sandbox as it was is no longer wanted.
+    await tdb("drawing_template_items").update({ status: "cancelled", finished_at: new Date().toISOString() })
+      .eq("change_id", row.id).in("purpose", ["try", "catch"]).eq("status", "queued");
+    return json({ sandbox: sandboxView(next), marks: await loadSandboxMarks(tdb, row.id), dropped: blocked.map((b) => b.line) });
   }
 
   // --- two versions of one template, compared in words ----------------------

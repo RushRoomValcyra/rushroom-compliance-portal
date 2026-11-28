@@ -90,7 +90,7 @@ test("the poll is the pump: only when no real job is requested; the claim is gua
   assert.match(pump, /pickNextItem\(queued \|\| \[\]\)/);
   assert.match(pump, /mode: "sandbox", template_item_id: item\.id/);
   assert.match(pump, /status: "queued", taken_at: null/, "a failed job insert does not put the item back");
-  assert.match(pump, /if \(item\.error\) \{ await failItem\(reason\); return null; \}/, "a second insert failure flaps instead of failing");
+  assert.match(pump, /if \(item\.error\) \{ await failItem\(reason\); return PUMP_CLOSED; \}/, "a second insert failure flaps instead of failing");
   assert.match(pump, /\.eq\("status", "running"\)\.is\("job_id", null\)\.lt\("taken_at"/, "an orphaned claim is never closed");
   assert.match(pump, /ITEM_PUMP_ORDER\.map\(/, "a full window is not read per purpose");
   assert.match(pump, /sandboxTitleBlock\(component\?\.name \?\? null, out\?\.cad_revision \?\? null\)/);

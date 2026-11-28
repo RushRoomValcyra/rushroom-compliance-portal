@@ -41,7 +41,11 @@ export const TOLERANCE_KINDS = [
 export const OVERRIDE_KINDS = ["dia", "depth", "groove_width", "groove_depth", "pocket_depth"];
 /** Per-dimension DATUM kinds (docs/DRAWING_DIALOGUE.md §4.2): `from` names the
  *  edge one hole's position is measured from; drawset prints the row as
- *  pos_y_top / pos_x_far when that edge is not the datum. No tol, no name. */
+ *  pos_y_top / pos_x_far when that edge is not the datum. No tol, no name.
+ *  The row kinds drawset prints for a hole (ROW_KIND_WORDS below says each in
+ *  words): pos, pos_x, pos_x_far, pos_y, pos_y_top, pos_t, pos_t_far (through
+ *  the thickness, from the inside / the outside face: drawing templates phase
+ *  4), cc, dia, depth, ctq (a relation in height), ctq_across (a relation across). */
 export const POS_OVERRIDE_KINDS = ["pos_x", "pos_y"];
 export const FACE_ORDERS = ["top_down", "bottom_up"];
 /** Where a change lives (DRAWING_DIALOGUE §3): the engineer's choice on the prompt row. */
@@ -696,15 +700,23 @@ function indexDims(rows) {
   return m;
 }
 const valueEq = (a, b) => near(Number(a), Number(b), 1e-6);
+/** The row kinds one position moves between when it is measured from the other
+ *  side: a per-dimension datum override (drawset prints the far edge as the
+ *  second kind) and, through the thickness, a rule's "from the outside face". */
+export const POS_SWAP = Object.freeze({ pos_x: ["pos_x", "pos_x_far"], pos_y: ["pos_y", "pos_y_top"], pos_t: ["pos_t", "pos_t_far"] });
+/** The POS_SWAP families that are another FACE, not another edge (counted as face_swaps). */
+const FACE_SWAP_FAMILIES = ["pos_t"];
 
 /**
- * diffDimensionLists(a, b) → { added, removed, value_changed, tol_changed, text_changed, same, counts }.
+ * diffDimensionLists(a, b) → { added, removed, value_changed, tol_changed, text_changed, same, swaps, counts }.
  * Precedence per row: value > tol > text. Each entry carries the key and the
  * row(s): added/removed { key, row }, changes { key, feature, kind, at, sheet, before, after }.
+ * swaps [{ at, from, to, before, after }]: one row gone and one new at the same
+ * address under the other kind of a POS_SWAP pair (from / to are the kinds).
  */
 export function diffDimensionLists(a, b) {
   const A = indexDims(a), B = indexDims(b);
-  const out = { added: [], removed: [], value_changed: [], tol_changed: [], text_changed: [], same: [] };
+  const out = { added: [], removed: [], value_changed: [], tol_changed: [], text_changed: [], same: [], swaps: [] };
   for (const [k, rb] of B) if (!A.has(k)) out.added.push({ key: k, row: rb });
   for (const [k, ra] of A) {
     const rb = B.get(k);
@@ -719,22 +731,252 @@ export function diffDimensionLists(a, b) {
   // row gone and one row new at the same address, kinds swapped (pos_y →
   // pos_y_top, pos_x → pos_x_far). Counted so the strip can say "measured
   // from the other edge" instead of leaving an added/removed pair to read.
-  let datum_swaps = 0;
+  // The thickness pair (pos_t ↔ pos_t_far, a rule's "from the outside face")
+  // is counted apart: it is another face, not another edge.
+  let datum_swaps = 0, face_swaps = 0;
+  const used = new Set();
   for (const rm of out.removed) {
     const at = rm.row && rm.row.at;
     if (!isObj(at)) continue;
-    const pair = Object.values(POS_SWAP).find((ks) => ks.includes(rm.row.kind));
-    if (!pair) continue;
-    const other = pair.find((k) => k !== rm.row.kind);
-    if (out.added.some((ad) => ad.row && ad.row.kind === other && atEquals(ad.row.at, at))) datum_swaps++;
+    const family = Object.keys(POS_SWAP).find((f) => POS_SWAP[f].includes(rm.row.kind));
+    if (!family) continue;
+    const other = POS_SWAP[family].find((k) => k !== rm.row.kind);
+    const match = (ad) => ad.row && ad.row.kind === other && atEquals(ad.row.at, at);
+    // Each added row pairs with at most one removed row: a row that went
+    // without a replacement stays removed and is said so.
+    const hit = out.added.find((ad) => !used.has(ad) && match(ad));
+    if (!hit) continue;
+    used.add(hit);
+    if (FACE_SWAP_FAMILIES.includes(family)) face_swaps++; else datum_swaps++;
+    out.swaps.push({ at, from: rm.row.kind, to: other, before: rm.row, after: hit.row });
   }
   out.counts = {
     a: A.size, b: B.size,
     added: out.added.length, removed: out.removed.length,
     value_changed: out.value_changed.length, tol_changed: out.tol_changed.length,
-    text_changed: out.text_changed.length, same: out.same.length, datum_swaps,
+    text_changed: out.text_changed.length, same: out.same.length, datum_swaps, face_swaps,
   };
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Row kinds and a diff in words (DRAWING_TEMPLATES §4.4 Compare; the drawing
+// surface's compare strip reads the same builders: one implementation)
+// ---------------------------------------------------------------------------
+/** A row kind in words; a key name is never printed (describeRowKind). */
+export const ROW_KIND_WORDS = Object.freeze({
+  pos: "position",
+  pos_x: "from the front edge", pos_x_far: "from the rear edge",
+  pos_y: "from the bottom edge", pos_y_top: "from the top edge",
+  pos_t: "from the inside face", pos_t_far: "from the outside face",
+  cc: "c/c", dia: "Ø", depth: "depth",
+  ctq: "relation in height", ctq_across: "relation across",
+});
+/** The edge kinds: which axis a position row runs along and whether it is printed from the far edge. */
+const EDGE_KINDS = Object.freeze({ pos_x: ["x", false], pos_x_far: ["x", true], pos_y: ["y", false], pos_y_top: ["y", true] });
+/** The words of a row kind, "dimension" for a kind this file does not know.
+ *  The engine prints pos_x / pos_y from the DATUM edge and pos_x_far /
+ *  pos_y_top from the opposite one, so the edge a row starts from depends on
+ *  the list it is in. `ctx` (optional) says which list:
+ *    datums     { x, y } "min" | "max" — the effective datum sides;
+ *    edge_names { "y_max": "hinge edge", … } — an edge's own name wins;
+ *    composed   true for a render with rules: front / bottom ARE the datum
+ *               edges there by definition, so the words never swap.
+ *  With no context, or the datums at min, the words are ROW_KIND_WORDS'. On a
+ *  list that is not composed with the y datum at max the pair reads the other
+ *  way round (x = max is refused by the engine there, so x never swaps). */
+export function describeRowKind(kind, ctx) {
+  const k = String(kind);
+  if (!Object.prototype.hasOwnProperty.call(ROW_KIND_WORDS, k)) return "dimension";
+  const edge = EDGE_KINDS[k];
+  if (edge && isObj(ctx)) {
+    const [axis, far] = edge;
+    const datum = isObj(ctx.datums) && ctx.datums[axis] === "max" ? "max" : "min";
+    const side = far ? (datum === "max" ? "min" : "max") : datum;
+    const name = isObj(ctx.edge_names) ? String(ctx.edge_names[`${axis}_${side}`] ?? "").trim() : "";
+    if (name) return `from ${name}`;
+    if (!ctx.composed && axis === "y" && datum === "max") return far ? ROW_KIND_WORDS.pos_y : ROW_KIND_WORDS.pos_y_top;
+  }
+  return ROW_KIND_WORDS[k];
+}
+const dimNum = (v) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : String(v ?? ""));
+/** An address in words: "Ø5 at (37, 58.5)", "groove X at 12", "pocket at (40, 300)"; "" for none. */
+export function describeAt(at) {
+  if (!at || typeof at !== "object") return "";
+  if (at.type === "hole") return `Ø${dimNum(at.D)} at (${dimNum(at.pos?.[0])}, ${dimNum(at.pos?.[1])})`;
+  if (at.type === "groove") return `groove ${String(at.axis || "").toUpperCase()} at ${dimNum(at.offset)}`;
+  if (at.type === "pocket") return `pocket at (${dimNum(at.at?.[0])}, ${dimNum(at.at?.[1])})`;
+  return "";
+}
+const pluralWord = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+/** n rows of a kind as a noun phrase: "3 c/c", "2 positions from the rear edge", "1 diameter", "4 dimensions". */
+function kindCount(n, kind, ctx) {
+  const w = describeRowKind(kind, ctx);
+  if (w.startsWith("from ")) return `${pluralWord(n, "position")} ${w}`;
+  if (w === "c/c") return `${n} c/c`;
+  if (w === "Ø") return pluralWord(n, "diameter");
+  if (w === "relation in height") return `${pluralWord(n, "relation")} in height`;
+  if (w === "relation across") return `${pluralWord(n, "relation")} across`;
+  return pluralWord(n, w);
+}
+
+/** The compare strip's head segments, in order: [{ text, warn }]. The same
+ *  words the drawing surface printed inline before phase 5, plus the thickness
+ *  pair ("measured from the other face"). */
+export function describeDiffHead(diff) {
+  const c = (diff && diff.counts) || {};
+  const n = (v) => Number(v) || 0;
+  const head = [
+    { text: `${n(c.a)} → ${n(c.b)}`, warn: false },
+    { text: `${pluralWord(n(c.tol_changed), "tolerance")} changed`, warn: false },
+    { text: `${pluralWord(n(c.value_changed), "value")} changed`, warn: n(c.value_changed) > 0 },
+  ];
+  const swaps = n(c.datum_swaps), faces = n(c.face_swaps);
+  if (swaps) head.push({ text: `${pluralWord(swaps, "dimension")} measured from the other edge`, warn: false });
+  if (faces) head.push({ text: `${pluralWord(faces, "dimension")} measured from the other face`, warn: false });
+  const added = n(c.added) - swaps - faces, removed = n(c.removed) - swaps - faces;
+  if (added > 0 || removed > 0) head.push({ text: `+${added} added · ${removed} removed`, warn: true });
+  return head;
+}
+
+/** The differing rows in words, grouped, the largest group first, at most
+ *  `max` lines and then "and n more". Never a key name. `datums`, `edge_names`
+ *  and `composed` are describeRowKind's context, of the AFTER list. */
+export function describeDiffRows(diff, { max = 40, datums, edge_names, composed } = {}) {
+  const ctx = datums || edge_names || composed ? { datums, edge_names, composed } : undefined;
+  const d = diff || {};
+  const swaps = Array.isArray(d.swaps) ? d.swaps : [];
+  const swappedRows = new Set();
+  for (const s of swaps) { swappedRows.add(s.before); swappedRows.add(s.after); }
+  const groups = [];
+  const tally = (list, keyOf, lineOf) => {
+    const m = new Map();
+    for (const x of list) { const k = keyOf(x); if (!m.has(k)) m.set(k, { n: 0, x }); m.get(k).n++; }
+    for (const { n, x } of m.values()) groups.push({ n, line: lineOf(n, x) });
+  };
+  tally(swaps, (s) => String(s.to), (n, s) => `${pluralWord(n, "position")} now ${describeRowKind(s.to, ctx)}`);
+  tally((d.added || []).filter((e) => !swappedRows.has(e.row)), (e) => String(e.row && e.row.kind),
+    (n, e) => `${kindCount(n, e.row && e.row.kind, ctx)} added`);
+  tally((d.removed || []).filter((e) => !swappedRows.has(e.row)), (e) => String(e.row && e.row.kind),
+    (n, e) => `${kindCount(n, e.row && e.row.kind, ctx)} removed`);
+  const tolOf = (r) => (r && r.tol ? String(r.tol) : "no tolerance");
+  tally(d.tol_changed || [], (e) => `${e.kind}|${tolOf(e.before)}|${tolOf(e.after)}`,
+    (n, e) => `${kindCount(n, e.kind, ctx)}: ${tolOf(e.before)} → ${tolOf(e.after)}`);
+  groups.sort((x, y) => y.n - x.n);
+  const lines = groups.map((g) => g.line);
+  for (const e of d.value_changed || []) {
+    const where = describeAt(e.at) || (e.at && e.at.type === "outline" ? "outline" : "");
+    lines.push(`${where ? `${where} · ` : ""}${describeRowKind(e.kind, ctx)}: ${dimNum(e.before && e.before.value)} → ${dimNum(e.after && e.after.value)}`);
+  }
+  const texts = (d.text_changed || []).length;
+  if (texts) lines.push(`${pluralWord(texts, "text")} changed`);
+  const cap = Number.isInteger(max) && max > 0 ? max : 40;
+  if (lines.length <= cap) return lines;
+  return [...lines.slice(0, cap), `and ${lines.length - cap} more`];
+}
+
+/** The rows of the AFTER list a diff touched (added, swapped, changed), as
+ *  [{ sheet, feature, kind }], deduped: what a viewer lights amber. */
+export function diffTouchedKeys(diff) {
+  const d = diff || {};
+  const seen = new Set(), out = [];
+  const add = (r) => {
+    if (!r) return;
+    const k = `${r.sheet}|${r.feature}|${r.kind}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ sheet: r.sheet, feature: r.feature, kind: r.kind });
+  };
+  for (const e of d.added || []) add(e.row);
+  for (const k of ["value_changed", "tol_changed", "text_changed"]) for (const e of d[k] || []) add(e.after);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// On and Live head (DRAWING_TEMPLATES §7): two questions one row used to answer.
+//   On        which version is this drawing's file made with? The version
+//             pinned on its current issue; for a draft, the base of its
+//             accepted patch.
+//   Live head what does the next change build on? The newest patch row of the
+//             current issue that is not discarded or failed.
+// ---------------------------------------------------------------------------
+export const DEAD_PATCH_STATUSES = Object.freeze(["discarded", "failed"]);
+const seqOf = (p) => Number(p && p.seq) || 0;
+export const OPEN_PATCH_STATUSES = Object.freeze(["proposed", "candidate"]);
+/** The newest patch row (by seq) that is not discarded or failed, else null. Input order is irrelevant.
+ *  An OPEN row (proposed or candidate) counts only when it belongs to the
+ *  current issue's chain — a step left open on an earlier issue (released past
+ *  the amber warning, never Kept, never Discarded) is not what the next change
+ *  builds on:
+ *    accepted  the row drawings.spec_patch_id names: an open row at or below its seq is left over;
+ *    since     the current issue's created_at: an open row made before it is left over.
+ *  Rows of any other status are never filtered; with no options every live row counts. */
+export function liveHead(patches, { accepted, since } = {}) {
+  const floor = accepted ? seqOf(accepted) : null;
+  const from = since ? Date.parse(since) : NaN;
+  let best = null;
+  for (const p of Array.isArray(patches) ? patches : []) {
+    if (!p || DEAD_PATCH_STATUSES.includes(p.status)) continue;
+    if (OPEN_PATCH_STATUSES.includes(p.status)) {
+      if (floor != null && seqOf(p) <= floor) continue;
+      const made = Date.parse(p.created_at);
+      if (Number.isFinite(from) && Number.isFinite(made) && made < from) continue;
+    }
+    if (!best || seqOf(p) > seqOf(best)) best = p;
+  }
+  return best;
+}
+/** The row with the highest seq of ANY status, else null: seq numbering and the
+ *  parent_seq guard read this (seq is unique per drawing, dead rows keep theirs). */
+export function chainTail(patches) {
+  let best = null;
+  for (const p of Array.isArray(patches) ? patches : []) {
+    if (!p) continue;
+    if (!best || seqOf(p) > seqOf(best)) best = p;
+  }
+  return best;
+}
+/** On: the spec version id the drawing's file is made with, or null.
+ *  `revision` { status, spec_version_id } | null (the current issue), `accepted`
+ *  the patch row drawings.spec_patch_id names, `jobVersionId` the issue's render
+ *  job's version, `catalogueVersionId` the current version of drawings.render_spec.
+ *  A released or superseded issue is its pin: an accepted or open carry never moves it. */
+export function onVersionId({ revision, jobVersionId, accepted, catalogueVersionId } = {}) {
+  const rev = isObj(revision) ? revision : null;
+  const draft = !rev || String(rev.status || "draft") === "draft";
+  if (draft) return (accepted && accepted.spec_version_id) ?? (rev && rev.spec_version_id) ?? jobVersionId ?? catalogueVersionId ?? null;
+  return rev.spec_version_id ?? jobVersionId ?? catalogueVersionId ?? null;
+}
+/** The version the next change builds on: the live head's base, else On. */
+export function headVersionId({ head, on } = {}) {
+  return (head && head.spec_version_id) ?? on ?? null;
+}
+/** The version a proposed or rendered step would move the drawing to, when it is not the one it is on; else null. */
+export function pendingVersionId({ head, on } = {}) {
+  if (!head || !["proposed", "candidate"].includes(head.status)) return null;
+  const v = head.spec_version_id ?? null;
+  return v && v !== (on ?? null) ? v : null;
+}
+/** How many drawings are On each version: { "<version>": n }.
+ *  drawings [{ id, current_revision_id, spec_patch_id }], revisions { id: { status, spec_version_id } },
+ *  accepted { patchId: { spec_version_id } }, versionNumbers { versionId: n }. A drawing on a version
+ *  outside versionNumbers (or on none) is not counted. */
+export function countOnVersions({ drawings, revisions, accepted, versionNumbers } = {}) {
+  const revs = isObj(revisions) ? revisions : {};
+  const acc = isObj(accepted) ? accepted : {};
+  const nums = isObj(versionNumbers) ? versionNumbers : {};
+  const counts = {};
+  for (const d of Array.isArray(drawings) ? drawings : []) {
+    if (!d) continue;
+    const vid = onVersionId({
+      revision: d.current_revision_id ? revs[d.current_revision_id] ?? null : null,
+      accepted: d.spec_patch_id ? acc[d.spec_patch_id] ?? null : null,
+    });
+    if (!vid || !Object.prototype.hasOwnProperty.call(nums, vid)) continue;
+    const k = String(nums[vid]);
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  return counts;
 }
 
 // ---------------------------------------------------------------------------
@@ -744,9 +986,8 @@ export function diffDimensionLists(a, b) {
 const THICKNESS_AXIS = "Z";
 const isHoleRow = (r) => isObj(r.at) && r.at.type === "hole";
 const holeAxis = (r) => String(r.at.axis || "").toUpperCase();
-const POS_KINDS = ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "cc", "twin", "ends_in", "from", "to"];
-/** The row kinds a per-dimension datum override moves between (drawset prints the far edge as the second kind). */
-export const POS_SWAP = Object.freeze({ pos_x: ["pos_x", "pos_x_far"], pos_y: ["pos_y", "pos_y_top"] });
+// ctq / ctq_across: a relation's row is a position row (the page opens the hole-position form for it).
+const POS_KINDS = ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "cc", "twin", "ends_in", "from", "to", "ctq", "ctq_across"];
 
 /** Rows a kind-level tolerance governs. `general` governs the title block, not a row. */
 function rowsForToleranceKind(kind, dims) {

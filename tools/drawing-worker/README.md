@@ -102,8 +102,10 @@ Behaviour test (stdlib, no network): `python3 tools/drawing-worker/test_worker_s
 `sandbox`; the poll answer adds three fields: `purpose` (`reference` | `try`), `type_body` (the
 working copy as a canonical JSON **string**; `null` for a reference render) and `type_body_sha256`.
 
-- `type_body` on any other mode is refused at claim (`Only a sandbox takes a type body`); one that is
-  not a string, or comes without `type_body_sha256`: `Type body without its fingerprint`.
+- `type_body` on a job that does not draw (features, catch) is refused at claim
+  (`Features takes no type body`); one that is not a string, or comes without `type_body_sha256`:
+  `Type body without its fingerprint`. Since phase 6 an issue or iterate job carries one too when
+  the drawing is on a type version (below).
 - In `render` the string is hashed exactly as received and must equal `type_body_sha256`
   (`type body differs from its fingerprint`, before drawset runs). It is written **byte for byte**
   to `<temp>/type.json` (never re-serialised, never YAML, **never under `specs/`**: the next
@@ -174,6 +176,79 @@ Behaviour test (stdlib, a fake `catch.py`; one test runs the real one on the
 Rev B STEP when the venv and the drawset folder are there):
 `python3 tools/drawing-worker/test_worker_catch.py`.
 
+### A preview row (mode `preview`), the title block line, one way in
+
+`docs/DRAWING_TEMPLATES.md` §5.3, §5.5, decisions 8 and 11 (phase 6). A sandbox that is put forward is
+drawn on every drawing and every part of its type before it can be saved. One job is one row.
+
+- **The poll** carries `candidate` `{ spec_body, spec_body_sha256, type_body | null,
+  type_body_sha256 | null, title_block }` and, when the row has a drawing, `before` (the same five:
+  what the drawing is on now). `spec_patch` / `patch_sha256` at the top level are the drawing's own
+  patch, **one for both sides**; a part without a drawing has neither a `before` nor a patch.
+  Refused at claim: `Preview needs a candidate`, `Preview needs a template_item_id`,
+  `Preview needs a step_url`, `Preview's current side has no spec_body`,
+  `Type body without its fingerprint` (either side).
+- **render** runs the engine once per side, `before` first, both from the one downloaded STEP, each
+  in its own folder: `<temp>/before/` and `<temp>/candidate/` hold that side's temp spec, its
+  `type.json` (byte for byte, never under `specs/`), `out/`, `png/` and the engine's stdout. The
+  command line is the one above. Exit 0, 3 and 4 are **results**; a crash, a timeout (300 s a
+  side), an exit 4 without its reason, or an engine that echoes another type fingerprint fail the
+  job (`candidate: the engine drew another type body`). Detail: `before 9 s · candidate 10 s`, or
+  `… · candidate not drawn: <reason>` with the step `failed`.
+- **verify** reads, per side that drew, the summary, the `.sources.json` sidecar and the STEP sha
+  (`before: sidecar STEP sha differs from the registry`). `sheets_identical` compares the two
+  sets of sheet PNGs pixel by pixel with the **title block's change column masked** (it names the
+  template and so differs by design; the rest of the block, the general tolerance cell included,
+  is compared): a small numpy + PIL script run with the venv python, the loop
+  itself stays standard library only. `None` when a side has no sheets, `False` when the number
+  of sheets or a sheet's size differs. `geometry_same` compares the engine's two geometry shas;
+  that sha covers (feature, kind, value) of every row, so it is `False` as soon as a hole is
+  measured from another edge: it says "the same numbers of the same kinds", not "the same part"
+  (the STEP sha says that). The step is `passed` when the candidate passes, else `failed` with its
+  reason, **and the job goes on**.
+- **upload**, whatever the verdict, nothing from a side that was not drawn: the candidate's
+  `preview.pdf`, `<set>_sN.png`, `dimensions.json`, `entities.json`; the current side's
+  `before_<set>_sN.png` and `before_dimensions.json`. `drawingRenderUploadUrl` only, never
+  `docUploadUrl`. `skipped` when neither side drew.
+- **finish**: `finishDrawingRender { job_id, source_sha256, storage_path: <candidate pdf | null>,
+  file_name: "preview.pdf", sha256, result }`, `result = { mode: "preview", drawset_version,
+  source_sha256, verify_ok (the candidate's), sheets_identical, sheets_compare: [{ sheet, same,
+  differing_px, masked_px }], geometry_same, spec_body_sha256, type_body_sha256, patch_sha256 (the
+  candidate's), before: side | null, candidate: side, artifacts: { before: { pngs, dimensions } |
+  null, candidate: { pdf, pngs, dimensions, entities } } }`. A side: `{ exit, verify_ok, failure,
+  failure_kind, reason, spec_body_sha256, type_body_sha256, patch_sha256, dimension_list_sha256,
+  geometry_sha256, sheets, n, verify: { round_trip, completeness_missing, wall_flags, regression },
+  unmatched_overrides, unmatched_rules, misprints, unlinked_rows, seconds }` plus every per-rule key
+  above (present, `null` when the engine named none). `failure` is set only for exit 4; `reason`
+  is the one line of a failed verify. A fingerprint that was not sent comes back `null`.
+- **A type body on a real render.** An issue or iterate job of a drawing that is on a type version
+  carries `type_body` + `type_body_sha256` beside the Base's `spec_body`; it is drawn as a sandbox's
+  render is and the finish result echoes `type_body_sha256` (the portal fails the job without it:
+  `The worker drew without the type's rules; restart the worker`). Exit 4 there fails the job.
+- **The title block names the template.** `title_block.template` (`Side panel v2 · Base v3`,
+  `Base v3`; absent for a legacy per-part spec) is printed in the change column under
+  `From CAD Rev B · b5dcc866`, by the temp spec's `change` lines: no engine change, no new flag.
+  One line up to 28 characters; longer, one line per ` · ` part, each cut to 28 with the NAME
+  shortened and the version kept (`Adjustable shelf with p… v12`).
+- **One way in.** Once the Base (`flat_panel`) has a version in the portal, `registerDrawingSpecs`
+  makes none from the Mac's file and answers `refused: [{ name, reason }]`. The worker still sends
+  every file (the portal decides). It logs `flat_panel: change the Base on Drawing Templates; the
+  file is put back` as a warning when the file differs from the portal's current version (a hand
+  edit), at DEBUG otherwise, and the mirror writes the portal's version back (the edited file is
+  kept as `.bak`). The mirrored file's header says so. Per-part specs stay the Mac's.
+
+Tests: `python3 tools/drawing-worker/test_worker_preview.py` (a fake engine, 43 tests, 2 s) and
+`python3 tools/drawing-worker/test_worker_preview_real.py` — the **real** engine and the real pixel
+compare on Side Panel Left Rev B and Side Panel Shared Rev F (nine renders, about three minutes;
+skipped when the venv, `drawset.py`, a type body or a STEP is missing). Its case (d) is M3 offline
+and records a finding: a type seeded from the left patch does **not** read "No difference" on
+Side Panel Left today, because composing Base + type moves ten rows whatever the type holds (eight
+c/c rows gain the Base's ±0.2; the two Ø2 in the top edge are measured from the other face).
+
+**Restart the worker before the first Decide.** A worker started before preview mode refuses the
+job at claim (`Unknown mode preview`); the row reads `The worker is from before previews; restart
+the worker` and the preview must be asked for again.
+
 The "claimed" log line names the part on template jobs (it printed `?` for
 sandbox jobs): sandbox and features name the title block's part name or the
 job's component, catch names the template item, the number of parts and rules.
@@ -199,6 +274,8 @@ reference must be chosen again.
 |---|---|
 | `tools/drawing-worker/worker.log` | every poll error, claim, step, finish; drawset's stdout/stderr at DEBUG (gitignored) |
 | `$TMPDIR/drawing-worker-*/type.json` | a sandbox's working copy, exactly the string the poll carried, for `--type`. Removed with the folder; never under `specs/` |
+| `$TMPDIR/drawing-worker-*/before/`, `…/candidate/` (preview) | per side: the temp spec, `type.json` when that side has a type, `out/`, `png/`, `drawset.stdout.txt` / `drawset.stderr.txt`. Removed when the job is done; kept when it fails |
+| `specs/flat_panel.yaml` (+ `.bak`) | the mirror: the portal's current Base version, written back when the file differs from it |
 | `$TMPDIR/drawing-worker-*/` (features / catch) | the STEP (features), `features.json` or `catch_input.json` + `catch.json`. Removed when done, kept on failure |
 | `$TMPDIR/drawing-worker-*/` | the STEP, the temp spec (with `patch:` when the job carries one), `out/` with the PDF, `.sources.json`, `<set>_dimensions.json` and `<set>_entities.json`, `png/` with one PNG per sheet, `drawset.stdout.txt` / `drawset.stderr.txt`. Removed when the job is done; kept when it fails (the log names the folder) |
 | the portal | mode `issue`: the PDF under the documents bucket (`docUploadUrl`) and the issue on the drawing (`finishDrawingRender`); every mode: the PDF, the sheet PNGs, `dimensions.json` and `entities.json` under `drawings/<drawing_id>/renders/<job_id>/` (`drawingRenderUploadUrl`) (mode `sandbox`: `drawing-templates/items/<item>/renders/<job_id>/`, no drawing); the spec catalogue with bodies (`registerDrawingSpecs`) |

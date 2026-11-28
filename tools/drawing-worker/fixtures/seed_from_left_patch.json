@@ -1,0 +1,163 @@
+{
+ "rules": [
+  {
+   "id": "r_34t05q133glb",
+   "name": "Ø5 c/c 32",
+   "at_least": 0,
+   "select": [
+    {
+     "t": "dia",
+     "D": 5
+    },
+    {
+     "t": "drilled",
+     "v": "face"
+    }
+   ],
+   "measure": {
+    "cc": {
+     "dir": "up",
+     "pitch": 32,
+     "must": "can"
+    }
+   }
+  },
+  {
+   "id": "r_1y9xe08o472z",
+   "name": "Ø8 c/c 96",
+   "at_least": 0,
+   "select": [
+    {
+     "t": "dia",
+     "D": 8
+    },
+    {
+     "t": "drilled",
+     "v": "face"
+    }
+   ],
+   "measure": {
+    "cc": {
+     "dir": "up",
+     "pitch": 96,
+     "must": "can"
+    }
+   }
+  },
+  {
+   "id": "r_1gbi0r4m4s5u",
+   "name": "Foot bore, bottom edge",
+   "at_least": 0,
+   "select": [
+    {
+     "t": "dia",
+     "D": 12
+    },
+    {
+     "t": "drilled",
+     "v": "edge",
+     "edge": "bottom"
+    }
+   ],
+   "measure": {
+    "callout": "foot bore",
+    "tol": {
+     "depth": "+1 -0"
+    }
+   }
+  },
+  {
+   "id": "r_1rzdnqkyrd0o",
+   "name": "Foot bore, top edge",
+   "at_least": 0,
+   "select": [
+    {
+     "t": "dia",
+     "D": 12
+    },
+    {
+     "t": "drilled",
+     "v": "edge",
+     "edge": "top"
+    }
+   ],
+   "measure": {
+    "callout": "foot bore",
+    "tol": {
+     "depth": "+1 -0"
+    }
+   }
+  },
+  {
+   "id": "r_cg7neo1soaic",
+   "name": "Within 60 of the top edge",
+   "at_least": 0,
+   "select": [
+    {
+     "t": "drilled",
+     "v": "face"
+    },
+    {
+     "t": "place",
+     "edge": "top",
+     "op": "within",
+     "v": 60
+    }
+   ],
+   "measure": {
+    "up": "top"
+   }
+  },
+  {
+   "id": "r_1uws32i1r4ba",
+   "name": "CTQ Ø8 to Ø5",
+   "at_least": 0,
+   "select": [
+    {
+     "t": "dia",
+     "D": 8
+    },
+    {
+     "t": "column",
+     "edge": "rear",
+     "rank": 1
+    }
+   ],
+   "measure": {
+    "relation": {
+     "to": [
+      {
+       "t": "dia",
+       "D": 5
+      },
+      {
+       "t": "column",
+       "edge": "rear",
+       "rank": 1
+      }
+     ],
+     "within": 60,
+     "dir": "up",
+     "label": "CTQ"
+    }
+   }
+  }
+ ],
+ "edges": {
+  "front": {
+   "test": "as_modelled"
+  },
+  "bottom": {
+   "test": "as_modelled"
+  },
+  "inside": {
+   "test": "most_blind"
+  }
+ },
+ "edge_band": {
+  "front": "EB 1.2 R1",
+  "rear": "EB 0.8 R0.5",
+  "bottom": "EB 0.8 R0.5",
+  "top": "EB 0.8 R0.5"
+ }
+}

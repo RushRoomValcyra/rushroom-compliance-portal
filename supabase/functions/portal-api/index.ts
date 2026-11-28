@@ -52,10 +52,16 @@ import {
   FEATURES_FORMAT, featuresFinishCheck, catchFinishCheck, buildCatchInput, newestReleasedStep,
   FEATURES_FAIL_WINDOW_MS, featureKey, featureRetryBlocked, featureErrors,
   sandboxRenderState, sandboxRenderSummary, pickSandboxRender, pickSavedRender, compareSides,
+  templateLine, versionSides, previewRows, stratifiedSample, previewEstimateSeconds, previewFingerprint, previewRowState,
+  pickPreviewItem, previewFinishCheck, normalisePreviewArtifacts, previewSummary, previewCounts, coverageOf, coverageWords,
+  previewedWords, saveConfirmReasons, confirmReasonWords, rulesTakingNothing, saveChecks, nextVersionNumber, baseRegistration,
+  versionOriginWords, proofSummaryLine, orphanItemPatch, PREVIEW_ASK_ABOVE, PREVIEW_TITLE, PREVIEW_OLD_WORKER_ERROR, BASE_CLOSED_REASON, TYPE_CLOSED_REASON, registrationBaseGuard,
 } from "../_shared/render-job-core.mjs";
 import {
   applyRuleOps, describeRuleOps, describeEdges, emptyRuleBody, normaliseRuleBody, DEFAULT_EDGES, RULE_ID,
   replayRuleOps, sandboxBehind,
+  applyBaseOps, describeBaseOps, replayBaseOps, compareTemplateVersions, describeRuleBody, catchDiffers,
+  overridesOfRemovedBaseRules, fanOutPlan, withoutRules, legacyToRules, sidesFromEdges,
 } from "../_shared/template-rules-core.mjs";
 import {
   applySpecOps, canonicalJson, canonicalSha, diffDimensionLists, emptyPatch, touchedEntities, validateOps,
@@ -1423,9 +1429,9 @@ const RENDER_ARTIFACT_KEYS = ["pdf", "dimensions", "entities"];
 
 /** Where a job's render artefacts live in DOC_BUCKET (every artefact kind).
  *  A sandbox job has no drawing: its folder keys on the template item
- *  (DRAWING_TEMPLATES phase 1). */
+ *  (DRAWING_TEMPLATES phase 1). A preview job (phase 6) the same. */
 const renderArtifactPrefix = (job: { drawing_id: string | null; id: string; mode?: string | null; template_item_id?: string | null }) =>
-  (job.mode === "sandbox" || job.mode === "features" || job.mode === "catch") && job.template_item_id
+  (job.mode === "sandbox" || job.mode === "preview" || job.mode === "features" || job.mode === "catch") && job.template_item_id
     ? `drawing-templates/items/${job.template_item_id}/renders/${job.id}/`
     : `drawings/${job.drawing_id}/renders/${job.id}/`;
 
@@ -1695,7 +1701,9 @@ async function expireDrawingRenderJobs(tdb: any, session: any): Promise<any[]> {
       await removeEmptyRenderDrawing(tdb, session, job);
       // The patch the job was rendering did not become a candidate.
       await closeJobPatch(tdb, job, "failed");
-      // A reference render that timed out fails its item with the same words.
+      // A reference render that timed out fails its item with the same words;
+      // so does a sandbox's own render and a preview row (mode "preview"):
+      // every job of a template item, whatever its mode.
       if (job.template_item_id) {
         await tdb("drawing_template_items").update({ status: "failed", error: patch.error, finished_at: patch.finished_at })
           .eq("id", job.template_item_id).in("status", ["queued", "running"]);
@@ -1912,7 +1920,8 @@ function partTypeKey(name: string, taken: Set<string>): string {
 // ---------------------------------------------------------------------------
 const TEMPLATE_CHANGE_FIELDS =
   "id, part_type_id, name, started_from_version_id, base_version_id, start_body, operations, body, body_sha256, request, origin, "
-  + "from_drawing_id, state, rev, try_component_ids, created_by, created_by_label, created_at, updated_at";
+  + "from_drawing_id, state, rev, try_component_ids, created_by, created_by_label, created_at, updated_at, "
+  + "level, restore_version_id, put_forward_at, saved_version_id, preview_sample, seed_label";
 /** One template item as the page reads it, with the sandbox it belongs to and what was asked (no part list). */
 const TEMPLATE_RENDER_FIELDS = `${TEMPLATE_ITEM_FIELDS}, change_id, request`;
 const TEMPLATE_CATCH_FIELDS = `${TEMPLATE_ITEM_FIELDS}, change_id, request, parts`;
@@ -1921,17 +1930,26 @@ const SANDBOX_MAX_TRY_PARTS = 20;
 const SANDBOX_MAX_OPS = 200;
 const SANDBOX_MAX_MARKS = 50;
 
-/** A sandbox as every sandbox action answers it: the CHANGE list in words. */
+/** A sandbox as every sandbox action answers it: the CHANGE list in words.
+ *  A Base sandbox (level base, phase 6) holds the WHOLE Base body: it is
+ *  answered as stored, never normalised to rules and edges. `decide_refusal`
+ *  and `target` are filled by sandboxAnswer (they need the register). */
 function sandboxView(row: any): any {
   const operations = Array.isArray(row.operations) ? row.operations : [];
+  const isBase = row.level === "base";
   return {
-    id: row.id, part_type_id: row.part_type_id, name: row.name, state: row.state, rev: row.rev,
+    id: row.id, part_type_id: row.part_type_id ?? null, level: isBase ? "base" : "type", name: row.name, state: row.state, rev: row.rev,
     by_label: row.created_by_label ?? null, created_at: row.created_at, updated_at: row.updated_at,
-    operations, body: normaliseRuleBody(row.body), body_sha256: row.body_sha256 ?? null,
-    changes: describeRuleOps(row.start_body, operations),
+    operations,
+    body: isBase ? (row.body && typeof row.body === "object" ? row.body : {}) : normaliseRuleBody(row.body),
+    body_sha256: row.body_sha256 ?? null,
+    changes: isBase ? describeBaseOps(row.start_body, operations) : describeRuleOps(row.start_body, operations),
     try_component_ids: Array.isArray(row.try_component_ids) ? row.try_component_ids : [],
-    // The Base version it was made on (0072) and the type version it started from (none before phase 6).
+    // The Base version it was made on (0072) and the version of its own rule set it started from.
     base_version_id: row.base_version_id ?? null, started_from_version_id: row.started_from_version_id ?? null,
+    put_forward_at: row.put_forward_at ?? null, origin: row.origin ?? "page", restore_version_id: row.restore_version_id ?? null,
+    request: row.request ?? null,
+    decide_refusal: null, target: null,
   };
 }
 
@@ -1941,12 +1959,20 @@ function sandboxConflict(row: any) {
 }
 
 /** Write a sandbox guarded by its rev and state: one UPDATE, rev + 1. Returns
- *  the new row, or null when another write got there first. */
-async function writeSandbox(tdb: any, row: any, patch: Record<string, unknown>): Promise<any | null> {
+ *  the new row, or null when another write got there first. A sandbox is
+ *  written while it is in play AND while it is put forward (phase 6: a change
+ *  made then mutes the preview's rows); `states` narrows that for the writes
+ *  that are only right from one state. A write that moves the working copy
+ *  cancels the queued preview rows asked on the old one. */
+async function writeSandbox(tdb: any, row: any, patch: Record<string, unknown>, states: string[] = SANDBOX_OPEN): Promise<any | null> {
   const { data } = await tdb("drawing_template_changes")
     .update({ ...patch, rev: row.rev + 1, updated_at: new Date().toISOString() })
-    .eq("id", row.id).eq("rev", row.rev).eq("state", "sandbox").select(TEMPLATE_CHANGE_FIELDS);
-  return (data || [])[0] ?? null;
+    .eq("id", row.id).eq("rev", row.rev).in("state", states).select(TEMPLATE_CHANGE_FIELDS);
+  const next = (data || [])[0] ?? null;
+  if (next && patch.body_sha256 !== undefined && (next.body_sha256 ?? null) !== (row.body_sha256 ?? null)) {
+    await cancelQueuedPreviewItems(tdb, row.id);
+  }
+  return next;
 }
 
 /** The sandbox row by id, or null. */
@@ -2057,8 +2083,25 @@ async function sandboxStanding(tdb: any, row: any, partType: any): Promise<{
   base: any | null; baseCurrent: any | null; typeCurrent: any | null; behind: any | null;
   targetStart: any; replay: { body: any; kept: number[]; blocked: any[] };
 }> {
-  const [baseRow, typeCurrent] = await Promise.all([loadBaseRow(tdb), loadTypeVersion(tdb, row.part_type_id)]);
+  const isBaseLevel = row.level === "base";
+  const [baseRow, typeCurrent] = await Promise.all([loadBaseRow(tdb), isBaseLevel ? null : loadTypeVersion(tdb, row.part_type_id)]);
   const baseCurrent = baseRow?.version ?? null;
+  const ops = Array.isArray(row.operations) ? row.operations : [];
+  if (isBaseLevel) {
+    // A Base sandbox stands on one version only: the Base it was started from.
+    const base = !row.base_version_id ? null
+      : baseCurrent && baseCurrent.id === row.base_version_id ? baseCurrent : await loadSpecVersion(tdb, row.base_version_id);
+    const isBehind = !!baseCurrent && !!row.base_version_id && baseCurrent.id !== row.base_version_id;
+    const restored = row.origin === "restore";
+    const targetStart = restored || !baseCurrent ? row.start_body : baseCurrent.body;
+    const replay: any = restored ? { body: row.body, kept: ops.map((_: any, i: number) => i), blocked: [] } : replayBaseOps(targetStart, ops, row.start_body);
+    const lab = (v: any) => (v?.version != null ? `Base v${v.version}` : "Base");
+    const behind = isBehind ? {
+      base: { from: { id: row.base_version_id, version: base?.version ?? null, label: lab(base) }, to: { id: baseCurrent.id, version: baseCurrent.version, label: lab(baseCurrent) } },
+      type: null, blocked: replay.blocked,
+    } : null;
+    return { base, baseCurrent, typeCurrent: null, behind, targetStart, replay };
+  }
   const base = !row.base_version_id ? null
     : baseCurrent && baseCurrent.id === row.base_version_id ? baseCurrent : await loadSpecVersion(tdb, row.base_version_id);
   const startedFrom = !row.started_from_version_id ? null
@@ -2067,10 +2110,14 @@ async function sandboxStanding(tdb: any, row: any, partType: any): Promise<{
     baseVersionId: row.base_version_id ?? null, baseVersion: base?.version ?? null, baseCurrent,
     startedFromVersionId: row.started_from_version_id ?? null, startedFromVersion: startedFrom?.version ?? null, typeCurrent,
   });
-  const targetStart = typeCurrent ? normaliseRuleBody(typeCurrent.body) : row.start_body;
+  // A Restore holds the restored content as its start: Bring up moves the two
+  // versions it stands on and leaves the content as it is.
+  const restored = row.origin === "restore";
+  const targetStart = restored ? row.start_body : typeCurrent ? normaliseRuleBody(typeCurrent.body) : row.start_body;
   // The old start goes with it: an operation on a rule the newer version also
   // changed is listed, never replayed over that change.
-  const replay: any = replayRuleOps(targetStart, Array.isArray(row.operations) ? row.operations : [], row.start_body);
+  const replay: any = restored ? { body: row.body, kept: ops.map((_: any, i: number) => i), blocked: [] }
+    : replayRuleOps(targetStart, ops, row.start_body);
   const typeName = partType?.name ?? "Type";
   const label = (name: string, v: any) => (v?.version != null ? `${name} v${v.version}` : name);
   const behind = raw ? {
@@ -2247,7 +2294,7 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
   if (isCatch) {
     const change = await loadSandbox(tdb, item.change_id);
     if (!change) { await failItem("the sandbox no longer exists"); return PUMP_CLOSED; }
-    if (change.state !== "sandbox") return await skipItem(`the sandbox is ${change.state}`);
+    if (!SANDBOX_OPEN.includes(change.state)) return await skipItem(`the sandbox is ${change.state}`);
     if (item.request?.body_sha256 && item.request.body_sha256 !== change.body_sha256) {
       return await skipItem("the sandbox changed after the catch was asked");
     }
@@ -2339,6 +2386,8 @@ async function pumpTemplateItem(tdb: any, agent: string): Promise<any | null> {
   await tdb("drawing_template_items")
     .update({ status: "failed", error: "worker stopped reporting", finished_at: at })
     .eq("status", "running").is("job_id", null).lt("taken_at", new Date(Date.now() - ITEM_CLAIM_STALE_MS).toISOString());
+  // And one that has a job, but a closed one (the item's own write was lost).
+  await closeOrphanTemplateItems(tdb);
   for (let i = 0; i <= PUMP_MAX_CLOSED; i++) {
     const r = await pumpOneTemplateItem(tdb, agent, at);
     if (r !== PUMP_CLOSED) return r;
@@ -2371,9 +2420,11 @@ async function pumpOneTemplateItem(tdb: any, agent: string, at: string): Promise
   };
   // Phase 2: a features item reads one STEP, a catch item runs the rules; neither renders.
   if (item.purpose === "features" || item.purpose === "catch") return await pumpRuleItem(tdb, item, agent, at, failItem);
+  // Phase 6: a preview item draws one row of a put-forward sandbox, on what the drawing is on and on the candidate.
+  if (item.purpose === "preview") return await pumpPreviewItem(tdb, item, agent, at, failItem);
   // A reference item renders the type's reference on the Base alone; a try
   // item (phase 5) renders one part with the sandbox's working copy as the
-  // type body. Preview and rebase are not built yet.
+  // type body. Rebase is not built yet.
   if (item.purpose !== "reference" && item.purpose !== "try") { await failItem(`Purpose ${item.purpose} is not built yet`); return PUMP_CLOSED; }
   const skipItem = async (reason: string) => {
     await tdb("drawing_template_items").update({ status: "skipped", error: reason.slice(0, 2000), finished_at: at })
@@ -2386,7 +2437,7 @@ async function pumpOneTemplateItem(tdb: any, agent: string, at: string): Promise
   if (item.purpose === "try") {
     change = await loadSandbox(tdb, item.change_id);
     if (!change) { await failItem("the sandbox no longer exists"); return PUMP_CLOSED; }
-    if (change.state !== "sandbox") return await skipItem("the sandbox was closed");
+    if (!SANDBOX_OPEN.includes(change.state)) return await skipItem("the sandbox was closed");
     if ((item.request?.body_sha256 ?? null) !== (change.body_sha256 ?? null) || item.spec_version_id !== change.base_version_id) {
       return await skipItem("the sandbox changed after the render was asked");
     }
@@ -2456,6 +2507,795 @@ async function pumpOneTemplateItem(tdb: any, agent: string, at: string): Promise
     title_block: sandboxTitleBlock(component?.name ?? null, out?.cad_revision ?? null),
     step_url: signed.signedUrl, step_file_name: stepFile.file_name,
     step_sha256: item.cad_sha256, cad_sha256: item.cad_sha256,
+    drawing_id: null, issue: null, png: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Drawing Templates phase 6 (docs/DRAWING_TEMPLATES.md §5, §6): Decide and
+// Save. A sandbox is put forward; a preview draws one item per row through the
+// pump (purpose `preview`, job mode `preview`); Save writes the version in one
+// database function. The rows, fingerprints, states, checks and words live in
+// _shared/render-job-core.mjs and _shared/template-rules-core.mjs; this
+// section only loads and writes rows.
+// ---------------------------------------------------------------------------
+/** A version with the columns 0073 adds. Used ONLY by the Drawing Templates
+ *  code: SPEC_VERSION_FIELDS stays as it was, so every loadSpecVersion keeps
+ *  working on a database that has not had 0073 yet. */
+const TEMPLATE_VERSION_FIELDS = `${SPEC_VERSION_FIELDS}, base_version_id, change_id, saved_by_label, coverage, restored_from_version_id`;
+/** The states in which a sandbox is still worked on. */
+const SANDBOX_OPEN = ["sandbox", "put_forward"];
+/** A sandbox's state as a refusal reads it: plain words, never the stored name. */
+const SANDBOX_STATE_WORDS: Record<string, string> = { sandbox: "in play", put_forward: "put forward", saved: "saved", discarded: "discarded" };
+const sandboxStateRefusal = (state: string) => `The sandbox is ${SANDBOX_STATE_WORDS[state] ?? "closed"}`;
+const SANDBOX_DISCARDED_REASON = "the sandbox was discarded";
+/** Whether a job draws for a sandbox that has been discarded (its files are not kept, §5.4). */
+async function templateJobDiscarded(tdb: any, job: any): Promise<boolean> {
+  if (!job?.template_item_id || (job.mode !== "sandbox" && job.mode !== "preview")) return false;
+  const { data: it } = await tdb("drawing_template_items").select("id, change_id").eq("id", job.template_item_id).maybeSingle();
+  if (!it?.change_id) return false;
+  const { data: ch } = await tdb("drawing_template_changes").select("id, state").eq("id", it.change_id).maybeSingle();
+  return ch?.state === "discarded";
+}
+/** Items left "running" beside a job that is closed (the job and its item are
+ *  two writes; the second can be lost) are closed as failed, so the row is
+ *  offered again and Save is not held on "still running" for ever. → how many. */
+async function closeOrphanTemplateItems(tdb: any): Promise<number> {
+  const { data: its } = await tdb("drawing_template_items").select("id, status, job_id").eq("status", "running").not("job_id", "is", null).limit(50);
+  const items = (its || []) as any[];
+  if (!items.length) return 0;
+  const { data: jobs } = await tdb("drawing_render_jobs").select("id, status, error, finished_at").in("id", items.map((i) => i.job_id));
+  const jobById = new Map<string, any>(((jobs || []) as any[]).map((j) => [j.id, j]));
+  const now = new Date().toISOString();
+  let n = 0;
+  for (const it of items) {
+    const patch = orphanItemPatch(it, jobById.get(it.job_id) ?? null, now);
+    if (!patch) continue;
+    const { data: upd } = await tdb("drawing_template_items").update(patch).eq("id", it.id).eq("status", "running").select("id");
+    if (upd?.length) n++;
+  }
+  return n;
+}
+/** Every name the catalogue or a stored version bears, the Base's included: a
+ *  part type's key, and the name its rule set is born under, avoid them all
+ *  (the catalogue is one namespace an organisation, whatever the level). */
+async function takenSpecNames(tdb: any): Promise<Set<string>> {
+  const [cat, vers] = await Promise.all([
+    allRows(() => tdb("drawing_render_specs").select("name"), ["name"]),
+    allRows(() => tdb("drawing_spec_versions").select("id, name")),
+  ]);
+  return new Set<string>([BASE_SPEC_NAME, ...cat.map((r: any) => String(r.name)), ...vers.map((r: any) => String(r.name))]);
+}
+/** The Base's catalogue name, and what a registration is told when the Mac's file bears a name a part type's rule set holds. */
+const BASE_SPEC_NAME = "flat_panel";
+const SPEC_NAME_TAKEN_REASON = "That name belongs to a part type on Drawing Templates; rename the file";
+const BASE_SANDBOX_REFUSAL = "A Base change is drawn by its preview";
+const PREVIEW_STALE_REASON = "The sandbox changed after the preview was asked";
+const PREVIEW_ITEM_FIELDS = `${TEMPLATE_ITEM_FIELDS}, change_id, request, drawing_id, drawing_revision_id, spec_patch_id, patch_sha256`;
+
+/** One version with its template columns, or null. */
+async function loadTemplateVersion(tdb: any, versionId: string | null | undefined): Promise<any | null> {
+  if (!versionId) return null;
+  const { data } = await tdb("drawing_spec_versions").select(TEMPLATE_VERSION_FIELDS).eq("id", versionId).maybeSingle();
+  return data || null;
+}
+
+/** The Base version a pinned version is drawn on, when it is a type version;
+ *  null for any other version — and null on a database from before 0073 (the
+ *  column is not there: the read answers an error, not a row). */
+async function typeVersionBase(tdb: any, version: any): Promise<any | null> {
+  if (!version?.id) return null;
+  const { data, error } = await tdb("drawing_spec_versions").select("id, base_version_id").eq("id", version.id).maybeSingle();
+  if (error || !data?.base_version_id) return null;
+  return await loadSpecVersion(tdb, data.base_version_id);
+}
+
+/** The rule sets Drawing Templates owns: the Base and every type that has a
+ *  catalogue row, each with its current version (the template columns). */
+async function loadRuleSets(tdb: any): Promise<{ base: { spec: any; version: any | null } | null; types: Map<string, { spec: any; version: any | null }> }> {
+  const { data: specs } = await tdb("drawing_render_specs").select("name, title, level, part_type_id, current_version_id").in("level", ["base", "type"]);
+  const rows = (specs || []) as any[];
+  const ids = [...new Set(rows.map((r) => r.current_version_id).filter(Boolean))];
+  const { data: versions } = ids.length ? await tdb("drawing_spec_versions").select(TEMPLATE_VERSION_FIELDS).in("id", ids) : { data: [] };
+  const vById = new Map<string, any>(((versions || []) as any[]).map((v) => [v.id, v]));
+  let base: { spec: any; version: any | null } | null = null;
+  const types = new Map<string, { spec: any; version: any | null }>();
+  for (const s of rows) {
+    const entry = { spec: s, version: s.current_version_id ? vById.get(s.current_version_id) ?? null : null };
+    if (s.level === "base") base = entry;
+    else if (s.part_type_id) types.set(s.part_type_id, entry);
+  }
+  return { base, types };
+}
+
+/** "Base v3" | "Side panel v2 · Base v3" | "side_panel_left v4": a version as a row's On cell reads it.
+ *  `meta` { name, version, kind, base_version_id }, `cat` its catalogue row, `baseNumbers` version id → number. */
+function versionLabel(meta: any, cat: any, baseNumbers: Map<string, number>): string | null {
+  if (!meta || meta.version == null) return null;
+  if (cat?.level === "base") return `Base v${meta.version}`;
+  if (cat?.level === "type") {
+    const own = `${cat.title || meta.name} v${meta.version}`;
+    const b = meta.base_version_id ? baseNumbers.get(meta.base_version_id) : null;
+    return b != null ? `${own} · Base v${b}` : own;
+  }
+  return `${cat?.title || meta.name} v${meta.version}`;
+}
+
+const SELECT_PAGE = 1000;   // PostgREST answers at most 1000 rows a request
+const IN_CHUNK = 200;       // ids in one .in(): the list travels in the URL
+
+/** Every row of a select, a page at a time in a fixed order, so a register
+ *  past 1000 rows is never silently cut short. `build` makes the query afresh
+ *  for each page; an error is thrown, not dropped. */
+async function allRows(build: () => any, orderBy: string[] = ["id"]): Promise<any[]> {
+  const out: any[] = [];
+  for (let from = 0; ; from += SELECT_PAGE) {
+    let q = build();
+    for (const col of orderBy) q = q.order(col);
+    const { data, error } = await q.range(from, from + SELECT_PAGE - 1);
+    if (error) throw new Error(error.message);
+    out.push(...((data || []) as any[]));
+    if (!data || data.length < SELECT_PAGE) return out;
+  }
+}
+/** Every row whose `col` is among `ids`: the ids in chunks, each chunk paged. */
+async function rowsIn(build: () => any, col: string, ids: string[], orderBy: string[] = ["id"]): Promise<any[]> {
+  const out: any[] = [];
+  const uniq = [...new Set(ids.filter(Boolean))];
+  for (let i = 0; i < uniq.length; i += IN_CHUNK) {
+    const chunk = uniq.slice(i, i + IN_CHUNK);
+    out.push(...await allRows(() => build().in(col, chunk), orderBy));
+  }
+  return out;
+}
+
+/**
+ * Everything a preview of one sandbox is made of, read once: the rows
+ * (previewRows), their fingerprints and the lookups the answer words them
+ * with. A type-level change reads its type's parts; a Base change every typed
+ * part and every untyped panel part.
+ */
+async function loadPreviewScope(tdb: any, change: any): Promise<any> {
+  const isBase = change.level === "base";
+  // Every read here is paged or narrowed by an id list (rowsIn): a Base change
+  // reaches the whole register, and a select cut at 1000 rows would leave parts
+  // and drawings out of the proof without a word.
+  const [typeRows, compRows, sets] = await Promise.all([
+    allRows(() => tdb("part_types").select("id, key, name, reference_component_id, retired_at")),
+    allRows(() => (isBase
+      ? tdb("bom_components").select("id, part_number, name, type, part_type_id")
+      : tdb("bom_components").select("id, part_number, name, type, part_type_id").eq("part_type_id", change.part_type_id))),
+    loadRuleSets(tdb),
+  ]);
+  const types = (typeRows || []) as any[];
+  const typeById = new Map<string, any>(types.map((t) => [t.id, t]));
+  const comps = ((compRows || []) as any[]).filter((c) => c.part_type_id || PANEL_COMPONENT_TYPES.includes(c.type));
+  const compById = new Map<string, any>(comps.map((c) => [c.id, c]));
+  const compIds = comps.map((c) => c.id);
+  const DRAWING_COLS = "id, drawing_number, title, owner_component_id, current_revision_id, spec_patch_id, render_spec";
+  const [models, owned, links, catRows] = await Promise.all([
+    rowsIn(() => tdb("cad_models").select("id, component_id"), "component_id", compIds),
+    rowsIn(() => tdb("drawings").select(DRAWING_COLS), "owner_component_id", compIds),
+    rowsIn(() => tdb("drawing_components").select("drawing_id, component_id").eq("role", "depicts"), "component_id", compIds, ["drawing_id", "component_id"]),
+    allRows(() => tdb("drawing_render_specs").select("name, title, level, parts, part_type_id, current_version_id"), ["name"]),
+  ]);
+  const catByName = new Map<string, any>(((catRows || []) as any[]).map((c) => [c.name, c]));
+  // Each part's newest RELEASED revision with a STEP (the sandbox's rule for a part).
+  const compOfModel = new Map<string, string>(((models || []) as any[]).filter((m) => compById.has(m.component_id)).map((m) => [m.id, m.component_id]));
+  const relRows = await rowsIn(() => tdb("cad_model_revisions").select("id, cad_model_id, revision, status").eq("status", "released"), "cad_model_id", [...compOfModel.keys()]);
+  const released = ((relRows || []) as any[]).filter((r) => compOfModel.has(r.cad_model_id));
+  const stepRows = await rowsIn(() => tdb("cad_model_files").select("id, cad_model_revision_id, sha256").eq("format", "step"), "cad_model_revision_id", released.map((r) => r.id));
+  const stepOf = new Map<string, any>();
+  for (const f of (stepRows || []) as any[]) if (f.sha256 && !stepOf.has(f.cad_model_revision_id)) stepOf.set(f.cad_model_revision_id, f);
+  const revsOf = new Map<string, any[]>();
+  for (const r of released) {
+    const cid = compOfModel.get(r.cad_model_id)!;
+    if (!revsOf.has(cid)) revsOf.set(cid, []);
+    revsOf.get(cid)!.push(r);
+  }
+  const parts = comps.map((c) => ({
+    component_id: c.id, part_number: c.part_number, name: c.name, part_type_id: c.part_type_id ?? null,
+    step: newestReleasedStep(revsOf.get(c.id) || [], stepOf, compareRevision),
+  }));
+  // The drawings of those parts: by owner, else by a depicts link (one row a drawing).
+  const drawingRows = new Map<string, any>();
+  for (const d of (owned || []) as any[]) if (compById.has(d.owner_component_id)) drawingRows.set(d.id, { ...d, component_id: d.owner_component_id });
+  const linked = ((links || []) as any[]).filter((l) => compById.has(l.component_id) && !drawingRows.has(l.drawing_id));
+  if (linked.length) {
+    const want = [...new Set(linked.map((l) => l.drawing_id))];
+    const more = await rowsIn(() => tdb("drawings").select(DRAWING_COLS), "id", want);
+    for (const d of (more || []) as any[]) {
+      if (drawingRows.has(d.id)) continue;
+      const link = linked.find((l) => l.drawing_id === d.id);
+      drawingRows.set(d.id, { ...d, component_id: link.component_id });
+    }
+  }
+  const drawings = [...drawingRows.values()];
+  const revIds = drawings.map((d) => d.current_revision_id).filter(Boolean);
+  const patchIds = drawings.map((d) => d.spec_patch_id).filter(Boolean);
+  const [revRows, patchRows] = await Promise.all([
+    rowsIn(() => tdb("drawing_revisions").select("id, drawing_id, revision, status, source_cad_file_id, source_sha256, spec_version_id, render_job_id, created_at"), "id", revIds),
+    rowsIn(() => tdb("drawing_spec_patches").select("id, patch_sha256, spec_version_id, status"), "id", patchIds),
+  ]);
+  const revisions = new Map<string, any>(((revRows || []) as any[]).map((r) => [r.id, r]));
+  const patches = new Map<string, any>(((patchRows || []) as any[]).map((p) => [p.id, p]));
+  const srcFileIds = [...new Set([...revisions.values()].map((r) => r.source_cad_file_id).filter(Boolean))];
+  const srcRows = await rowsIn(() => tdb("cad_model_files").select("id, sha256, cad_model_revision_id"), "id", srcFileIds as string[]);
+  const srcRevIds = [...new Set(((srcRows || []) as any[]).map((f) => f.cad_model_revision_id).filter(Boolean))];
+  const letterRows = await rowsIn(() => tdb("cad_model_revisions").select("id, revision"), "id", srcRevIds as string[]);
+  const letterOf = new Map<string, any>(((letterRows || []) as any[]).map((r) => [r.id, r.revision]));
+  const files = new Map<string, any>(((srcRows || []) as any[]).map((f) => [f.id, { ...f, cad_revision: letterOf.get(f.cad_model_revision_id) ?? null }]));
+  // On (§7), in one pass: the issue's pin, a draft's accepted patch, else the job's version, else the catalogue's.
+  const jobIds = drawings.map((d) => revisions.get(d.current_revision_id)?.render_job_id).filter(Boolean);
+  const jobRows = await rowsIn(() => tdb("drawing_render_jobs").select("id, spec_version_id"), "id", jobIds);
+  const jobVersion = new Map<string, any>(((jobRows || []) as any[]).map((j) => [j.id, j.spec_version_id]));
+  const on = new Map<string, string>();
+  for (const d of drawings) {
+    const revision = d.current_revision_id ? revisions.get(d.current_revision_id) ?? null : null;
+    const accepted = d.spec_patch_id ? patches.get(d.spec_patch_id) ?? null : null;
+    const v = onVersionId({
+      revision, accepted, jobVersionId: revision?.render_job_id ? jobVersion.get(revision.render_job_id) ?? null : null,
+      catalogueVersionId: d.render_spec ? catByName.get(d.render_spec)?.current_version_id ?? null : null,
+    });
+    if (v) on.set(d.id, v);
+  }
+  const versionIds = [...new Set([...on.values(), change.base_version_id, change.started_from_version_id].filter(Boolean))] as string[];
+  const metaRows = await rowsIn(() => tdb("drawing_spec_versions").select("id, name, version, kind, base_version_id"), "id", versionIds);
+  const versionMeta = new Map<string, any>(((metaRows || []) as any[]).map((v) => [v.id, v]));
+  const baseIds = [...new Set([...versionMeta.values()].map((v) => v.base_version_id).filter((id) => id && !versionMeta.has(id)))] as string[];
+  if (baseIds.length) {
+    const more = await rowsIn(() => tdb("drawing_spec_versions").select("id, name, version, kind, base_version_id"), "id", baseIds);
+    for (const v of (more || []) as any[]) versionMeta.set(v.id, v);
+  }
+  const baseNumbers = new Map<string, number>([...versionMeta.values()].map((v) => [v.id, Number(v.version)]));
+  const specs = new Map<string, any>();
+  for (const v of versionMeta.values()) specs.set(v.id, { id: v.id, kind: v.kind, parts: Number(catByName.get(v.name)?.parts) || 1 });
+  const rows: any[] = previewRows({
+    level: isBase ? "base" : "type", typeId: change.part_type_id ?? null,
+    types, parts, drawings, revisions, files, patches, on, specs,
+  });
+  // The version this change would be saved as, and the label each row's candidate carries.
+  const baseCurrent = sets.base?.version ?? null;
+  const typeCurrent = isBase ? null : sets.types.get(change.part_type_id)?.version ?? null;
+  const baseOn = change.base_version_id ? versionMeta.get(change.base_version_id) ?? null : null;
+  const typeName = isBase ? null : typeById.get(change.part_type_id)?.name ?? "Type";
+  const nextNumber = (isBase ? Number(baseCurrent?.version) || 0 : Number(typeCurrent?.version) || 0) + 1;
+  const typeVersionOf = (typeId: string | null) => (typeId ? sets.types.get(typeId)?.version ?? null : null);
+  const fingerprintOf = (row: any) => previewFingerprint({ change, row, typeVersionId: isBase ? typeVersionOf(row.part_type_id)?.id ?? null : null });
+  const candidateLabel = (row: any) => {
+    if (!isBase) return templateLine({ kind: "template", level: "type", typeName, version: nextNumber, baseVersion: baseOn?.version ?? null });
+    const tv = typeVersionOf(row.part_type_id);
+    return tv ? templateLine({ kind: "template", level: "type", typeName: typeById.get(row.part_type_id)?.name, version: Number(tv.version) + 1, baseVersion: nextNumber })
+      : templateLine({ kind: "template", level: "base", version: nextNumber });
+  };
+  const onLabel = (row: any) => {
+    const meta = row.on_version_id ? versionMeta.get(row.on_version_id) : null;
+    return meta ? versionLabel(meta, catByName.get(meta.name), baseNumbers) : null;
+  };
+  return {
+    isBase, rows, types, typeById, compById, drawingById: drawingRows, versionMeta, catByName, baseNumbers, sets,
+    baseCurrent, typeCurrent, baseOn, typeName, nextNumber, typeVersionOf, fingerprintOf, candidateLabel, onLabel,
+  };
+}
+
+/** A sandbox's preview items, newest first, by row key. */
+async function loadPreviewItems(tdb: any, changeId: string): Promise<Map<string, any[]>> {
+  const data = await allRows(() => tdb("drawing_template_items").select(PREVIEW_ITEM_FIELDS)
+    .eq("change_id", changeId).eq("purpose", "preview").order("created_at", { ascending: false }).order("id"), []);
+  const byKey = new Map<string, any[]>();
+  for (const it of (data || []) as any[]) {
+    const key = it.request?.key;
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key)!.push(it);
+  }
+  return byKey;
+}
+
+/** One preview row as the page reads it: the row, the item it reads and where it stands. */
+function previewRowView(scope: any, row: any, item: any, state: string, sample: Set<string> | null): any {
+  const comp = scope.compById.get(row.component_id) ?? {};
+  const drawing = row.drawing_id ? scope.drawingById.get(row.drawing_id) ?? {} : null;
+  const sum = item && item.status === "done" && item.summary && typeof item.summary === "object" ? item.summary : null;
+  const shown = state === "fresh" || state === "stale";
+  const failedWords = String(item?.error || "Failed").startsWith("Unknown mode") ? PREVIEW_OLD_WORKER_ERROR : String(item?.error || "Failed");
+  let verify: string | null = null, reason: string | null = null;
+  let effect: any[] = [];
+  if (shown && sum) {
+    verify = sum.verdict === "pass" ? "PASS" : sum.verdict === "fail" ? "FAIL" : String(sum.failure || "Not drawn");
+    effect = Array.isArray(sum.effect) ? sum.effect : [];
+  } else if (state === "skipped") {
+    verify = "Skipped";
+    reason = String(row.skip || item?.error || "Skipped");
+    effect = [{ text: reason, tone: "warn" }];
+  } else if (state === "failed") {
+    verify = failedWords; reason = failedWords;
+    effect = [{ text: failedWords, tone: "warn" }];
+  } else if (state === "not_previewed" || state === "cancelled") verify = "Not previewed";
+  return {
+    key: row.key, item_id: item?.id ?? null, part_type_id: row.part_type_id ?? null,
+    part_number: comp.part_number ?? null, name: comp.name ?? null, cad_revision: row.cad_revision ?? null,
+    drawing_number: drawing?.drawing_number ?? null, issue: row.issue ?? null, issue_status: row.issue_status ?? null,
+    on_label: scope.onLabel(row), kind: row.kind,
+    dimensions: { before: shown && sum ? sum.rows?.before ?? null : null, after: shown && sum ? sum.rows?.after ?? null : null },
+    effect, verdict: shown && sum ? sum.verdict ?? null : null, verify,
+    state: state === "cancelled" ? "not_previewed" : state, reason,
+    // Three states: true / false for a drawing compared on two sides, null when there is nothing to compare (a part without a drawing).
+    no_difference: shown && sum && row.kind !== "part" ? (sum.no_difference === true ? true : sum.no_difference === false ? false : null) : null,
+    sampled: sample ? sample.has(row.key) : false, is_reference: row.is_reference === true,
+  };
+}
+
+/** "3 of 3 · 3 PASS" and whether it is amber. */
+function previewSummaryLine(counts: any): { text: string; warn: boolean } {
+  const bad = counts.fail + counts.failure;
+  const parts = [`${counts.previewed} of ${counts.rows}`];
+  if (counts.pass) parts.push(`${counts.pass} PASS`);
+  if (bad) parts.push(`${bad} FAIL`);
+  return { text: parts.join(" · "), warn: bad > 0 || counts.previewed < counts.rows };
+}
+/** "3 PASS" | "2 PASS · 1 FAIL" | "—". */
+function previewVerifyWords(counts: any): { text: string; warn: boolean } {
+  const bad = counts.fail + counts.failure;
+  const parts: string[] = [];
+  if (counts.pass) parts.push(`${counts.pass} PASS`);
+  if (bad) parts.push(`${bad} FAIL`);
+  return { text: parts.join(" · ") || "—", warn: bad > 0 };
+}
+
+/** Whether a rule body holds nothing of its own: no rule, the default edges, no band. */
+function isEmptyRuleBody(body: any): boolean {
+  return canonicalJson(normaliseRuleBody(body)) === canonicalJson(emptyRuleBody());
+}
+
+/** The version a sandbox would be saved as: { label, version, from }. */
+function sandboxTarget(scope: { isBase: boolean; typeName: string | null; nextNumber: number; baseOn: any; baseCurrent: any; typeCurrent: any }): any {
+  const cur = scope.isBase ? scope.baseCurrent : scope.typeCurrent;
+  return {
+    label: scope.isBase
+      ? templateLine({ kind: "template", level: "base", version: scope.nextNumber })
+      : templateLine({ kind: "template", level: "type", typeName: scope.typeName, version: scope.nextNumber, baseVersion: scope.baseOn?.version ?? null }),
+    version: scope.nextNumber, from: cur?.version != null ? `v${cur.version}` : null,
+  };
+}
+
+/** The lines above the preview table: what the change does, in words. A
+ *  Restore has no operations: it reads as the difference from the current version. */
+function sandboxChangeLines(row: any, current: any): string[] {
+  const view = sandboxView(row);
+  if (row.origin === "restore") {
+    const lines = compareTemplateVersions(current?.body ?? {}, row.body ?? {}) as string[];
+    return [...(lines.length === 1 && lines[0] === "No differences." ? [] : lines), ...view.changes];
+  }
+  return view.changes;
+}
+
+/**
+ * The whole preview of a sandbox as getDrawingTemplatePreview answers it
+ * (contract §3.3): rows with their state, the counts, the groups of a Base
+ * change, the default ticks and whether Save is allowed.
+ */
+async function previewAnswer(tdb: any, change: any): Promise<any> {
+  const scope = await loadPreviewScope(tdb, change);
+  const items = await loadPreviewItems(tdb, change.id);
+  const sample = Array.isArray(change.preview_sample) ? new Set<string>(change.preview_sample.map(String)) : null;
+  let stale = 0;
+  const summaries = new Map<string, any>();
+  const rows = scope.rows.map((row: any) => {
+    const fp = scope.fingerprintOf(row);
+    const item: any = pickPreviewItem(items.get(row.key) || [], fp);
+    // A row that cannot be drawn reads Skipped whether or not it was asked.
+    const state = row.skip ? "skipped" : previewRowState(item, fp);
+    if (state === "stale") stale++;
+    if (state === "fresh" && item?.summary) summaries.set(row.key, item.summary);
+    return previewRowView(scope, row, row.skip && item?.status !== "skipped" ? null : item, state, sample);
+  });
+  const counts: any = previewCounts(rows);
+  const line = previewSummaryLine(counts);
+  const pending = scope.rows.filter((r: any, i: number) => !r.skip && !["fresh", "queued", "running"].includes(rows[i].state));
+  const groups = !scope.isBase ? null : (() => {
+    const order: (string | null)[] = [];
+    for (const r of rows) if (!order.includes(r.part_type_id ?? null)) order.push(r.part_type_id ?? null);
+    return order.map((tid) => {
+      const mine = rows.filter((r: any) => (r.part_type_id ?? null) === tid);
+      const c: any = previewCounts(mine);
+      const bad = c.fail + c.failure;
+      const all = c.previewed === c.rows;
+      const words = [`${c.rows} ${c.rows === 1 ? "row" : "rows"}`];
+      if (all && c.changed === 0 && !bad) words.push("no difference");
+      else {
+        if (c.changed) words.push(`${c.changed} changed`);
+        if (bad) words.push(`${bad} FAIL`);
+        if (!all) words.push(`${c.previewed} of ${c.rows} previewed`);
+      }
+      return {
+        part_type_id: tid, name: tid ? scope.typeById.get(tid)?.name ?? "Type" : "No part type",
+        rows: c.rows, previewed: c.previewed, fail: bad, line: words.join(" · "), warn: bad > 0 || !all,
+      };
+    });
+  })();
+  const current = scope.isBase ? scope.baseCurrent : scope.typeCurrent;
+  // The rows that CAN be drawn. A row the register stops (no issue, a two-part
+  // set, a CAD file that moved) can never be fresh: when every row is such a
+  // row "Preview first" would hold for ever, so Save goes on to its Confirm row.
+  // A row the pump skipped at run time is still drawable and is counted here.
+  const drawable = scope.rows.filter((r: any) => !r.skip).length;
+  const noChange = current ? current.body_sha256 === change.body_sha256 : !scope.isBase && isEmptyRuleBody(change.body);
+  const why = change.state !== "put_forward" ? "The sandbox is not put forward"
+    : noChange ? "No change"
+    : counts.running > 0 ? "The preview is still running"
+    : counts.previewed === 0 && stale > 0 ? "Changed after the preview"
+    : drawable > 0 && counts.previewed === 0 ? "Preview first" : null;
+  return {
+    scope, summaries, stale, drawable,
+    answer: {
+      target: sandboxTarget(scope), changes: sandboxChangeLines(change, current),
+      counts, summary_line: line.text, warn: line.warn,
+      estimate_seconds: previewEstimateSeconds(pending), ask: rows.length > PREVIEW_ASK_ABOVE,
+      groups, rows, stale: stale > 0,
+      sample: scope.isBase ? stratifiedSample(scope.rows) : scope.rows.filter((r: any) => !r.skip).map((r: any) => r.key),
+      save: { allowed: why === null, why },
+    },
+  };
+}
+
+/**
+ * Queue preview items for a put-forward sandbox (contract §3.3). `only` the
+ * keys asked for (a sample), `rest` every row that is not fresh, neither: every
+ * row. A row with a fresh, queued or running item of this fingerprint is not
+ * queued again; queued items of another fingerprint are cancelled; a row that
+ * cannot be drawn is stored Skipped with its reason.
+ */
+async function queuePreviewItems(tdb: any, session: any, change: any, opts: { only?: string[] | null; rest?: boolean } = {}): Promise<{ queued: number; skipped: number; estimate_seconds: number }> {
+  const scope = await loadPreviewScope(tdb, change);
+  const items = await loadPreviewItems(tdb, change.id);
+  const at = new Date().toISOString();
+  const only = Array.isArray(opts.only) ? new Set(opts.only.map(String)) : null;
+  const stale: string[] = [];
+  const inserts: any[] = [];
+  const drawn: any[] = [];
+  let skipped = 0;
+  for (const row of scope.rows as any[]) {
+    const fp: any = scope.fingerprintOf(row);
+    const mine = items.get(row.key) || [];
+    for (const it of mine) if (it.status === "queued" && previewRowState(it, fp) !== "queued") stale.push(it.id);
+    if (only && !only.has(row.key)) continue;
+    const state = previewRowState(pickPreviewItem(mine, fp), fp);
+    if (state === "fresh" || state === "queued" || state === "running") continue;
+    if (row.skip && state === "skipped") continue;
+    const base = {
+      purpose: "preview", change_id: change.id, part_type_id: row.part_type_id ?? null, spec_version_id: change.base_version_id,
+      component_id: row.component_id, cad_model_revision_id: row.cad_model_revision_id ?? null, cad_file_id: row.cad_file_id ?? null,
+      cad_sha256: row.cad_sha256 ?? null, drawing_id: row.drawing_id ?? null, drawing_revision_id: row.drawing_revision_id ?? null,
+      spec_patch_id: row.spec_patch_id ?? null, patch_sha256: row.patch_sha256 ?? null,
+      request: {
+        ...fp, key: row.key, kind: row.kind, issue: row.issue ?? null, cad_revision: row.cad_revision ?? null,
+        on_label: scope.onLabel(row), candidate_label: scope.candidateLabel(row), sampled: !!only,
+      },
+      requested_by: session?.uid ?? null, requested_by_label: actorLabel(session),
+    };
+    if (row.skip) { inserts.push({ ...base, status: "skipped", error: row.skip, finished_at: at }); skipped++; }
+    else { inserts.push({ ...base, status: "queued", error: null, finished_at: null }); drawn.push(row); }
+  }
+  if (stale.length) {
+    await tdb("drawing_template_items").update({ status: "cancelled", finished_at: at }).in("id", stale).eq("status", "queued");
+  }
+  if (inserts.length) {
+    const { error } = await tdb("drawing_template_items").insert(inserts);
+    if (error) throw new Error(error.message);
+  }
+  return { queued: drawn.length, skipped, estimate_seconds: previewEstimateSeconds(drawn) };
+}
+
+/** A sandbox's queued preview items cancelled (one the worker has taken finishes). → how many. */
+async function cancelQueuedPreviewItems(tdb: any, changeId: string): Promise<number> {
+  const { data } = await tdb("drawing_template_items").update({ status: "cancelled", finished_at: new Date().toISOString() })
+    .eq("change_id", changeId).eq("purpose", "preview").eq("status", "queued").select("id");
+  return ((data || []) as any[]).length;
+}
+
+/**
+ * Why a sandbox may not be put forward now, in words, or null (§5.1). Read on
+ * every sandbox answer, so the button says it before it is pressed.
+ */
+async function decideRefusal(tdb: any, row: any, standing: any, typeName: string | null): Promise<string | null> {
+  if (row.state !== "sandbox") return null;
+  if (!standing.baseCurrent) return "No Base";
+  if (standing.behind?.base) return `Behind ${standing.behind.base.to.label}`;
+  if (standing.behind?.type) return `Behind ${standing.behind.type.to.label}`;
+  const { data: put } = await tdb("drawing_template_changes").select("id, name, level, part_type_id, put_forward_at").eq("state", "put_forward");
+  return crossRefusal(tdb, row, ((put || []) as any[]).filter((c) => c.id !== row.id), typeName);
+}
+/** The one-put-forward rules over the other put-forward sandboxes (§5.1, §5.5). */
+async function crossRefusal(tdb: any, row: any, others: any[], _typeName: string | null): Promise<string | null> {
+  if (!others.length) return null;
+  const isBase = row.level === "base";
+  const same = others.find((c) => (isBase ? c.level === "base" : c.level !== "base" && c.part_type_id === row.part_type_id));
+  if (same) return `"${same.name}" is put forward`;
+  if (!isBase) {
+    const base = others.find((c) => c.level === "base");
+    return base ? `A Base change is put forward: "${base.name}"` : null;
+  }
+  const other = others.find((c) => c.level !== "base");
+  if (!other) return null;
+  const { data: pt } = await tdb("part_types").select("name").eq("id", other.part_type_id).maybeSingle();
+  return `"${other.name}" on ${pt?.name ?? "a part type"} is put forward`;
+}
+
+/** A sandbox as every phase 6 answer carries it: sandboxView plus the Base it
+ *  is on, whether it is behind, why Decide is refused and what it would save as. */
+async function sandboxAnswer(tdb: any, row: any): Promise<any> {
+  const view = sandboxView(row);
+  const { data: pt } = row.part_type_id ? await tdb("part_types").select("id, name").eq("id", row.part_type_id).maybeSingle() : { data: null };
+  const standing = await sandboxStanding(tdb, row, pt);
+  view.base = standing.base ? { version_id: standing.base.id, version: standing.base.version, label: `Base v${standing.base.version}` } : null;
+  view.behind = standing.behind;
+  view.decide_refusal = await decideRefusal(tdb, row, standing, pt?.name ?? null);
+  const isBase = row.level === "base";
+  view.target = sandboxTarget({
+    isBase, typeName: pt?.name ?? null, baseOn: standing.base, baseCurrent: standing.baseCurrent, typeCurrent: standing.typeCurrent,
+    nextNumber: (Number((isBase ? standing.baseCurrent : standing.typeCurrent)?.version) || 0) + 1,
+  });
+  return view;
+}
+
+/** applyDrawingTemplateOps for a Base sandbox: all or nothing on the whole Base body, rev-guarded. */
+async function applyBaseSandboxOps(tdb: any, row: any, prior: any[], ops: any[]): Promise<Response> {
+  const done: any = applyBaseOps(row.body, ops);
+  if (done.error) return json({ error: `change ${done.index + 1}: ${done.error}`, errors: [{ index: done.index, error: done.error }] }, 400);
+  const kept = ops.map((op: any) => { const { marks: _marks, ...rest } = op || {}; return rest; });
+  const next = await writeSandbox(tdb, row, { operations: [...prior, ...kept], body: done.body, body_sha256: await canonicalSha(done.body) });
+  if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+  return json({ sandbox: await sandboxAnswer(tdb, next), marks: [] });
+}
+/** removeDrawingTemplateOp for a Base sandbox: the rest replayed from the start. */
+async function removeBaseSandboxOp(tdb: any, row: any, prior: any[], index: number): Promise<Response> {
+  const rest = prior.filter((_: any, i: number) => i !== index);
+  const redone: any = applyBaseOps(row.start_body, rest);
+  if (redone.error) {
+    const lines = describeBaseOps(row.start_body, prior);
+    const broken = redone.index >= index ? redone.index + 1 : redone.index;
+    return json({ error: `Taking out "${lines[index]}" breaks change ${broken + 1} "${lines[broken]}": ${redone.error}` }, 400);
+  }
+  const next = await writeSandbox(tdb, row, { operations: rest, body: redone.body, body_sha256: await canonicalSha(redone.body) });
+  if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+  return json({ sandbox: await sandboxAnswer(tdb, next), marks: [] });
+}
+
+/** The files of a sandbox's own renders and previews removed (Discard, §5.4). → how many jobs had files. */
+async function removeSandboxRenders(tdb: any, changeId: string): Promise<number> {
+  const { data: its } = await tdb("drawing_template_items").select("id, job_id").eq("change_id", changeId).in("purpose", ["try", "preview"]).not("job_id", "is", null);
+  const jobIds = ((its || []) as any[]).map((i) => i.job_id);
+  if (!jobIds.length) return 0;
+  const { data: jobs } = await tdb("drawing_render_jobs").select("id, drawing_id, mode, template_item_id, result").in("id", jobIds);
+  let n = 0;
+  for (const j of (jobs || []) as any[]) {
+    // A preview job names its files per side: both lists are handed to the one remover.
+    const a = j.result?.artifacts;
+    const flat = a && (a.candidate || a.before) ? {
+      pdf: a.candidate?.pdf ?? null, dimensions: a.candidate?.dimensions ?? null, entities: a.candidate?.entities ?? null,
+      pngs: [...(Array.isArray(a.candidate?.pngs) ? a.candidate.pngs : []), ...(Array.isArray(a.before?.pngs) ? a.before.pngs : []), ...(a.before?.dimensions ? [a.before.dimensions] : [])],
+    } : a;
+    try { if (await removeRenderArtifacts({ ...j, result: { ...(j.result || {}), artifacts: flat } })) n++; } catch { /* best effort: the row is the record */ }
+  }
+  return n;
+}
+
+/** How many renders a sandbox holds (its own and its preview's) — the Discard modal's row. */
+async function countSandboxRenders(tdb: any, changeId: string): Promise<number> {
+  const { count } = await tdb("drawing_template_items").select("id", { count: "exact", head: true })
+    .eq("change_id", changeId).in("purpose", ["try", "preview"]).eq("status", "done").not("job_id", "is", null);
+  return count ?? 0;
+}
+
+/** The model side → edge word of one part, from its newest done render that says so; null when none does. */
+async function partSides(tdb: any, componentId: string | null): Promise<any | null> {
+  if (!componentId) return null;
+  const { data } = await tdb("drawing_template_items").select("summary").eq("component_id", componentId).eq("status", "done")
+    .in("purpose", ["reference", "try"]).order("created_at", { ascending: false }).limit(10);
+  for (const it of (data || []) as any[]) {
+    const s = sidesFromEdges(it.summary?.edges);
+    if (s) return s;
+  }
+  return null;
+}
+
+/**
+ * Everything Save decides on, read fresh (§5.4 steps 1 to 3): the content
+ * rebuilt from the start and the operations, the pointers now, the preview's
+ * counts over the fresh rows, the reasons a name is asked for, and for a Base
+ * change the types it fans out to. previewDrawingTemplateSave words it;
+ * saveDrawingTemplateChange acts on it.
+ */
+async function saveFacts(tdb: any, row: any): Promise<any> {
+  const isBase = row.level === "base";
+  const ops = Array.isArray(row.operations) ? row.operations : [];
+  // Step 1: what is saved is what was rendered. A sandbox with no operation holds its start as stored.
+  let rebuilt: any = null;
+  if (!ops.length) rebuilt = row.start_body;
+  else if (isBase) { const r: any = applyBaseOps(row.start_body, ops); rebuilt = r.body ?? null; }
+  else { const r: any = applyRuleOps(row.start_body, ops); rebuilt = r.ok ? r.body : null; }
+  const rebuiltSha = rebuilt ? await canonicalSha(rebuilt) : null;
+  const pv = await previewAnswer(tdb, row);
+  const scope = pv.scope;
+  const baseNow = scope.baseCurrent, typeNow = scope.typeCurrent;
+  const counts = pv.answer.counts;
+  const own = isBase ? (Array.isArray(rebuilt?.rules) ? rebuilt.rules : []) : normaliseRuleBody(rebuilt).rules;
+  const fresh = [...pv.summaries.values()];
+  const nothing: any[] = rulesTakingNothing(fresh, own.map((r: any) => ({ id: r.id, name: r.name })));
+  // Catch differs (decision 7a): the newest catch of THIS content against what each fresh row drew.
+  let catchN = 0;
+  if (!isBase) {
+    const { data: caught } = await tdb("drawing_template_items").select("summary, request").eq("change_id", row.id).eq("purpose", "catch").eq("status", "done")
+      .order("created_at", { ascending: false }).limit(1);
+    const c = ((caught || []) as any[])[0];
+    if (c && c.request?.body_sha256 === row.body_sha256 && Array.isArray(c.summary?.parts)) {
+      for (const r of scope.rows as any[]) {
+        const sum = pv.summaries.get(r.key);
+        if (sum && catchDiffers(sum.rules, c.summary.parts.find((p: any) => p?.key === r.component_id))) catchN++;
+      }
+    }
+  }
+  const reasons: string[] = saveConfirmReasons({ counts, nothing, catchDiffers: catchN });
+  const confirmName = isBase ? "Base" : String(scope.typeName ?? "");
+  const drafts = (scope.rows as any[]).filter((r) => r.kind === "drawing" && String(r.issue_status || "draft") === "draft").length;
+  const released = (scope.rows as any[]).filter((r) => r.kind === "drawing" && r.issue_status === "released").length;
+  // A Base change: every type with a version gets its next one; an override of a removed rule is listed.
+  let typeSets: any[] = [];
+  let overrides: any[] = [];
+  if (isBase) {
+    typeSets = (scope.types as any[]).filter((t) => scope.sets.types.get(t.id)?.version).map((t) => {
+      const e = scope.sets.types.get(t.id);
+      return { part_type_id: t.id, name: e.spec.name, title: t.name, current: { id: e.version.id, version: e.version.version, body: e.version.body } };
+    });
+    overrides = rebuilt && baseNow ? overridesOfRemovedBaseRules(baseNow.body, rebuilt, typeSets.map((t) => ({ part_type_id: t.part_type_id, name: t.title, body: t.current.body }))) : [];
+  }
+  const checksWith = (askedRev: unknown, confirmGiven: unknown) => saveChecks({
+    sandbox: { state: row.state, rev: row.rev, body_sha256: row.body_sha256, level: isBase ? "base" : "type" },
+    askedRev, rebuiltSha,
+    pointers: { type: isBase ? null : typeNow?.id ?? null, base: baseNow?.id ?? null },
+    started: { type: isBase ? null : row.started_from_version_id ?? null, base: row.base_version_id ?? null },
+    currentBodySha: (isBase ? baseNow : typeNow)?.body_sha256 ?? null,
+    emptyBody: !isBase && isEmptyRuleBody(rebuilt),
+    counts, running: counts.running, rowsTotal: pv.drawable,
+    confirmName, confirmGiven, reasons, typeName: scope.typeName,
+  });
+  return {
+    isBase, rebuilt, rebuiltSha, pv, scope, baseNow, typeNow, counts, nothing, catchN, reasons, confirmName,
+    drafts, released, typeSets, overrides, checksWith, target: pv.answer.target,
+  };
+}
+
+/** One side of a preview as the worker draws it: the bodies as canonical JSON
+ *  STRINGS with their fingerprints (the worker hashes what it receives). */
+async function previewSide(specBody: any, typeBody: any | null, title_block: any): Promise<any> {
+  const spec_body = canonicalJson(specBody);
+  const type_body = typeBody == null ? null : canonicalJson(typeBody);
+  return {
+    spec_body, spec_body_sha256: await canonicalSha(spec_body),
+    type_body, type_body_sha256: type_body == null ? null : await canonicalSha(type_body),
+    title_block,
+  };
+}
+
+/** The pump's half for a `preview` item (§5.2, §5.3): one row of a put-forward
+ *  sandbox, drawn on the version the drawing is on and on the candidate (a part
+ *  without a drawing on the candidate alone). Everything the item was asked on
+ *  is read again; a row that moved is closed Skipped with the reason. */
+async function pumpPreviewItem(tdb: any, item: any, agent: string, at: string, failItem: (reason: string) => Promise<void>): Promise<any | null | typeof PUMP_CLOSED> {
+  const skipItem = async (reason: string) => {
+    await tdb("drawing_template_items").update({ status: "skipped", error: reason.slice(0, 2000), finished_at: at })
+      .eq("id", item.id).eq("status", "running");
+    return PUMP_CLOSED;
+  };
+  const change = await loadSandbox(tdb, item.change_id);
+  if (!change) { await failItem("the sandbox no longer exists"); return PUMP_CLOSED; }
+  if (change.state !== "put_forward") return await skipItem(PREVIEW_STALE_REASON);
+  const asked = item.request || {};
+  if ((asked.body_sha256 ?? null) !== (change.body_sha256 ?? null) || (asked.base_version_id ?? null) !== (change.base_version_id ?? null)) {
+    return await skipItem(PREVIEW_STALE_REASON);
+  }
+  // The issue, the patch and the file are read again (the STEP is identified by its bytes, §5.2).
+  const scope = await loadPreviewScope(tdb, change);
+  const row = (scope.rows as any[]).find((r) => r.key === asked.key);
+  if (!row) return await skipItem("The drawing changed after the preview was asked");
+  if (row.skip) return await skipItem(row.skip);
+  const now: any = scope.fingerprintOf(row);
+  if (previewRowState({ status: "queued", request: asked }, now) !== "queued") {
+    return await skipItem((asked.cad_sha256 ?? null) !== (now.cad_sha256 ?? null)
+      ? "The CAD file changed after the preview was asked" : "The drawing changed after the preview was asked");
+  }
+  const isBase = scope.isBase;
+  // The candidate: a type change is the Base it is on + the sandbox; a Base change is the sandbox + the row's type as it stands.
+  const baseOn = isBase ? null : await loadTemplateVersion(tdb, change.base_version_id);
+  if (!isBase && !baseOn) { await failItem("the Base version no longer exists"); return PUMP_CLOSED; }
+  const rowType = isBase ? scope.typeVersionOf(row.part_type_id) : null;
+  const drawing = row.drawing_id ? scope.drawingById.get(row.drawing_id) ?? null : null;
+  const comp = scope.compById.get(row.component_id) ?? null;
+  // The side the drawing is on now (none for a part without a drawing).
+  let onVersion: any = null, onBase: any = null;
+  if (row.kind === "drawing") {
+    onVersion = await loadTemplateVersion(tdb, row.on_version_id);
+    if (!onVersion) return await skipItem(`No template recorded on Issue ${row.issue}`);
+    onBase = onVersion.base_version_id ? await loadTemplateVersion(tdb, onVersion.base_version_id) : null;
+    if (onVersion.base_version_id && !onBase) { await failItem("the Base version the drawing is on no longer exists"); return PUMP_CLOSED; }
+  }
+  let spec_patch: string | null = null, patch_sha256: string | null = null;
+  if (row.spec_patch_id) {
+    const { data: pr } = await tdb("drawing_spec_patches").select("id, patch, patch_sha256").eq("id", row.spec_patch_id).maybeSingle();
+    if (!pr) return await skipItem("The drawing changed after the preview was asked");
+    spec_patch = canonicalJson(pr.patch);
+    patch_sha256 = await canonicalSha(spec_patch);
+    if (pr.patch_sha256 && patch_sha256 !== String(pr.patch_sha256).toLowerCase()) { await failItem("the patch does not hash to its stored sha"); return PUMP_CLOSED; }
+  }
+  const tb = (template: string | null) => (drawing
+    ? titleBlock({
+      drawing, job: { issue: row.issue }, component: comp, revision: { revision: row.cad_revision }, file: { sha256: row.cad_sha256 }, at, template,
+    })
+    : { ...PREVIEW_TITLE, title: comp?.name || "Part", ...(row.cad_revision ? { cad_revision: String(row.cad_revision) } : {}), ...(template ? { template } : {}) });
+  // A Base change that removes a rule takes a type's override of it along: the
+  // row is drawn on the type body Save's fan-out writes (withoutRules, the same
+  // helper), so what is saved for the type is what was rendered (§5.4 step 1).
+  const rowTypeBody = !isBase || rowType?.body == null ? null : withoutRules(rowType.body,
+    (overridesOfRemovedBaseRules(scope.baseCurrent?.body ?? {}, change.body, [{ part_type_id: row.part_type_id, name: "", body: rowType.body }]) as any[])
+      .map((o) => o.rule_id)).body;
+  const candidate = await previewSide(
+    isBase ? change.body : baseOn.body, isBase ? rowTypeBody : change.body, tb(scope.candidateLabel(row)));
+  const own = isBase ? candidate.spec_body_sha256 : candidate.type_body_sha256;
+  if (own !== change.body_sha256) { await failItem("the sandbox's rules do not hash to their fingerprint"); return PUMP_CLOSED; }
+  let before: any = null;
+  if (onVersion) {
+    const sides: any = versionSides({ version: onVersion, baseVersion: onBase });
+    const onCat = scope.catByName.get(onVersion.name);
+    before = await previewSide(sides.spec, sides.type, tb(templateLine({
+      kind: onVersion.kind, level: onCat?.level ?? "legacy", typeName: onCat?.title ?? onVersion.name,
+      version: onVersion.version, baseVersion: onBase?.version ?? null,
+    })));
+  }
+  const want = {
+    before: before ? { spec: before.spec_body_sha256, type: before.type_body_sha256, patch: patch_sha256 } : null,
+    candidate: { spec: candidate.spec_body_sha256, type: candidate.type_body_sha256, patch: patch_sha256 },
+  };
+  const specName = isBase ? scope.sets.base?.spec?.name ?? "flat_panel" : baseOn.name;
+  const { data: job, error } = await tdb("drawing_render_jobs").insert({
+    mode: "preview", template_item_id: item.id,
+    component_id: item.component_id, cad_model_revision_id: item.cad_model_revision_id, cad_file_id: item.cad_file_id,
+    spec_version_id: item.spec_version_id, spec: specName, issue: null,
+    drawing_id: null, created_drawing: false,
+    status: "running", claimed_at: at, claimed_by: agent,
+    requested_by: item.requested_by ?? null,
+    steps: setRenderStep(newRenderSteps(), "claim", "passed", agent, at),
+  }).select("*").maybeSingle();
+  if (error || !job) {
+    const reason = `the render job could not be created: ${error?.message || "no row"}`;
+    if (item.error) { await failItem(reason); return PUMP_CLOSED; }
+    await tdb("drawing_template_items").update({ status: "queued", taken_at: null, error: reason.slice(0, 2000) })
+      .eq("id", item.id).eq("status", "running");
+    return null;
+  }
+  await tdb("drawing_template_items").update({ job_id: job.id, error: null, request: { ...asked, want } }).eq("id", item.id);
+  const closeAs = async (reason: string) => {
+    await tdb("drawing_render_jobs").update(renderFailPatch(job.steps, reason, at)).eq("id", job.id).eq("status", "running");
+    await failItem(reason);
+    return PUMP_CLOSED;
+  };
+  const { data: stepFile } = await tdb("cad_model_files").select("id, file_name, sha256, storage_path").eq("id", item.cad_file_id).maybeSingle();
+  if (!stepFile) return await closeAs("the STEP file no longer exists");
+  const { data: signed, error: signErr } = await db.storage.from(DOC_BUCKET).createSignedUrl(stepFile.storage_path, 3600);
+  if (signErr || !signed?.signedUrl) return await closeAs(`STEP could not be signed: ${signErr?.message || "no url"}`);
+  const [out] = await withRenderJobContext(tdb, [job]);
+  return {
+    ...out,
+    mode: "preview", template_item_id: item.id, purpose: "preview",
+    component_id: item.component_id, cad_model_revision_id: item.cad_model_revision_id, cad_file_id: item.cad_file_id,
+    step_url: signed.signedUrl, step_file_name: stepFile.file_name,
+    step_sha256: item.cad_sha256, cad_sha256: item.cad_sha256,
+    spec: specName, spec_patch, patch_sha256,
+    before, candidate,
+    // The candidate's again at the top, so logs and the checks of an older reader read on.
+    spec_body: candidate.spec_body, spec_body_sha256: candidate.spec_body_sha256,
+    type_body: candidate.type_body, type_body_sha256: candidate.type_body_sha256,
+    title_block: candidate.title_block,
     drawing_id: null, issue: null, png: true,
   };
 }
@@ -8798,8 +9638,10 @@ Deno.serve(async (req) => {
     // be drawn (a render job draws one part, §6). Since §3.2 the job is handed
     // the body of a stored version, never a name: a catalogue row without one
     // comes from a worker that predates bodies.
-    const { data: specRow } = await tdb("drawing_render_specs").select("name, parts, current_version_id, template").eq("name", spec).maybeSingle();
+    const { data: specRow } = await tdb("drawing_render_specs").select("name, parts, current_version_id, template, level").eq("name", spec).maybeSingle();
     if (!specRow) return json({ error: `Spec ${spec} is not registered by any drawing worker` }, 400);
+    // A type's rule set is not chosen for a new issue: a drawing reaches it by Rebase (DRAWING_TEMPLATES §7, phase 8).
+    if (mode === "issue" && specRow.level === "type") return json({ error: "Rebase moves a drawing to a part type" }, 400);
     if (Number(specRow.parts) > 1) return json({ error: `Spec ${spec} has ${specRow.parts} parts; a render job draws one part` }, 400);
     if (mode === "issue") {
       specVersion = await loadSpecVersion(tdb, specRow.current_version_id);
@@ -8947,6 +9789,8 @@ Deno.serve(async (req) => {
     const { data: job } = await tdb("drawing_render_jobs").select("*").eq("id", job_id).maybeSingle();
     if (!job) return json({ error: "Render job not found" }, 404);
     if (job.mode === "sandbox") return json({ error: "Reference renders cannot be cancelled" }, 409);
+    // A preview row's job is born running (the pump claims it): the preview is cancelled on Drawing Templates.
+    if (job.mode === "preview") return json({ error: "Cancel the preview on Drawing Templates" }, 409);
     if (job.status !== "requested") return json({ error: `Job is ${job.status}; only a requested job can be cancelled` }, 409);
     const at = new Date().toISOString();
     const { data: upd, error } = await tdb("drawing_render_jobs")
@@ -9032,6 +9876,11 @@ Deno.serve(async (req) => {
     // instead of the finish guard blaming the worker.
     let spec_body: string | null = null, spec_body_sha256: string | null = null;
     let spec_patch: string | null = null, patch_sha256: string | null = null;
+    // A drawing on a type version (DRAWING_TEMPLATES §5.3) is drawn from two
+    // bodies: the Base version that type version names, and the type's own
+    // rules beside it. The sheet names both (decision 11).
+    let type_body: string | null = null, type_body_sha256: string | null = null;
+    let template_line: string | null = null;
     const closeAs = async (reason: string) => {
       const patch = renderFailPatch(job.steps, reason, at);
       const { data: failed } = await tdb("drawing_render_jobs").update(patch).eq("id", job.id).eq("status", "running").select("*");
@@ -9041,11 +9890,26 @@ Deno.serve(async (req) => {
     if (job.spec_version_id) {
       const version = await loadSpecVersion(tdb, job.spec_version_id);
       if (!version) return await closeAs("the spec version no longer exists");
-      spec_body = canonicalJson(version.body);
+      const baseOfType = await typeVersionBase(tdb, version);
+      const sides: any = versionSides({ version: baseOfType ? { ...version, base_version_id: baseOfType.id } : version, baseVersion: baseOfType });
+      spec_body = canonicalJson(sides.spec);
       spec_body_sha256 = await canonicalSha(spec_body);
-      if (version.body_sha256 && spec_body_sha256 !== version.body_sha256) {
-        return await closeAs(`spec body ${version.name} v${version.version} does not hash to its stored sha`);
+      const specOf = baseOfType ?? version;
+      if (specOf.body_sha256 && spec_body_sha256 !== specOf.body_sha256) {
+        return await closeAs(`spec body ${specOf.name} v${specOf.version} does not hash to its stored sha`);
       }
+      if (baseOfType) {
+        type_body = canonicalJson(sides.type);
+        type_body_sha256 = await canonicalSha(type_body);
+        if (version.body_sha256 && type_body_sha256 !== version.body_sha256) {
+          return await closeAs(`type body ${version.name} v${version.version} does not hash to its stored sha`);
+        }
+      }
+      const { data: cat } = await tdb("drawing_render_specs").select("name, title, level").eq("name", version.name).maybeSingle();
+      template_line = templateLine({
+        kind: version.kind, level: cat?.level ?? "legacy", typeName: cat?.title ?? version.name,
+        version: version.version, baseVersion: baseOfType?.version ?? null,
+      });
     }
     if (job.spec_patch_id) {
       const { data: pr } = await tdb("drawing_spec_patches").select("id, patch, patch_sha256, status").eq("id", job.spec_patch_id).maybeSingle();
@@ -9061,11 +9925,13 @@ Deno.serve(async (req) => {
         step_url: signed.signedUrl,
         step_file_name: stepFile.file_name,
         cad_sha256: stepFile.sha256 ?? null,
-        title_block: titleBlock({ drawing, job, component, revision: rev, file: stepFile, at }),
+        title_block: titleBlock({ drawing, job, component, revision: rev, file: stepFile, at, template: template_line }),
         spec: job.spec,
         mode: job.mode || "issue",
         drawing_id: job.drawing_id,
         spec_body, spec_body_sha256, spec_patch, patch_sha256,
+        // Only for a drawing on a type version; absent otherwise, so a worker from before phase 6 reads the job it always read.
+        ...(type_body !== null ? { type_body, type_body_sha256 } : {}),
         png: true,
       },
       templates: await templateList(tdb),
@@ -9107,7 +9973,9 @@ Deno.serve(async (req) => {
     if (!job) return json({ error: "Render job not found" }, 404);
     if (job.status !== "running") return json({ error: `Job is ${job.status}, not running` }, 409);
     // A sandbox job has no drawing by design; its folder keys on its item.
-    if (job.mode !== "sandbox" && !job.drawing_id) return json({ error: "the drawing no longer exists" }, 409);
+    if (job.mode !== "sandbox" && job.mode !== "preview" && !job.drawing_id) return json({ error: "the drawing no longer exists" }, 409);
+    // A discarded sandbox keeps no file: nothing more is uploaded for it.
+    if (await templateJobDiscarded(tdb, job)) return json({ error: SANDBOX_DISCARDED_REASON }, 409);
     const path = `${renderArtifactPrefix(job)}${file_name}`;
     const { data, error } = await db.storage.from(DOC_BUCKET).createSignedUploadUrl(path);
     if (error) return json({ error: error.message }, 500);
@@ -9154,9 +10022,21 @@ Deno.serve(async (req) => {
     await expireDrawingRenderJobs(tdb, session);
     const { data: job } = await tdb("drawing_render_jobs").select("*").eq("id", job_id).maybeSingle();
     if (!job) return json({ error: "Render job not found" }, 404);
-    if (job.status !== "running") return json({ error: `Job is ${job.status}, not running` }, 409);
+    // A sandbox discarded while its row was being drawn (§5.4: no file left):
+    // whatever was uploaded in the meantime is swept here, whether Discard
+    // already failed the job or this finish got in first.
+    const discarded = await templateJobDiscarded(tdb, job);
+    if (job.status !== "running") {
+      if (discarded) { try { await removeRenderArtifacts({ ...job, result: null }); } catch { /* best effort */ } }
+      return json({ error: `Job is ${job.status}, not running` }, 409);
+    }
     const at = new Date().toISOString();
-    const mode = job.mode === "iterate" ? "iterate" : "issue";
+    if (discarded) {
+      await tdb("drawing_render_jobs").update(renderFailPatch(job.steps, SANDBOX_DISCARDED_REASON, at)).eq("id", job_id).eq("status", "running");
+      await tdb("drawing_template_items").update({ status: "cancelled", finished_at: at }).eq("id", job.template_item_id).in("status", ["queued", "running"]);
+      try { await removeRenderArtifacts({ ...job, result: null }); } catch { /* best effort */ }
+      return json({ error: SANDBOX_DISCARDED_REASON }, 409);
+    }
 
     // One path closes a job as failed: the step the worker was on fails with
     // the reason, the rest are skipped, a drawing this job created and that
@@ -9279,6 +10159,57 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
+    // mode=preview (DRAWING_TEMPLATES phase 6, §5.3): one row of a put-forward
+    // sandbox, drawn on what the drawing is on and on the candidate. No drawing,
+    // revision, document, history or supplier row is touched. A failed verify
+    // and a named failure are RESULTS: the item is done with its summary
+    // whatever the verdict. Only a check error fails the job and the item.
+    if (job.mode === "preview") {
+      const res = body.result && typeof body.result === "object" && !Array.isArray(body.result) ? body.result : {};
+      const { data: item } = await tdb("drawing_template_items").select("*").eq("id", job.template_item_id).maybeSingle();
+      if (!item) return await fail("the template item no longer exists");
+      const want = item.request?.want ?? null;
+      if (!want?.candidate) return await fail("the preview lost what it was asked on");
+      const sheets: any = normalisePreviewArtifacts(renderArtifactPrefix(job), res.artifacts);
+      const check: any = previewFinishCheck({
+        result: { ...res, source_sha256: res.source_sha256 ?? body.source_sha256 }, want,
+        itemCadSha: item.cad_sha256, hasBefore: !!want.before, sheets,
+      });
+      if (check.error) return await fail(check.error);
+      // Both dimension lists, read from storage; null = not read (the row says so, never "every row added").
+      const [beforeRows, afterRows] = await Promise.all([
+        sheets.before?.dimensions ? readJobDimensions({ artifacts: { dimensions: sheets.before.dimensions } }) : null,
+        sheets.candidate.dimensions ? readJobDimensions({ artifacts: { dimensions: sheets.candidate.dimensions } }) : null,
+      ]);
+      const change = await loadSandbox(tdb, item.change_id);
+      const ownRules = (Array.isArray(change?.body?.rules) ? change.body.rules : []).filter((r: any) => r && typeof r === "object");
+      const { want: _want, key: _key, kind: _kind, issue: _issue, cad_revision: _rev, on_label: _on, candidate_label: _cand, sampled: _sampled, ...fingerprint } = item.request || {};
+      const summary: any = previewSummary({
+        result: res, beforeRows, afterRows, fingerprint, artifacts: sheets,
+        changeRuleIds: ownRules.map((r: any) => r.id), rules: ownRules.map((r: any) => ({ id: r.id, measure: r.measure })),
+      });
+      const words = summary.verdict === "failure" ? `Not drawn · ${summary.failure}`.slice(0, 600)
+        : `Preview drawn · ${summary.verdict === "pass" ? "PASS" : "FAIL"} · no drawing written`;
+      const steps = setRenderStep(job.steps, "register", "passed", words, at);
+      const { data: upd, error } = await tdb("drawing_render_jobs").update({
+        status: "done", finished_at: at, error: null, steps,
+        // The engine's whole answer for both sides stays here; the item holds the compact summary.
+        result: {
+          ...res, mode: "preview", artifacts: sheets, storage_path: sheets.candidate.pdf,
+          file_name: String(body.file_name ?? "").trim() || null, sha256: String(body.sha256 ?? "").trim().toLowerCase() || null,
+        },
+      }).eq("id", job_id).eq("status", "running").select("id");
+      if (error) return json({ error: error.message }, 400);
+      if (!upd?.length) return json({ error: "Job is no longer running" }, 409);
+      // The job is closed; the row must follow. One retry, and what is still lost is closed by closeOrphanTemplateItems.
+      const closeItem = () => tdb("drawing_template_items").update({ status: "done", finished_at: at, error: null, summary })
+        .eq("id", item.id).in("status", ["queued", "running"]);
+      const { error: iErr } = await closeItem();
+      if (iErr) await closeItem();
+      return json({ ok: true });
+    }
+
+    const mode = job.mode === "iterate" ? "iterate" : "issue";
     const result = body.result && typeof body.result === "object" && !Array.isArray(body.result) ? body.result : {};
     const artifacts = normaliseRenderArtifacts(job, result.artifacts);
     // mode=iterate has no docUploadUrl copy: the candidate PDF under renders/ is the file.
@@ -9305,10 +10236,19 @@ Deno.serve(async (req) => {
         return await fail("worker predates spec patches; restart it");
       }
     }
-    if (job.spec_version_id && echoedBodySha) {
+    if (job.spec_version_id) {
       const version = await loadSpecVersion(tdb, job.spec_version_id);
-      if (version?.body_sha256 && echoedBodySha !== String(version.body_sha256).toLowerCase()) {
-        return await fail(`worker rendered another body of ${version.name} than v${version.version}`);
+      // A drawing on a type version was handed two bodies: the Base's is the
+      // spec body, the type's rules travel beside it and must come back by
+      // their fingerprint (a worker from before phase 6 ignores them on an
+      // issue and would draw the Base alone).
+      const baseOfType = await typeVersionBase(tdb, version);
+      const specOf = baseOfType ?? version;
+      if (echoedBodySha && specOf?.body_sha256 && echoedBodySha !== String(specOf.body_sha256).toLowerCase()) {
+        return await fail(`worker rendered another body of ${specOf.name} than v${specOf.version}`);
+      }
+      if (baseOfType && hex64(result.type_body_sha256) !== String(version.body_sha256 ?? "").toLowerCase()) {
+        return await fail("The worker drew without the type's rules; restart the worker");
       }
     }
     // drawset's own verdict (exit 3 → the worker reports error; this is the
@@ -9426,19 +10366,72 @@ Deno.serve(async (req) => {
     // deleted by a worker's registration (DRAWING_TEMPLATES §10.2).
     const { data: ownedRows } = await tdb("drawing_render_specs").select("name").eq("portal_owned", true);
     const owned = new Set(((ownedRows || []) as any[]).map((r) => r.name));
+    // One way in (DRAWING_TEMPLATES §5.5, decision 8): once the Base has a
+    // version it is changed on Drawing Templates only. The Mac's file no longer
+    // makes a Base version and never moves the Base pointer; the row stays (its
+    // title and "last seen" are still the worker's) and the worker is told.
+    const refused: { name: string; reason: string }[] = [];
+    const keep: string[] = [];
+    // The Base's row is the portal's once the Base has a version: this call
+    // neither deletes it nor leaves it missing (registrationBaseGuard).
+    const { data: baseCat } = await tdb("drawing_render_specs").select("name").eq("level", "base").maybeSingle();
+    const baseName = baseCat?.name ?? BASE_SPEC_NAME;
+    const { data: baseTopRows } = await tdb("drawing_spec_versions").select("id, version, body").eq("name", baseName)
+      .order("version", { ascending: false }).limit(1);
+    const baseTop = ((baseTopRows || []) as any[])[0] ?? null;
+    const baseGuard = registrationBaseGuard({ baseName, baseHasVersions: !!baseTop, baseRowExists: !!baseCat });
+    let baseRowThere = !!baseCat;
+    // The Base's row made again from the stored versions, never from the Mac's body: one way in still holds.
+    const restoreBaseRow = async (from: any): Promise<string | null> => {
+      const { error } = await tdb("drawing_render_specs").insert({
+        name: baseName, title: from?.title ?? baseTop?.body?.title ?? null, parts: from?.parts ?? null, part_numbers: from?.part_numbers ?? [],
+        agent, updated_at: at, level: "base", template: true, portal_owned: false, current_version_id: baseTop.id,
+      });
+      // Another registration made it in the same moment: the row is there, which is all that was wanted.
+      if (error && !/duplicate key|unique/i.test(error.message)) return error.message;
+      baseRowThere = true;
+      return null;
+    };
     for (const s of body.specs) {
       const n = normaliseSpec(s);
       if (!n || seen.has(n.name)) continue;
       seen.add(n.name);
-      if (owned.has(n.name)) continue;
+      // A name a part type's rule set already holds is the portal's: the Mac's file is not registered, and the worker is told.
+      if (owned.has(n.name)) { refused.push({ name: n.name, reason: SPEC_NAME_TAKEN_REASON }); continue; }
       const { body: specBody, template, ...row } = n as any;
       // flat_panel is the Base; every other Mac spec is a legacy per-part spec.
-      const out: any = { ...row, agent, updated_at: at, level: n.name === "flat_panel" ? "base" : "legacy" };
+      const level = n.name === baseName ? "base" : "legacy";
+      const out: any = { ...row, agent, updated_at: at, level };
       if (template !== undefined) out.template = template === true;
+      keep.push(n.name);
+      if (level === "base") {
+        if (baseRegistration({ level, hasVersions: !!baseTop }) === "closed") {
+          if (specBody) sent[n.name] = await canonicalSha(specBody);
+          refused.push({ name: n.name, reason: BASE_CLOSED_REASON });
+          // Its own UPDATE, never the upsert below: the pointer is not among the columns written.
+          const touch: any = { title: row.title ?? null, agent, updated_at: at };
+          if (row.parts !== undefined) touch.parts = row.parts;
+          if (row.part_numbers !== undefined) touch.part_numbers = row.part_numbers;
+          const { data: touched, error: tErr } = await tdb("drawing_render_specs").update(touch).eq("name", n.name).select("name");
+          if (tErr) return json({ error: tErr.message }, 400);
+          // The row was lost (a registration before this guard, or another host): made again, pointing at the highest version.
+          if (!((touched || []) as any[]).length) {
+            const rErr = await restoreBaseRow(row);
+            if (rErr) return json({ error: rErr }, 400);
+          }
+          continue;
+        }
+      }
       if (specBody) {
         const kind = template === true ? "template" : "part_spec";
         const body_sha256 = await canonicalSha(specBody);
-        let { data: have } = await tdb("drawing_spec_versions").select("id, version").eq("name", n.name).eq("body_sha256", body_sha256).maybeSingle();
+        // Two versions may hold one content since 0073 (a Restore): the newest of them is the one a known body means.
+        const known = async () => {
+          const { data: rows } = await tdb("drawing_spec_versions").select("id, version").eq("name", n.name).eq("body_sha256", body_sha256)
+            .order("version", { ascending: false }).limit(1);
+          return ((rows || []) as any[])[0] ?? null;
+        };
+        let have: any = await known();
         if (!have) {
           const { data: latest } = await tdb("drawing_spec_versions").select("version").eq("name", n.name).order("version", { ascending: false }).limit(1);
           const version = (Number((latest || [])[0]?.version) || 0) + 1;
@@ -9449,8 +10442,7 @@ Deno.serve(async (req) => {
             // Two workers registering the same body at once: the unique key
             // holds; the row the other one made is the one to point at.
             if (!/duplicate key|unique/i.test(vErr.message)) return json({ error: vErr.message }, 400);
-            const { data: again } = await tdb("drawing_spec_versions").select("id, version").eq("name", n.name).eq("body_sha256", body_sha256).maybeSingle();
-            have = again;
+            have = await known();
           } else {
             have = ins;
             versions_added.push(`${n.name} v${version}`);
@@ -9473,15 +10465,23 @@ Deno.serve(async (req) => {
       const { error } = await tdb("drawing_render_specs").upsert(rows, { onConflict: "organization_id,name" });
       if (error) return json({ error: error.message }, 400);
     }
-    // Specs no longer in the worker's list are gone for this org.
+    // A closed Base the worker did not name at all and whose row is gone: made again here too.
+    if (baseGuard.recreate && !baseRowThere) {
+      const rErr = await restoreBaseRow(null);
+      if (rErr) return json({ error: rErr }, 400);
+    }
+    // Specs no longer in the worker's list are gone for this org: legacy per-part
+    // specs only. A type's row is the portal's, and so is the Base's once it has a version.
     let dq = tdb("drawing_render_specs").delete().eq("portal_owned", false);
-    if (rows.length) dq = dq.not("name", "in", `(${rows.map((r) => `"${r.name.replace(/"/g, "")}"`).join(",")})`);
+    for (const spared of baseGuard.spare) dq = dq.neq("name", spared);
+    // `keep` is every name the worker sent, the closed Base included: it is not in `rows` and must not be deleted.
+    if (keep.length) dq = dq.not("name", "in", `(${keep.map((name) => `"${name.replace(/"/g, "")}"`).join(",")})`);
     const { data: removed, error: dErr } = await dq.select("name");
     if (dErr) return json({ error: dErr.message }, 400);
     const specs = await listSpecsWithVersions(tdb);
     return json({
       ok: true, specs, last_seen: specsLastSeen(specs), removed: (removed || []).map((r: any) => r.name), versions_added,
-      sent, templates: await templateList(tdb),
+      sent, refused, templates: await templateList(tdb),
     });
   }
 
@@ -9676,9 +10676,26 @@ Deno.serve(async (req) => {
     const pro = promoteTemplate(version.body, ops);
     const rejected: any[] = [...(pro.rejected || [])];
     if (!pro.promoted.length) return json({ error: "no operation is template-level; nothing to promote", rejected, kept: pro.kept }, 400);
+    // One way in (DRAWING_TEMPLATES §5.5, decision 8): the Base is changed on
+    // Drawing Templates, through a preview, and no other way. Answered before
+    // any version, pointer or patch row is written.
+    // The same holds for a part type's rule set: its versions are made by Save,
+    // after a preview, pinned to a Base version; never from a drawing. Neither
+    // answer leans on the catalogue row being there.
+    const { data: promoCat } = await tdb("drawing_render_specs").select("name, level, portal_owned").eq("name", version.name).maybeSingle();
+    const { data: promoPin } = await tdb("drawing_spec_versions").select("id, base_version_id").eq("id", version.id).maybeSingle();
+    if (promoCat?.level === "type" || promoCat?.portal_owned === true || promoPin?.base_version_id) {
+      return json({ error: TYPE_CLOSED_REASON, page: "drawing_templates" }, 409);
+    }
+    if (promoCat?.level === "base" || (!promoCat && version.name === BASE_SPEC_NAME)) return json({ error: BASE_CLOSED_REASON, page: "drawing_templates" }, 409);
     const body_sha256 = await canonicalSha(pro.body);
-    // The same body under the same name is one version (the unique key).
-    let { data: have } = await tdb("drawing_spec_versions").select(SPEC_VERSION_FIELDS).eq("name", version.name).eq("body_sha256", body_sha256).maybeSingle();
+    // The same body under the same name is found again, newest first (two versions may hold one content since 0073).
+    const knownVersion = async () => {
+      const { data: rows } = await tdb("drawing_spec_versions").select(SPEC_VERSION_FIELDS).eq("name", version.name).eq("body_sha256", body_sha256)
+        .order("version", { ascending: false }).limit(1);
+      return ((rows || []) as any[])[0] ?? null;
+    };
+    let have: any = await knownVersion();
     if (!have) {
       const { data: newest } = await tdb("drawing_spec_versions").select("version").eq("name", version.name).order("version", { ascending: false }).limit(1);
       const nextVersion = (Number((newest || [])[0]?.version) || 0) + 1;
@@ -9689,8 +10706,7 @@ Deno.serve(async (req) => {
       }).select(SPEC_VERSION_FIELDS).maybeSingle();
       if (vErr) {
         if (!/duplicate key|unique/i.test(vErr.message)) return json({ error: vErr.message }, 400);
-        const { data: again } = await tdb("drawing_spec_versions").select(SPEC_VERSION_FIELDS).eq("name", version.name).eq("body_sha256", body_sha256).maybeSingle();
-        have = again;
+        have = await knownVersion();
       } else have = ins;
     }
     if (!have) return json({ error: "The new version could not be written" }, 400);
@@ -9929,7 +10945,9 @@ Deno.serve(async (req) => {
     if (rows.some((t) => String(t.name).toLowerCase() === name.toLowerCase())) {
       return json({ error: "A part type with that name exists" }, 409);
     }
-    const key = partTypeKey(name, new Set(rows.map((t) => t.key)));
+    // A key never equals a name the catalogue or a stored version bears (a Mac
+    // file's stem, the Base): the type's rule set is saved under its key.
+    const key = partTypeKey(name, new Set<string>([...rows.map((t) => String(t.key)), ...await takenSpecNames(tdb)]));
     const sort_order = (rows.length ? Math.max(...rows.map((t) => Number(t.sort_order) || 0)) : 0) + 10;
     const { data: ins, error } = await tdb("part_types").insert({
       key, name, sort_order, created_by: session.uid ?? null,
@@ -9967,6 +10985,8 @@ Deno.serve(async (req) => {
         if (/duplicate key|unique/i.test(error.message)) return json({ error: "A part type with that name exists" }, 409);
         return json({ error: error.message }, 400);
       }
+      // The type's rule set carries the name as its title (it has a catalogue row from its first version on).
+      await tdb("drawing_render_specs").update({ title: name }).eq("part_type_id", id);
       try {
         await db.from("platform_audit").insert({
           actor_user_id: session.uid ?? null, actor_email: session.email ?? null, action: "part_type_renamed",
@@ -10180,6 +11200,18 @@ Deno.serve(async (req) => {
     ]);
     const perSpec: Record<string, number> = {};
     for (const d of (drawingRows || []) as any[]) perSpec[d.render_spec] = (perSpec[d.render_spec] || 0) + 1;
+    // Phase 6: a type's version, the Base it pins, and whether that Base is still the current one.
+    const sets = await loadRuleSets(tdb);
+    const pinned = [...new Set([...sets.types.values()].map((e) => e.version?.base_version_id).filter(Boolean))] as string[];
+    const { data: pinRows } = pinned.length ? await tdb("drawing_spec_versions").select("id, version").in("id", pinned) : { data: [] };
+    const pinNumber = new Map<string, number>(((pinRows || []) as any[]).map((v) => [v.id, Number(v.version)]));
+    for (const pt of view.part_types as any[]) {
+      const tv = sets.types.get(pt.id)?.version ?? null;
+      pt.version = tv?.version ?? null;
+      pt.base_version = tv?.base_version_id ? pinNumber.get(tv.base_version_id) ?? null : null;
+      pt.saved_at = tv?.created_at ?? null;
+      pt.behind = !!tv && !!sets.base?.version && tv.base_version_id !== sets.base.version.id;
+    }
     return json({
       base: base?.row ?? null,
       part_types: view.part_types,
@@ -10205,18 +11237,42 @@ Deno.serve(async (req) => {
     if (!base) return json({ error: "No Base template" }, 404);
     const describe = describeTemplateBody(base.version?.body ?? {});
     const lines = { title_block: describe.title_block, tolerances: describe.tolerances, sheets: describe.sheets, edges: describe.edges, rules: describe.rules };
-    // History: the Base's versions, newest first; a type has none in phase 1.
+    // History (§6): the versions of this rule set, newest first; current = the highest number.
+    const sets = await loadRuleSets(tdb);
+    const typeSet = isBase ? null : sets.types.get(part_type.id) ?? null;
+    const setName = isBase ? base.spec.name : typeSet?.spec?.name ?? null;
     let history: any[] = [];
-    if (isBase) {
+    if (setName) {
       const { data: versions } = await tdb("drawing_spec_versions")
-        .select("id, version, origin, author_user_id, registered_by, created_at, note")
-        .eq("name", base.spec.name).order("version", { ascending: false });
+        .select("id, version, origin, author_user_id, registered_by, created_at, note, promoted_from_drawing_id, base_version_id, change_id, saved_by_label, coverage, restored_from_version_id, body")
+        .eq("name", setName).order("version", { ascending: false });
       const vs = (versions || []) as any[];
-      const emails = await userEmails(vs.map((v) => v.author_user_id));
-      history = vs.map((v) => ({
-        version_id: v.id, version: v.version, base_version: null, origin: v.origin || "mac",
-        by_label: versionByLabel(v, emails), saved_at: v.created_at, request: v.note ?? null, proof: null,
-      }));
+      const changeIds = [...new Set(vs.map((v) => v.change_id).filter(Boolean))] as string[];
+      const baseIds = [...new Set(vs.map((v) => v.base_version_id).filter(Boolean))] as string[];
+      const [emails, { data: changeRows }, { data: baseRows }] = await Promise.all([
+        userEmails(vs.map((v) => v.author_user_id)),
+        changeIds.length ? tdb("drawing_template_changes").select("id, origin, seed_label, from_drawing_id").in("id", changeIds) : { data: [] },
+        baseIds.length ? tdb("drawing_spec_versions").select("id, version").in("id", baseIds) : { data: [] },
+      ]);
+      const changeOf = new Map<string, any>(((changeRows || []) as any[]).map((c) => [c.id, c]));
+      const baseNumber = new Map<string, number>(((baseRows || []) as any[]).map((v) => [v.id, Number(v.version)]));
+      const versionNumbers = new Map<string, number>(vs.map((v) => [v.id, Number(v.version)]));
+      const top = vs.length ? vs[0].id : null;
+      history = vs.map((v) => {
+        const by = v.saved_by_label || versionByLabel(v, emails);
+        const cov = v.coverage && typeof v.coverage === "object" ? v.coverage : null;
+        const baseN = v.base_version_id ? baseNumber.get(v.base_version_id) ?? null : null;
+        return {
+          id: v.id, version_id: v.id, version: v.version,
+          base: baseN != null ? `Base v${baseN}` : null, base_version: baseN,
+          origin: versionOriginWords(v, { versionNumbers, change: v.change_id ? changeOf.get(v.change_id) ?? null : null }),
+          by, by_label: by, saved_at: v.created_at, request: v.note ?? null,
+          proof: cov ? coverageWords(cov) : null, proof_warn: !!cov && Number(cov.previewed) < Number(cov.rows),
+          // How many rules the version holds: the Restore modal's fact (the body itself is not answered).
+          rules: Array.isArray(v.body?.rules) ? v.body.rules.length : 0,
+          current: v.id === top,
+        };
+      });
     }
     // The drawings: on the Base by render_spec; on a type, those of its parts.
     let parts: any[] = [];
@@ -10250,22 +11306,46 @@ Deno.serve(async (req) => {
         };
       }).sort((a, b) => String(a.drawing_number).localeCompare(String(b.drawing_number), undefined, { numeric: true }));
     }
-    // Phase 2: a type's open sandboxes, newest first, and its rules in words.
-    // No type version is saved yet, so the rules are none and the edges the default.
-    let sandboxes: any[] = [];
-    if (!isBase) {
-      const { data: sbx } = await tdb("drawing_template_changes")
-        .select("id, name, state, created_by_label, created_at, updated_at, operations")
-        .eq("part_type_id", part_type.id).eq("state", "sandbox").order("created_at", { ascending: false });
-      sandboxes = ((sbx || []) as any[]).map((c) => ({
-        id: c.id, name: c.name, state: c.state, by_label: c.created_by_label ?? null,
-        created_at: c.created_at, updated_at: c.updated_at, ops: Array.isArray(c.operations) ? c.operations.length : 0,
-      }));
+    // The sandboxes of this rule set that are in play or put forward, newest first.
+    let sq = tdb("drawing_template_changes")
+      .select("id, name, state, level, created_by_label, created_at, updated_at, operations, base_version_id, started_from_version_id, origin")
+      .in("state", SANDBOX_OPEN).order("created_at", { ascending: false });
+    sq = isBase ? sq.eq("level", "base") : sq.eq("part_type_id", part_type.id);
+    const { data: sbx } = await sq;
+    const typeCurrent = typeSet?.version ?? null;
+    const sandboxes = ((sbx || []) as any[]).map((c) => ({
+      id: c.id, name: c.name, state: c.state, by_label: c.created_by_label ?? null,
+      created_at: c.created_at, updated_at: c.updated_at, ops: Array.isArray(c.operations) ? c.operations.length : 0,
+      behind: !!sandboxBehind({
+        baseVersionId: c.base_version_id ?? null, baseCurrent: base.version,
+        startedFromVersionId: c.started_from_version_id ?? null, typeCurrent: isBase ? null : typeCurrent,
+      }),
+    }));
+    if (isBase) {
+      // The Base page: its own sandboxes and the types that have a version (they move with a Base Save).
+      const { data: typeRows } = await tdb("part_types").select("id, name, sort_order");
+      const types = ((typeRows || []) as any[]).filter((t) => sets.types.get(t.id)?.version)
+        .sort((a, b) => (a.sort_order - b.sort_order) || String(a.name).localeCompare(String(b.name)))
+        .map((t) => ({ id: t.id, name: t.name, version: sets.types.get(t.id)!.version.version }));
+      return json({ level: "base", base: base.row, part_type, lines, history, parts, drawings, sandboxes, types });
     }
-    return json({
-      level: isBase ? "base" : "type", base: base.row, part_type, lines, history, parts, drawings,
-      ...(isBase ? {} : { sandboxes, edges: describeEdges(DEFAULT_EDGES), rules: [] }),
-    });
+    // A type's saved rules in words, composed on the Base version it pins; none and the default edges before its first version.
+    let rules: any[] = [];
+    let edges: any = describeEdges(DEFAULT_EDGES);
+    let edge_band: any[] = [];
+    if (typeCurrent) {
+      const pinnedBase = typeCurrent.base_version_id === base.version?.id ? base.version : await loadSpecVersion(tdb, typeCurrent.base_version_id);
+      const described: any = describeRuleBody(typeCurrent.body, pinnedBase?.body ?? {});
+      rules = described.rules; edges = described.edges; edge_band = described.edge_band;
+      const emails = await userEmails([typeCurrent.author_user_id]);
+      part_type.version = {
+        id: typeCurrent.id, version: typeCurrent.version, base_version: pinnedBase?.version ?? null, saved_at: typeCurrent.created_at,
+        by: typeCurrent.saved_by_label || versionByLabel(typeCurrent, emails), coverage: typeCurrent.coverage ?? null,
+        label: templateLine({ kind: "template", level: "type", typeName: part_type.name, version: typeCurrent.version, baseVersion: pinnedBase?.version ?? null }),
+        behind: !!base.version && typeCurrent.base_version_id !== base.version.id,
+      };
+    }
+    return json({ level: "type", base: base.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band });
   }
 
   // --- one template item and its job (the page polls this every 3 s) --------
@@ -10290,29 +11370,84 @@ Deno.serve(async (req) => {
   // sandbox's rev: a stale page gets 409 { error, rev } and reloads.
   // ==========================================================================
 
-  // --- a new sandbox on a type: empty rules, the default edges ---------------
+  // --- a new sandbox: on a type (from its current version, or from no rules),
+  // on the Base ({ base: true }: the whole Base body), or on a type seeded from
+  // a drawing's own patch or a legacy per-part spec (legacyToRules, §9 M3).
   if (action === "createDrawingTemplateSandbox") {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const wantBase = body.base === true;
     const part_type_id = String(body.part_type_id ?? "").trim();
     const name = String(body.name ?? "").trim().replace(/\s+/g, " ");
+    const from_drawing_id = String(body.from_drawing_id ?? "").trim();
+    const from_spec = String(body.from_spec ?? "").trim();
+    const baseNow = await loadBaseRow(tdb);
+    if (wantBase) {
+      if (!name) return json({ error: "Name required" }, 400);
+      if (name.length > 80) return json({ error: "Name too long" }, 400);
+      if (!baseNow?.version) return json({ error: "No Base" }, 409);
+      // The WHOLE Base body, as stored: a Base sandbox is never normalised to rules and edges.
+      const start = baseNow.version.body ?? {};
+      const { data: row, error } = await tdb("drawing_template_changes").insert({
+        level: "base", part_type_id: null, name, started_from_version_id: baseNow.version.id, base_version_id: baseNow.version.id,
+        start_body: start, operations: [], body: start, body_sha256: await canonicalSha(start),
+        origin: "page", state: "sandbox", rev: 1, try_component_ids: [],
+        created_by: session.uid ?? null, created_by_label: actorLabel(session),
+      }).select(TEMPLATE_CHANGE_FIELDS).maybeSingle();
+      if (error || !row) return json({ error: error?.message || "Sandbox not created" }, 400);
+      return json({ sandbox: await sandboxAnswer(tdb, row), dropped: [] });
+    }
     const { data: pt } = part_type_id ? await tdb("part_types").select("id, name, retired_at").eq("id", part_type_id).maybeSingle() : { data: null };
     if (!pt) return json({ error: "Part type not found" }, 404);
     if (pt.retired_at) return json({ error: "Part type is retired" }, 409);
     if (!name) return json({ error: "Name required" }, 400);
     if (name.length > 80) return json({ error: "Name too long" }, 400);
-    // No type version exists before phase 6: every sandbox starts from no rules.
-    const start = emptyRuleBody();
+    // It starts from the type's current version when it has one (phase 6), else from no rules.
+    const typeCurrent = await loadTypeVersion(tdb, pt.id);
+    const start = typeCurrent ? normaliseRuleBody(typeCurrent.body) : emptyRuleBody();
+    // A seed: today's rule forms of one drawing (its accepted patch) or of a legacy per-part spec, read into rules.
+    let operations: any[] = [];
+    let seeded: any = start;
+    let dropped: any[] = [];
+    let origin = "page", seed_label: string | null = null, seedDrawing: string | null = null;
+    if (from_drawing_id || from_spec) {
+      let src: any = null, componentId: string | null = null;
+      if (from_drawing_id) {
+        const { data: d } = await tdb("drawings").select("id, drawing_number, owner_component_id, spec_patch_id").eq("id", from_drawing_id).maybeSingle();
+        if (!d) return json({ error: "Drawing not found" }, 404);
+        if (d.spec_patch_id) {
+          const { data: pr } = await tdb("drawing_spec_patches").select("patch").eq("id", d.spec_patch_id).maybeSingle();
+          src = pr?.patch ?? null;
+        }
+        componentId = d.owner_component_id ?? null;
+        seed_label = d.drawing_number ?? null; seedDrawing = d.id;
+      } else {
+        const { data: cat } = await tdb("drawing_render_specs").select("name, level, current_version_id").eq("name", from_spec).maybeSingle();
+        if (!cat || cat.level !== "legacy") return json({ error: "Nothing to seed from" }, 400);
+        src = (await loadSpecVersion(tdb, cat.current_version_id))?.body ?? null;
+        const { data: ds } = await tdb("drawings").select("owner_component_id").eq("render_spec", cat.name).not("owner_component_id", "is", null).limit(1);
+        componentId = ((ds || []) as any[])[0]?.owner_component_id ?? null;
+        seed_label = cat.name;
+      }
+      if (!src || typeof src !== "object") return json({ error: "Nothing to seed from" }, 400);
+      const read: any = legacyToRules(src, { sides: await partSides(tdb, componentId) });
+      if (!read.ops.length) return json({ error: "Nothing to seed from", dropped: read.dropped }, 400);
+      // A rule the type already holds (the same content gives the same id) is not added twice.
+      const have = new Set((start.rules as any[]).map((r) => r.id));
+      operations = (read.ops as any[]).filter((op) => !(op.op === "add_rule" && have.has(op.rule.id)));
+      const applied: any = applyRuleOps(start, operations);
+      if (!applied.ok) return json({ error: (applied.errors as any[]).map((e) => e.error).join("; ") }, 400);
+      seeded = applied.body; dropped = read.dropped; origin = "drawing";
+    }
     // The Base version it is made on (0072): what its renders are drawn on and
     // what "Behind vN" is measured against. Null only for an org with no Base.
-    const baseNow = await loadBaseRow(tdb);
     const { data: row, error } = await tdb("drawing_template_changes").insert({
-      part_type_id: pt.id, name, started_from_version_id: null, base_version_id: baseNow?.spec?.current_version_id ?? null,
-      start_body: start, operations: [], body: start, body_sha256: await canonicalSha(start),
-      origin: "page", state: "sandbox", rev: 1, try_component_ids: [],
+      level: "type", part_type_id: pt.id, name, started_from_version_id: typeCurrent?.id ?? null, base_version_id: baseNow?.spec?.current_version_id ?? null,
+      start_body: start, operations, body: seeded, body_sha256: await canonicalSha(seeded),
+      origin, from_drawing_id: seedDrawing, seed_label, state: "sandbox", rev: 1, try_component_ids: [],
       created_by: session.uid ?? null, created_by_label: actorLabel(session),
     }).select(TEMPLATE_CHANGE_FIELDS).maybeSingle();
     if (error || !row) return json({ error: error?.message || "Sandbox not created" }, 400);
-    return json({ sandbox: sandboxView(row) });
+    return json({ sandbox: await sandboxAnswer(tdb, row), dropped });
   }
 
   // --- one sandbox: its rules, the type, the parts it catches on, the catch --
@@ -10321,6 +11456,11 @@ Deno.serve(async (req) => {
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
     await expireDrawingRenderJobs(tdb, session);
+    const counts = { renders: await countSandboxRenders(tdb, row.id) };
+    // A Base sandbox has no type, no reference and no catch: it is drawn by its preview (decision 5).
+    if (row.level === "base") {
+      return json({ sandbox: await sandboxAnswer(tdb, row), part_type: null, parts: [], catch: null, marks: [], renders: [], saved: null, counts });
+    }
     const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
     const part_type = view.part_types[0] ?? null;
     if (!part_type) return json({ error: "Part type not found" }, 404);
@@ -10336,13 +11476,19 @@ Deno.serve(async (req) => {
     // Phase 5: the Base it is on, whether it is behind, its renders and the saved state beside it.
     sandbox.base = standing.base ? { version_id: standing.base.id, version: standing.base.version, label: `Base v${standing.base.version}` } : null;
     sandbox.behind = standing.behind;
+    // Phase 6: why Decide is refused (the button says it before it is pressed) and what it would be saved as.
+    sandbox.decide_refusal = await decideRefusal(tdb, row, standing, part_type.name);
+    sandbox.target = sandboxTarget({
+      isBase: false, typeName: part_type.name, baseOn: standing.base, baseCurrent: standing.baseCurrent, typeCurrent: standing.typeCurrent,
+      nextNumber: (Number(standing.typeCurrent?.version) || 0) + 1,
+    });
     const renders = await loadSandboxRenders(tdb, row, parts);
     const it = ((items || []) as any[])[0] ?? null;
     const caught = it ? {
       item_id: it.id, status: it.status, error: it.error ?? null,
       body_sha256: it.request?.body_sha256 ?? null, mark: it.request?.mark ?? null, summary: it.summary ?? null,
     } : null;
-    return json({ sandbox, part_type, parts, catch: caught, marks: marks || [], renders, saved });
+    return json({ sandbox, part_type, parts, catch: caught, marks: marks || [], renders, saved, counts });
   }
 
   // --- operations on the sandbox's rules: all or nothing, rev-guarded --------
@@ -10350,12 +11496,14 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const ops = Array.isArray(body.ops) ? body.ops : [];
     if (!ops.length) return json({ error: "No operations" }, 400);
     const prior = Array.isArray(row.operations) ? row.operations : [];
     if (prior.length + ops.length > SANDBOX_MAX_OPS) return json({ error: `At most ${SANDBOX_MAX_OPS} changes in one sandbox` }, 400);
+    // A Base sandbox takes rule operations, a tolerance line and the sheet order, on the whole Base body (decision 5).
+    if (row.level === "base") return await applyBaseSandboxOps(tdb, row, prior, ops);
     const applied: any = applyRuleOps(row.body, ops);
     if (!applied.ok) {
       const errors = applied.errors as any[];
@@ -10402,7 +11550,7 @@ Deno.serve(async (req) => {
     if (!next && markIds.length) await tdb("drawing_template_marks").delete().in("id", markIds);
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
     await cancelQueuedTryItems(tdb, row, next);
-    return json({ sandbox: sandboxView(next), marks: await loadSandboxMarks(tdb, row.id) });
+    return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id) });
   }
 
   // --- take one change back out: the rest replayed from the start ------------
@@ -10410,12 +11558,13 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const prior = Array.isArray(row.operations) ? row.operations : [];
     const index = Number(body.index);
     if (!Number.isInteger(index) || index < 0 || index >= prior.length) return json({ error: "No such change" }, 400);
     const rest = prior.filter((_: any, i: number) => i !== index);
+    if (row.level === "base") return await removeBaseSandboxOp(tdb, row, prior, index);
     const replay: any = applyRuleOps(row.start_body, rest);
     if (!replay.ok) {
       const lines = describeRuleOps(row.start_body, prior);
@@ -10437,7 +11586,7 @@ Deno.serve(async (req) => {
     const gone = ((ruled || []) as any[]).filter((m) => !live.has(m.rule_id)).map((m) => m.id);
     if (gone.length) await tdb("drawing_template_marks").delete().in("id", gone);
     await cancelQueuedTryItems(tdb, row, next);
-    return json({ sandbox: sandboxView(next), marks: await loadSandboxMarks(tdb, row.id) });
+    return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id) });
   }
 
   // --- rename a sandbox --------------------------------------------------------
@@ -10445,14 +11594,14 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const name = String(body.name ?? "").trim().replace(/\s+/g, " ");
     if (!name) return json({ error: "Name required" }, 400);
     if (name.length > 80) return json({ error: "Name too long" }, 400);
     const next = await writeSandbox(tdb, row, { name });
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
-    return json({ sandbox: sandboxView(next) });
+    return json({ sandbox: await sandboxAnswer(tdb, next) });
   }
 
   // --- the parts beside the type's own that the catch also runs on -----------
@@ -10460,7 +11609,8 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
+    if (row.level === "base") return json({ error: BASE_SANDBOX_REFUSAL }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const raw = Array.isArray(body.component_ids) ? body.component_ids : [];
     const ids = [...new Set(raw.map((v: unknown) => String(v ?? "").trim()).filter(Boolean))] as string[];
@@ -10471,7 +11621,7 @@ Deno.serve(async (req) => {
     }
     const next = await writeSandbox(tdb, row, { try_component_ids: ids });
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
-    return json({ sandbox: sandboxView(next) });
+    return json({ sandbox: await sandboxAnswer(tdb, next) });
   }
 
   // --- discard: the sandbox stays as a record; its queued work is cancelled --
@@ -10479,13 +11629,27 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const next = await writeSandbox(tdb, row, { state: "discarded" });
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
-    await tdb("drawing_template_items").update({ status: "cancelled", finished_at: new Date().toISOString() })
-      .eq("change_id", row.id).eq("status", "queued");
-    return json({ ok: true });
+    // A row the worker is drawing now: its job is failed first, so the worker's
+    // next step, upload or finish is refused and nothing more is written for it.
+    const discardedAt = new Date().toISOString();
+    const { data: live } = await tdb("drawing_template_items").select("id, job_id").eq("change_id", row.id)
+      .in("status", ["queued", "running"]).not("job_id", "is", null);
+    const liveJobIds = ((live || []) as any[]).map((i) => i.job_id);
+    if (liveJobIds.length) {
+      const { data: liveJobs } = await tdb("drawing_render_jobs").select("id, steps, status").in("id", liveJobIds).eq("status", "running");
+      for (const j of (liveJobs || []) as any[]) {
+        await tdb("drawing_render_jobs").update(renderFailPatch(j.steps, SANDBOX_DISCARDED_REASON, discardedAt)).eq("id", j.id).eq("status", "running");
+      }
+    }
+    await tdb("drawing_template_items").update({ status: "cancelled", finished_at: discardedAt })
+      .eq("change_id", row.id).in("status", ["queued", "running"]);
+    // Its renders go (its own and its preview's); no version number is consumed; the row stays as the record that it was tried (§5.4).
+    const renders = await removeSandboxRenders(tdb, row.id);
+    return json({ ok: true, renders });
   }
 
   // --- ask the engine which holes each rule takes, on every part -------------
@@ -10493,7 +11657,8 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
+    if (row.level === "base") return json({ error: BASE_SANDBOX_REFUSAL }, 409);
     const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
     const part_type = view.part_types[0] ?? null;
     if (!part_type) return json({ error: "Part type not found" }, 404);
@@ -10557,7 +11722,8 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     let row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
+    if (row.level === "base") return json({ error: BASE_SANDBOX_REFUSAL }, 409);
     if (body.rev != null && body.rev !== "" && Number(body.rev) !== row.rev) return sandboxConflict(row);
     const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
     const part_type = view.part_types[0] ?? null;
@@ -10570,9 +11736,9 @@ Deno.serve(async (req) => {
       const baseNow = await loadBaseRow(tdb);
       if (!baseNow?.spec?.current_version_id || !baseNow.version) return json({ error: "No Base" }, 409);
       await tdb("drawing_template_changes").update({ base_version_id: baseNow.spec.current_version_id })
-        .eq("id", row.id).eq("state", "sandbox").is("base_version_id", null);
+        .eq("id", row.id).in("state", SANDBOX_OPEN).is("base_version_id", null);
       row = await loadSandbox(tdb, row.id);
-      if (!row || row.state !== "sandbox") return json({ error: "Sandbox not found" }, 404);
+      if (!row || !SANDBOX_OPEN.includes(row.state)) return json({ error: "Sandbox not found" }, 404);
     }
     const baseVersion = await loadSpecVersion(tdb, row.base_version_id);
     if (!baseVersion) return json({ error: "No Base" }, 409);
@@ -10634,6 +11800,7 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
+    if (row.level === "base") return json({ error: BASE_SANDBOX_REFUSAL }, 409);
     const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
     const part_type = view.part_types[0] ?? null;
     if (!part_type) return json({ error: "Part type not found" }, 404);
@@ -10693,9 +11860,10 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const row = await loadSandbox(tdb, String(body.id ?? "").trim());
     if (!row) return json({ error: "Sandbox not found" }, 404);
-    if (row.state !== "sandbox") return json({ error: `Sandbox is ${row.state}` }, 409);
+    if (row.state !== "sandbox") return json({ error: sandboxStateRefusal(row.state) }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
-    const { data: pt } = await tdb("part_types").select("id, name").eq("id", row.part_type_id).maybeSingle();
+    const isBaseLevel = row.level === "base";
+    const { data: pt } = isBaseLevel ? { data: null } : await tdb("part_types").select("id, name").eq("id", row.part_type_id).maybeSingle();
     const standing = await sandboxStanding(tdb, row, pt);
     if (!standing.behind) return json({ error: "Nothing to bring up" }, 409);
     const drop = new Set((Array.isArray(body.drop) ? body.drop : []).map((v: unknown) => Number(v)).filter((v: number) => Number.isInteger(v)));
@@ -10709,18 +11877,19 @@ Deno.serve(async (req) => {
       start_body: standing.targetStart, operations: standing.replay.kept.map((i) => prior[i]),
       body: standing.replay.body, body_sha256: await canonicalSha(standing.replay.body),
       base_version_id: standing.baseCurrent?.id ?? row.base_version_id ?? null,
-      started_from_version_id: standing.typeCurrent?.id ?? null,
-    });
+      // A Base sandbox starts from the Base itself; a type's from its type's current version.
+      started_from_version_id: isBaseLevel ? standing.baseCurrent?.id ?? row.started_from_version_id ?? null : standing.typeCurrent?.id ?? null,
+    }, ["sandbox"]);
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
     // A mark whose rule is gone no longer says where a rule came from (as removeDrawingTemplateOp).
-    const live = new Set((standing.replay.body.rules as any[]).map((r) => r.id));
+    const live = new Set(((Array.isArray(standing.replay.body?.rules) ? standing.replay.body.rules : []) as any[]).map((r) => r.id));
     const { data: ruled } = await tdb("drawing_template_marks").select("id, rule_id").eq("change_id", row.id).not("rule_id", "is", null);
     const gone = ((ruled || []) as any[]).filter((m) => !live.has(m.rule_id)).map((m) => m.id);
     if (gone.length) await tdb("drawing_template_marks").delete().in("id", gone);
     // What was asked of the sandbox as it was is no longer wanted.
     await tdb("drawing_template_items").update({ status: "cancelled", finished_at: new Date().toISOString() })
       .eq("change_id", row.id).in("purpose", ["try", "catch"]).eq("status", "queued");
-    return json({ sandbox: sandboxView(next), marks: await loadSandboxMarks(tdb, row.id), dropped: blocked.map((b) => b.line) });
+    return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id), dropped: blocked.map((b) => b.line) });
   }
 
   // --- two versions of one template, compared in words ----------------------
@@ -10734,8 +11903,426 @@ Deno.serve(async (req) => {
     if (from.name !== to.name) return json({ error: "Versions of different templates" }, 400);
     return json({
       from: { id: from.id, version: from.version }, to: { id: to.id, version: to.version },
-      lines: diffTemplateBodies(from.body, to.body),
+      // In words per rule over every key of the two bodies (§6): never refuses, never lists operations.
+      lines: compareTemplateVersions(from.body, to.body),
     });
+  }
+
+  // ==========================================================================
+  // Drawing Templates phase 6 — Decide and Save (docs/DRAWING_TEMPLATES.md §5,
+  // §6). Rushroom only, every action; none is a supplier action and none is
+  // heavy (the renders are the worker's). A sandbox is put forward, its
+  // preview draws one row per drawing and per part without one, and Save
+  // writes the version in one database function.
+  // ==========================================================================
+
+  // --- Decide: put the sandbox forward (§5.1). Refused with the reason while
+  // it is behind, or while another sandbox of the same rule set, or of the
+  // Base, is put forward. At most 12 rows: the whole preview is queued at once.
+  if (action === "decideDrawingTemplateSandbox") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    if (row.state !== "sandbox") return json({ error: sandboxStateRefusal(row.state) }, 409);
+    if (Number(body.rev) !== row.rev) return sandboxConflict(row);
+    const { data: pt } = row.part_type_id ? await tdb("part_types").select("id, name").eq("id", row.part_type_id).maybeSingle() : { data: null };
+    // A sandbox from before its Base was recorded (0072) is given today's Base, as its first Render does: a
+    // preview row names the Base version it is asked on. Guarded on the column still being empty; the rev does not move.
+    if (!row.base_version_id) {
+      const baseNow = await loadBaseRow(tdb);
+      if (!baseNow?.version) return json({ error: "No Base" }, 409);
+      await tdb("drawing_template_changes").update({ base_version_id: baseNow.version.id }).eq("id", row.id).eq("state", "sandbox").is("base_version_id", null);
+      row.base_version_id = baseNow.version.id;
+    }
+    const standing = await sandboxStanding(tdb, row, pt);
+    const refusal = await decideRefusal(tdb, row, standing, pt?.name ?? null);
+    if (refusal) return json({ error: refusal }, 409);
+    // One act in the database (drawing_template_decide, 0073): under the
+    // organisation's lock the put-forward sandboxes are read again, both rules
+    // are judged (one of a rule set; never a Base change and a type change
+    // together) and the state moves. Two Decides can no longer cross: the
+    // cross rule has no index, and a stamp taken here is not commit order.
+    const { data: decided, error: mErr } = await db.rpc("drawing_template_decide", { p_org: organizationId, p_id: row.id, p_rev: row.rev });
+    if (mErr) {
+      const msg = String(mErr.message || "");
+      if (!/TEMPLATE_DECIDE: crossed|duplicate key|unique/i.test(msg)) return json({ error: msg || "Not put forward" }, 400);
+      const { data: put } = await tdb("drawing_template_changes").select("id, name, level, part_type_id, put_forward_at").eq("state", "put_forward");
+      const why = await crossRefusal(tdb, row, ((put || []) as any[]).filter((c) => c.id !== row.id), pt?.name ?? null);
+      return json({ error: why || "Another sandbox is put forward" }, 409);
+    }
+    const next = (decided as any)?.ok === true ? await loadSandbox(tdb, row.id) : null;
+    if (!next || next.state !== "put_forward") return sandboxConflict(await loadSandbox(tdb, row.id));
+    let pv = await previewAnswer(tdb, next);
+    if (pv.answer.rows.length <= PREVIEW_ASK_ABOVE) {
+      try { await queuePreviewItems(tdb, session, next); } catch (e) { return json({ error: `Preview not queued: ${(e as Error).message}` }, 400); }
+      pv = await previewAnswer(tdb, next);
+    }
+    const sandbox = await sandboxAnswer(tdb, next);
+    return json({ sandbox, preview: { sandbox, ...pv.answer } });
+  }
+
+  // --- Back to sandbox: returns to play and keeps the record (the done rows stay) ---
+  if (action === "returnDrawingTemplateSandbox") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    if (row.state !== "put_forward") return json({ error: "The sandbox is not put forward" }, 409);
+    if (Number(body.rev) !== row.rev) return sandboxConflict(row);
+    const next = await writeSandbox(tdb, row, { state: "sandbox", put_forward_at: null }, ["put_forward"]);
+    if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+    await cancelQueuedPreviewItems(tdb, row.id);
+    return json({ sandbox: await sandboxAnswer(tdb, next) });
+  }
+
+  // --- the preview: one item per row through the pump. `only` is a sample
+  // (stored on the sandbox), `rest` every row that is not fresh, neither: all.
+  if (action === "requestDrawingTemplatePreview") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    let row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    if (row.state !== "put_forward") return json({ error: "The sandbox is not put forward" }, 409);
+    if (body.rev != null && body.rev !== "" && Number(body.rev) !== row.rev) return sandboxConflict(row);
+    const only = Array.isArray(body.only) ? [...new Set(body.only.map((k: unknown) => String(k ?? "").trim()).filter(Boolean))] as string[] : null;
+    if (only && only.length > 2000) return json({ error: "Too many rows in one sample" }, 400);
+    if (only) {
+      // The sample is the sandbox's own fact (its rev does not move: nothing the page holds changed).
+      await tdb("drawing_template_changes").update({ preview_sample: only }).eq("id", row.id).eq("state", "put_forward");
+      row = (await loadSandbox(tdb, row.id)) ?? row;
+    } else if (body.rest !== true && row.preview_sample != null) {
+      // Every row asked: the sample is what was LAST asked, so an older one is
+      // forgotten ("Preview the rest" keeps it: the sample was still what was asked).
+      await tdb("drawing_template_changes").update({ preview_sample: null }).eq("id", row.id).eq("state", "put_forward");
+      row = (await loadSandbox(tdb, row.id)) ?? row;
+    }
+    let done: any;
+    try { done = await queuePreviewItems(tdb, session, row, { only, rest: body.rest === true }); }
+    catch (e) { return json({ error: `Preview not queued: ${(e as Error).message}` }, 400); }
+    const pv = await previewAnswer(tdb, row);
+    return json({ queued: done.queued, skipped: done.skipped, estimate_seconds: done.estimate_seconds, preview: { sandbox: await sandboxAnswer(tdb, row), ...pv.answer } });
+  }
+
+  // --- cancel what is still queued of a preview (a row the worker has taken finishes) ---
+  if (action === "cancelDrawingTemplatePreview") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    return json({ cancelled: await cancelQueuedPreviewItems(tdb, row.id) });
+  }
+
+  // --- the preview as the page reads it (polled while it runs); with
+  // version_id: the Proof of a saved version, read only (§6).
+  if (action === "getDrawingTemplatePreview") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const version_id = String(body.version_id ?? "").trim();
+    if (version_id) {
+      const version = await loadTemplateVersion(tdb, version_id);
+      if (!version) return json({ error: "Version not found" }, 404);
+      const change = version.change_id ? await loadSandbox(tdb, version.change_id) : null;
+      if (!change) return json({ error: "No proof recorded for this version" }, 404);
+      const { data: cat } = await tdb("drawing_render_specs").select("name, title, level, part_type_id").eq("name", version.name).maybeSingle();
+      // The rows of that Save: the items of its sandbox asked on the content that was saved. A
+      // type version made by a Base Save reads the rows of its own type in the Base's preview.
+      let iq = tdb("drawing_template_items").select(PREVIEW_ITEM_FIELDS).eq("change_id", change.id).eq("purpose", "preview")
+        .in("status", ["done", "skipped"]).order("created_at", { ascending: false }).limit(1000);
+      if (change.level === "base" && cat?.level === "type" && cat.part_type_id) iq = iq.eq("part_type_id", cat.part_type_id);
+      const { data: itemRows } = await iq;
+      const newest = new Map<string, any>();
+      for (const it of (itemRows || []) as any[]) {
+        const key = it.request?.key;
+        if (!key || newest.has(key) || (it.request?.body_sha256 ?? null) !== (change.body_sha256 ?? null)) continue;
+        newest.set(key, it);
+      }
+      const its = [...newest.values()];
+      const compIds = [...new Set(its.map((it) => it.component_id).filter(Boolean))];
+      const drawingIds = [...new Set(its.map((it) => it.drawing_id).filter(Boolean))];
+      const [{ data: comps }, { data: drws }] = await Promise.all([
+        compIds.length ? tdb("bom_components").select("id, part_number, name").in("id", compIds) : { data: [] },
+        drawingIds.length ? tdb("drawings").select("id, drawing_number").in("id", drawingIds) : { data: [] },
+      ]);
+      const compOf = new Map<string, any>(((comps || []) as any[]).map((c) => [c.id, c]));
+      const drwOf = new Map<string, any>(((drws || []) as any[]).map((d) => [d.id, d]));
+      const rows = its.map((it) => {
+        const sum = it.status === "done" && it.summary && typeof it.summary === "object" ? it.summary : null;
+        const reason = it.status === "skipped" ? String(it.error || "Skipped") : null;
+        const kind = it.request?.kind ?? (it.drawing_id ? "drawing" : "part");
+        return {
+          key: it.request.key, item_id: it.id, part_type_id: it.part_type_id ?? null,
+          part_number: compOf.get(it.component_id)?.part_number ?? null, name: compOf.get(it.component_id)?.name ?? null,
+          cad_revision: it.request?.cad_revision ?? null, drawing_number: it.drawing_id ? drwOf.get(it.drawing_id)?.drawing_number ?? null : null,
+          // issue_status stays null on purpose: the status read today is not the status at that Save.
+          issue: it.request?.issue ?? null, issue_status: null, on_label: it.request?.on_label ?? null, kind,
+          dimensions: { before: sum?.rows?.before ?? null, after: sum?.rows?.after ?? null },
+          effect: sum ? (Array.isArray(sum.effect) ? sum.effect : []) : [{ text: reason, tone: "warn" }],
+          verdict: sum?.verdict ?? null,
+          verify: sum ? (sum.verdict === "pass" ? "PASS" : sum.verdict === "fail" ? "FAIL" : String(sum.failure || "Not drawn")) : "Skipped",
+          state: sum ? "fresh" : "skipped", reason,
+          no_difference: sum && kind !== "part" ? (sum.no_difference === true ? true : sum.no_difference === false ? false : null) : null,
+          sampled: it.request?.sampled === true, is_reference: false,
+        };
+      }).sort((a, b) => String(a.part_number ?? "").localeCompare(String(b.part_number ?? ""), undefined, { numeric: true }));
+      const counts: any = previewCounts(rows);
+      // The figure is the coverage the Save recorded, never a count over the
+      // rows that happen to be stored: a row that was not asked has no item, and
+      // a sampled Save would read here as a whole proof. A type version made by
+      // a Base Save has no coverage of its own: its group in the Base version's.
+      let cov: any = version.coverage && typeof version.coverage === "object" ? version.coverage : null;
+      const baseCov: any = !cov && version.base_version_id ? (await loadTemplateVersion(tdb, version.base_version_id))?.coverage ?? null : null;
+      if (!cov && change.level === "base" && cat?.level === "type" && Array.isArray(baseCov?.groups)) {
+        const g = baseCov.groups.find((x: any) => x && x.part_type_id === cat.part_type_id);
+        if (g) cov = { rows: g.rows, previewed: g.previewed, pass: counts.pass, fail: g.fail, failure: 0 };
+      }
+      const line = proofSummaryLine(cov) ?? previewSummaryLine(counts);
+      // A Base version's Proof is grouped as its preview was, from the stored groups.
+      const proofGroups = cat?.level === "base" && Array.isArray(cov?.groups) && cov.groups.length ? cov.groups.map((g: any) => {
+        const n = Number(g.rows) || 0, done = Number(g.previewed) || 0, bad = Number(g.fail) || 0;
+        const words = [`${n} ${n === 1 ? "row" : "rows"}`];
+        if (bad) words.push(`${bad} FAIL`);
+        if (done < n) words.push(`${done} of ${n} previewed`);
+        return { part_type_id: g.part_type_id ?? null, name: g.name ?? (g.part_type_id ? "Type" : "No part type"), rows: n, previewed: done, fail: bad, line: words.join(" · "), warn: bad > 0 || done < n };
+      }) : null;
+      const baseN = version.base_version_id ? (await loadSpecVersion(tdb, version.base_version_id))?.version ?? null : null;
+      const label = cat?.level === "base" ? templateLine({ kind: "template", level: "base", version: version.version })
+        : templateLine({ kind: "template", level: "type", typeName: cat?.title ?? version.name, version: version.version, baseVersion: baseN });
+      return json({
+        version: { id: version.id, version: version.version, label, coverage: version.coverage ?? null },
+        target: { label, version: version.version, from: null }, changes: version.note ? [String(version.note)] : [],
+        counts, summary_line: line.text, warn: line.warn, estimate_seconds: 0, ask: false, groups: proofGroups, rows, stale: false,
+        sample: [], save: { allowed: false, why: null }, read_only: true,
+      });
+    }
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    await expireDrawingRenderJobs(tdb, session);
+    await closeOrphanTemplateItems(tdb);
+    const pv = await previewAnswer(tdb, row);
+    return json({ sandbox: await sandboxAnswer(tdb, row), ...pv.answer });
+  }
+
+  // --- one row of a preview, opened: the current sheets beside the candidate's,
+  // the verify lines and the changed rows in words. Reads only.
+  if (action === "getDrawingTemplatePreviewRow") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const item_id = String(body.item_id ?? "").trim();
+    const { data: item } = item_id ? await tdb("drawing_template_items").select(PREVIEW_ITEM_FIELDS).eq("id", item_id).maybeSingle() : { data: null };
+    if (!item || item.purpose !== "preview") return json({ error: "Row not found" }, 404);
+    const { data: job } = item.job_id ? await tdb("drawing_render_jobs").select("id, mode, result").eq("id", item.job_id).maybeSingle() : { data: null };
+    const res = job?.result && typeof job.result === "object" ? job.result : {};
+    const a = res.artifacts && typeof res.artifacts === "object" ? res.artifacts : {};
+    const [bSigned, cSigned] = await Promise.all([
+      a.before ? signRenderArtifacts({ artifacts: a.before }) : null,
+      signRenderArtifacts({ artifacts: a.candidate ?? {} }),
+    ]);
+    const ask = item.request || {};
+    const cand = res.candidate && typeof res.candidate === "object" ? res.candidate : {};
+    const verifyFacts = cand.verify && typeof cand.verify === "object" && !Array.isArray(cand.verify) ? cand.verify : null;
+    const findings: string[] = [];
+    if (typeof cand.failure === "string" && cand.failure.trim()) findings.push(cand.failure.trim());
+    for (const f of Array.isArray(cand.rule_findings) ? cand.rule_findings : []) if (f && !findings.includes(String(f))) findings.push(String(f));
+    for (const f of Array.isArray(cand.shall_be?.findings) ? cand.shall_be.findings : []) if (f) findings.push(String(f));
+    const sum = item.summary && typeof item.summary === "object" ? item.summary : null;
+    for (const f of [...(sum?.unmatched?.rules ?? []), ...(sum?.unmatched?.overrides ?? [])]) findings.push(`Unmatched: ${f}`);
+    for (const f of sum?.wall_flags?.new ?? []) findings.push(`Wall flag: ${f}`);
+    let head: any[] = [], lines: string[] = [], touched: any[] = [];
+    if (a.before) {
+      const [beforeRows, afterRows] = await Promise.all([
+        a.before.dimensions ? readJobDimensions({ artifacts: { dimensions: a.before.dimensions } }) : null,
+        a.candidate?.dimensions ? readJobDimensions({ artifacts: { dimensions: a.candidate.dimensions } }) : null,
+      ]);
+      if (!beforeRows || !afterRows) lines = ["Rows not read"];
+      else {
+        const diff = diffDimensionLists(beforeRows, afterRows);
+        // A candidate is composed: front and bottom are the datum edges by definition.
+        head = describeDiffHead(diff); lines = describeDiffRows(diff, { composed: true }); touched = diffTouchedKeys(diff);
+      }
+    }
+    return json({
+      item_id: item.id, key: ask.key ?? null, item_status: item.status,
+      before: bSigned ? { caption: [ask.issue ? `Issue ${ask.issue}` : null, ask.on_label].filter(Boolean).join(" · "), pngs: bSigned.pngs } : null,
+      candidate: { caption: ask.candidate_label ?? "Candidate", pdf: cSigned.pdf, pngs: cSigned.pngs, entities: cSigned.entities, dimensions: cSigned.dimensions },
+      // Read by drVerifyLines either way: the facts themselves, and under `verify` as a job result holds them.
+      verify: verifyFacts ? { ...verifyFacts, verify: verifyFacts } : null,
+      findings, head, lines, touched,
+    });
+  }
+
+  // --- the facts of a Save, for its modal (§5.4): what would be written, on what proof ---
+  if (action === "previewDrawingTemplateSave") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    const f = await saveFacts(tdb, row);
+    // The page's own rev and the name as typed: what is left is what Save itself would answer.
+    const check: any = f.checksWith(row.rev, f.confirmName);
+    const word = f.isBase ? "Base" : String(f.scope.typeName ?? "");
+    const baseLabel = f.isBase ? null : (f.scope.baseOn?.version != null ? `Base v${f.scope.baseOn.version}` : "Base");
+    const from = f.target.from;
+    const verify = previewVerifyWords(f.counts);
+    const cover: any = coverageOf({ counts: f.counts, groups: f.pv.answer.groups ?? [] });
+    const plan: any[] = f.isBase ? fanOutPlan({ baseFrom: f.baseNow?.version ?? null, baseTo: f.target.version, types: f.typeSets }) : [];
+    return json({
+      title: `Save ${word} v${f.target.version}`, word,
+      rule_set: f.isBase ? `Base ${from ? `${from} → ` : ""}v${f.target.version}` : `${word} ${from ? `${from} → ` : ""}v${f.target.version} · ${baseLabel}`,
+      changes: f.pv.answer.changes,
+      previewed: previewedWords(cover), previewed_warn: f.counts.previewed < f.counts.rows,
+      verify: verify.text, verify_warn: verify.warn,
+      drafts: f.drafts ? `${f.drafts} · v${f.target.version} available` : "0", released: String(f.released),
+      request: row.request ?? "",
+      restored: row.restore_version_id ? await (async () => { const v = await loadSpecVersion(tdb, row.restore_version_id); return v ? `v${v.version}` : null; })() : null,
+      refusal: check.no_change ? "No change" : check.ok ? null : String(check.error),
+      refusal_reason: check.reason ?? null,
+      confirm: f.reasons.length ? { word: f.confirmName, reasons: f.reasons.map((r: string) => confirmReasonWords(r, { counts: f.counts, nothing: f.nothing, catchDiffers: f.catchN })) } : null,
+      fan_out: f.isBase ? plan.map((p) => ({ part_type_id: p.part_type_id, name: p.title ?? p.name, from: `v${p.from.version}`, to: `v${p.version}` })) : null,
+      dropped_overrides: f.overrides,
+      version: f.target.version, rev: row.rev,
+    });
+  }
+
+  // --- Save (§5.4): steps 1 to 3 over facts read fresh (saveChecks), step 4 in
+  // ONE database function (drawing_template_save, 0073): the version rows, the
+  // catalogue pointers guarded on what was read here, and the sandbox's state.
+  // For a Base: the Base's next version and, in the same act, the next version
+  // of every type with its body unchanged. After Save no drawing has moved.
+  // Step 5 (the carry on the drawing a sandbox came from) waits for phase 8.
+  if (action === "saveDrawingTemplateChange") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    const request = body.request == null ? null : String(body.request).trim().slice(0, 400) || null;
+    const f = await saveFacts(tdb, row);
+    const check: any = f.checksWith(body.rev, String(body.confirm ?? "").trim());
+    if (check.no_change) return json({ no_change: true });
+    if (!check.ok) {
+      if (check.conflict) return sandboxConflict(row);
+      return json({ error: check.error, ...(check.reason ? { reason: check.reason } : {}) }, check.status);
+    }
+    // What the page sends is its acknowledgement, never the list that is acted
+    // on: the only rules a Base Save takes out of a type are the overrides of
+    // the Base rules it removes, as the server reads them (f.overrides), and the
+    // preview drew every type without them. Anything else asked is refused.
+    const asked = (Array.isArray(body.drop) ? body.drop : [])
+      .map((d: any) => ({ part_type_id: String(d?.part_type_id ?? ""), rule_id: String(d?.rule_id ?? "") })).filter((d: any) => d.part_type_id && d.rule_id);
+    const isOverride = (d: any) => (f.overrides as any[]).some((o) => String(o.part_type_id) === d.part_type_id && String(o.rule_id) === d.rule_id);
+    if (f.isBase) {
+      if (asked.some((d: any) => !isOverride(d))) return json({ error: "Only an override of a removed rule can be dropped" }, 400);
+      const left = (f.overrides as any[]).filter((o) => !asked.some((d: any) => d.part_type_id === String(o.part_type_id) && d.rule_id === String(o.rule_id)));
+      if (left.length) return json({ error: "Drop the overrides of removed rules first", dropped_overrides: left }, 409);
+    }
+    const drop = f.isBase ? (f.overrides as any[]).map((o) => ({ part_type_id: o.part_type_id, rule_id: o.rule_id })) : [];
+    const at = new Date().toISOString();
+    const who = { registered_by: String(session.email || session.uid || "portal"), author_user_id: session.uid ?? null, saved_by_label: actorLabel(session) };
+    const coverage: any = coverageOf({
+      counts: f.counts, groups: f.pv.answer.groups ?? [], sampled: Array.isArray(row.preview_sample) && f.counts.previewed < f.counts.rows,
+      confirm: f.reasons, baseVersion: f.isBase ? f.target.version : f.scope.baseOn?.version ?? null,
+      drafts: f.drafts, released: f.released, at,
+    });
+    const mainId = crypto.randomUUID();
+    const versions: any[] = [];
+    let fanOut: any[] = [];
+    if (f.isBase) {
+      const baseName = f.scope.sets.base?.spec?.name;
+      if (!baseName || !f.baseNow) return json({ error: "No Base" }, 409);
+      const { data: all } = await tdb("drawing_spec_versions").select("version").eq("name", baseName);
+      versions.push({
+        id: mainId, name: baseName, version: nextVersionNumber((all || []) as any[]), body: f.rebuilt, body_sha256: f.rebuiltSha, ...who,
+        parent_version_id: row.started_from_version_id ?? f.baseNow.id, note: request, base_version_id: null, coverage,
+        restored_from_version_id: row.restore_version_id ?? null, expect_current: f.baseNow.id, title: null, part_type_id: null,
+      });
+      // The same act: every type with a version moves to its next one, its body unchanged, on the new Base.
+      fanOut = fanOutPlan({ baseFrom: f.baseNow.version, baseTo: versions[0].version, types: f.typeSets, drop });
+      for (const t of fanOut) {
+        versions.push({
+          id: crypto.randomUUID(), name: t.name, version: t.version, body: t.body, body_sha256: await canonicalSha(t.body), ...who,
+          parent_version_id: t.from.id, note: t.note, base_version_id: mainId, coverage: null,
+          restored_from_version_id: null, expect_current: t.from.id, title: t.title, part_type_id: t.part_type_id,
+        });
+      }
+    } else {
+      const { data: pt } = await tdb("part_types").select("id, key, name, retired_at").eq("id", row.part_type_id).maybeSingle();
+      if (!pt) return json({ error: "Part type not found" }, 404);
+      if (pt.retired_at) return json({ error: "Part type is retired" }, 409);
+      if (!row.base_version_id) return json({ error: "No Base" }, 409);
+      // The rule set's name is born at the first version and kept after it: the
+      // type's key, or the key suffixed when the catalogue or a stored version
+      // already bears it (a Mac file named like the type, the Base's own name).
+      // A bare key would meet that row for ever ("has a newer version" on every
+      // Save) and number the type's versions after the other spec's.
+      const setName = f.scope.sets.types.get(pt.id)?.spec?.name ?? partTypeKey(pt.key, await takenSpecNames(tdb));
+      const { data: all } = await tdb("drawing_spec_versions").select("version").eq("name", setName);
+      versions.push({
+        id: mainId, name: setName, version: nextVersionNumber((all || []) as any[]), body: f.rebuilt, body_sha256: f.rebuiltSha, ...who,
+        parent_version_id: row.started_from_version_id ?? null, note: request, base_version_id: row.base_version_id, coverage,
+        restored_from_version_id: row.restore_version_id ?? null, expect_current: f.typeNow?.id ?? null, title: pt.name, part_type_id: pt.id,
+      });
+    }
+    // expect_base: a type Save is refused in the database when the Base moved under it (drawing_template_save, 0073).
+    const p = { change: { id: row.id, rev: row.rev, saved_version_id: mainId, request, expect_base: f.isBase ? null : row.base_version_id }, versions };
+    const { data: saved, error: sErr } = await db.rpc("drawing_template_save", { p_org: organizationId, p });
+    if (sErr) {
+      const msg = String(sErr.message || "");
+      if (/TEMPLATE_SAVE: sandbox moved/.test(msg)) return sandboxConflict(await loadSandbox(tdb, row.id));
+      // A name another row took between the read above and the write: nothing to preview again, the next Save picks a free one.
+      if (/TEMPLATE_SAVE: name taken/.test(msg)) return json({ error: "Not saved", reason: "That template name was taken meanwhile; save again" }, 409);
+      if (/TEMPLATE_SAVE: crossed/.test(msg)) {
+        const { data: put } = await tdb("drawing_template_changes").select("id, name, level, part_type_id, put_forward_at").eq("state", "put_forward");
+        const why = await crossRefusal(tdb, row, ((put || []) as any[]).filter((c) => c.id !== row.id), f.scope.typeName ?? null);
+        return json({ error: "Not saved", reason: why || "Another sandbox is put forward" }, 409);
+      }
+      if (/TEMPLATE_SAVE: base moved/.test(msg)) return json({ error: "Preview again", reason: "The Base has a newer version" }, 409);
+      if (/TEMPLATE_SAVE: types moved/.test(msg)) return json({ error: "Preview again", reason: "A part type has a newer version" }, 409);
+      if (/TEMPLATE_SAVE: pointer moved|duplicate key|unique/i.test(msg)) {
+        return json({ error: "Preview again", reason: f.isBase ? "The Base has a newer version" : `${f.scope.typeName} has a newer version` }, 409);
+      }
+      return json({ error: msg || "Not saved" }, 400);
+    }
+    if (!saved || (saved as any).ok !== true) return sandboxConflict(await loadSandbox(tdb, row.id));
+    const main = versions[0];
+    const label = f.isBase ? templateLine({ kind: "template", level: "base", version: main.version })
+      : templateLine({ kind: "template", level: "type", typeName: f.scope.typeName, version: main.version, baseVersion: f.scope.baseOn?.version ?? null });
+    try {
+      await db.from("platform_audit").insert({
+        actor_user_id: session.uid ?? null, actor_email: session.email ?? null, action: "drawing_template_saved",
+        target_organization_id: organizationId,
+        detail: {
+          rule_set: main.name, level: f.isBase ? "base" : "type", from: f.target.from, to: main.version, version_id: main.id,
+          base_version: coverage.base_version, change_id: row.id, coverage, confirm: f.reasons,
+          fan_out: fanOut.map((t) => ({ name: t.name, from: t.from.version, to: t.version, note: t.note })),
+          restored_from_version_id: row.restore_version_id ?? null,
+        },
+      });
+    } catch { /* the version row itself is the record */ }
+    return json({
+      version: { id: main.id, version: main.version, label },
+      fan_out: fanOut.map((t) => ({ part_type_id: t.part_type_id, name: t.title ?? t.name, version: t.version })),
+    });
+  }
+
+  // --- Restore vN (§6): a sandbox holding vN's content copied as stored. It
+  // goes through Decide like any change and saves as the next number.
+  if (action === "restoreDrawingTemplateVersion") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const version = await loadTemplateVersion(tdb, String(body.version_id ?? "").trim() || null);
+    if (!version) return json({ error: "Version not found" }, 404);
+    const { data: cat } = await tdb("drawing_render_specs").select("name, level, part_type_id, current_version_id").eq("name", version.name).maybeSingle();
+    if (!cat || (cat.level !== "base" && cat.level !== "type")) return json({ error: "Not a template of Drawing Templates" }, 400);
+    if (cat.current_version_id === version.id) return json({ error: `v${version.version} is the current version` }, 409);
+    const baseNow = await loadBaseRow(tdb);
+    if (!baseNow?.version) return json({ error: "No Base" }, 409);
+    if (cat.level === "type") {
+      const { data: pt } = await tdb("part_types").select("id, retired_at").eq("id", cat.part_type_id).maybeSingle();
+      if (!pt) return json({ error: "Part type not found" }, 404);
+      if (pt.retired_at) return json({ error: "Part type is retired" }, 409);
+    }
+    const name = (String(body.name ?? "").trim().replace(/\s+/g, " ") || `Restore v${version.version}`).slice(0, 80);
+    const content = version.body ?? {};
+    const { data: row, error } = await tdb("drawing_template_changes").insert({
+      level: cat.level, part_type_id: cat.level === "type" ? cat.part_type_id : null, name,
+      started_from_version_id: cat.current_version_id ?? null, base_version_id: baseNow.version.id,
+      start_body: content, operations: [], body: content, body_sha256: await canonicalSha(content),
+      origin: "restore", restore_version_id: version.id, state: "sandbox", rev: 1, try_component_ids: [],
+      created_by: session.uid ?? null, created_by_label: actorLabel(session),
+    }).select(TEMPLATE_CHANGE_FIELDS).maybeSingle();
+    if (error || !row) return json({ error: error?.message || "Sandbox not created" }, 400);
+    return json({ sandbox: await sandboxAnswer(tdb, row) });
   }
 
   // ==========================================================================

@@ -458,11 +458,14 @@ test("pollDrawingRenderJob hands the worker mode, drawing_id, spec_body and spec
   assert.match(src, /from "\.\.\/_shared\/drawing-spec-core\.mjs"/, "portal-api does not import drawing-spec-core");
   const poll = src.slice(src.indexOf('action === "pollDrawingRenderJob"'), src.indexOf('action === "drawingRenderUploadUrl"'));
   assert.ok(poll.length > 0, "drawingRenderUploadUrl is not right after the poll");
-  assert.match(poll, /spec_body = canonicalJson\(version\.body\)/, "the body is not sent as canonical JSON");
+  // Phase 6: the spec body is the pinned version's own, or the Base's when the pin is a type version (versionSides).
+  assert.match(poll, /const sides: any = versionSides\(\{ version: baseOfType \? \{ \.\.\.version, base_version_id: baseOfType\.id \} : version, baseVersion: baseOfType \}\);/);
+  assert.match(poll, /spec_body = canonicalJson\(sides\.spec\)/, "the body is not sent as canonical JSON");
   assert.match(poll, /spec_body_sha256 = await canonicalSha\(spec_body\)/, "the body sha is not the sha of the string sent");
   assert.match(poll, /spec_patch = canonicalJson\(pr\.patch\)/, "the patch is not sent as canonical JSON");
   assert.match(poll, /patch_sha256 = await canonicalSha\(spec_patch\)/, "the patch sha is not the sha of the string sent");
-  assert.match(poll, /spec_body_sha256 !== version\.body_sha256/, "a body that no longer hashes to its stored sha is not caught");
+  assert.match(poll, /const specOf = baseOfType \?\? version;/);
+  assert.match(poll, /spec_body_sha256 !== specOf\.body_sha256/, "a body that no longer hashes to its stored sha is not caught");
   assert.match(poll, /patch_sha256 !== pr\.patch_sha256/, "a patch that no longer hashes to its stored sha is not caught");
   const answer = braceLiteral(poll, poll.indexOf("{", poll.indexOf("job: {", poll.indexOf("return json({"))));
   for (const k of ["step_url", "step_file_name", "cad_sha256", "title_block", "spec", "mode", "drawing_id",

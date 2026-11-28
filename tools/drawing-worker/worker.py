@@ -55,6 +55,36 @@ A sandbox's own render (DRAWING_TEMPLATES.md §4.4, §5.3; mode sandbox, the pol
   type_body_sha256, spec_sha256, spec_body_sha256, source_sha256, drawset_version, verify_ok: false,
   artifacts: null } } carries no file. In any other mode exit 4 fails the job with the reason in words.
 
+A type body on a real render (DRAWING_TEMPLATES.md §5.5, decision 8): an issue or iterate job of a drawing that
+  is on a type version carries type_body + type_body_sha256 too (spec_body is then the Base's). It is drawn the
+  same way (--type from the job's temp folder), the engine's echo is checked and the finish result carries
+  type_body_sha256. There exit 4 fails the job with the reason in words.
+
+The title block names the template (decision 11): title_block.template ("Side panel v2 · Base v3", "Base v3";
+  absent for a legacy per-part spec) is printed in the change column under "From CAD Rev …" by the temp spec's
+  `change` lines. No engine flag: the line is text the spec already carries.
+
+Mode preview (DRAWING_TEMPLATES.md §5.3; one row of a put-forward sandbox, the poll's purpose "preview"):
+  the poll carries `candidate` { spec_body, spec_body_sha256, type_body | null, type_body_sha256 | null,
+  title_block } and, for a row that has a drawing, `before` (the same five: what the drawing is on now);
+  ONE spec_patch for both sides (the drawing's own). Both sides are drawn from the same STEP bytes, each in
+  its own folder (<temp>/before/, <temp>/candidate/) with its own temp spec and its own type.json.
+  download  as above
+  render    before (when present), then candidate. Exit 0, 3 and 4 are results; a crash, a timeout or an
+            engine that echoes another type fingerprint fails the job
+  verify    per side the summary, the sidecar and the STEP sha; the two sets of sheet PNGs compared pixel by
+            pixel with the title block rectangle masked (sheets_identical); geometry_same. Reported passed
+            when the candidate passes, else failed with its reason, and the job goes on
+  upload    whatever the verdict, nothing from a side that exited 4: the candidate's preview.pdf,
+            <set>_sN.png, dimensions.json, entities.json; the current side's before_<set>_sN.png and
+            before_dimensions.json. drawingRenderUploadUrl only
+  finishDrawingRender { job_id, source_sha256, storage_path: <candidate pdf | null>, file_name, sha256,
+            result: { mode: "preview", drawset_version, source_sha256, verify_ok, sheets_identical,
+            sheets_compare, geometry_same, spec_body_sha256, type_body_sha256, patch_sha256, before: side | null,
+            candidate: side, artifacts: { before: { pngs, dimensions } | null, candidate: { pdf, pngs,
+            dimensions, entities } } } }
+  Nothing is registered: no drawing, no issue, no document.
+
 Modes features and catch (DRAWING_TEMPLATES.md §3.9; a part type's template item, no drawing, no render):
   features  download (as above, sha checked) -> render = catch.py features STEP -> verify, upload skipped;
             finishDrawingRender { job_id, result: { mode, features_format, features, cad_sha256, drawset_version } }
@@ -67,7 +97,9 @@ running step failed and the rest skipped. A 409 from a report means the
 portal closed the job (cancelled, timed out): the worker stops that job and
 does not finish it. On start and every 5 min: registerDrawingSpecs from
 specs/*.yaml, each with its parsed body (the portal versions the bodies,
-DYNAMIC_DRAWINGS.md §3.2).
+DYNAMIC_DRAWINGS.md §3.2). The Base (flat_panel) is the portal's alone once it
+has a version there (decision 8): the portal answers `refused` for it, makes no
+version from the Mac's file, and the mirror puts the file back.
 
 The loop runs on the system python3 with the standard library only. The
 venv python (OCP, matplotlib, pyyaml ...) is shelled out to for drawset and,
@@ -115,8 +147,13 @@ DEFAULTS = {
 STEPS = ("download", "render", "verify", "upload")   # claim and register are the portal's
 # features / catch: a template item's catch.py run, no render, no PDF, no upload (DRAWING_TEMPLATES.md §3.9, §10.3 item 13)
 TEMPLATE_MODES = ("features", "catch")
-MODES = ("issue", "iterate", "sandbox") + TEMPLATE_MODES   # sandbox: a template item's render, no drawing (DRAWING_TEMPLATES.md §4)
+# sandbox: a template item's render, no drawing (DRAWING_TEMPLATES.md §4); preview: one row of a put-forward sandbox (§5.3)
+MODES = ("issue", "iterate", "sandbox") + ("preview",) + TEMPLATE_MODES
+TYPED_MODES = ("sandbox", "preview", "issue", "iterate")    # the modes that draw, and so may carry a type body
 SANDBOX_PDF = "sandbox.pdf"
+PREVIEW_PDF = "preview.pdf"     # a preview row's candidate; the current side uploads sheets and rows only, named before_*
+TEMPLATE_LINE_MAX = 28          # characters of one line in the title block's change column (29 mm at 5.3 pt)
+TEMPLATE_LINES_MAX = 4          # the block draws 7 lines; three are the CAD revision, "Rendered by drawset" and the date
 TYPE_BODY_FILE = "type.json"    # a sandbox's working copy, in the job's temp folder only (never under specs/)
 # the keys of DRAWSET_SUMMARY a composed render adds (drawset.py Plan.summary and main): copied into the finish result
 RULE_SUMMARY_KEYS = ("rules", "base_default", "base_default_holes", "rule_findings", "overlaps", "lost_partners",
@@ -126,6 +163,7 @@ REGISTER_EVERY_S = 300          # registerDrawingSpecs on start and every 5 min 
 REGISTER_RETRY_S = 60           # after a failed registration
 DOWNLOAD_TIMEOUT_S = 120
 DRAWSET_TIMEOUT_S = 600         # the portal fails a running job after 15 min; leave room for upload
+PREVIEW_TIMEOUT_S = 300         # one side of a preview (two runs in one job, about 10 s each)
 CATCH_TIMEOUT_S = 180           # catch.py: about 1 s to start, 0.1 s a STEP, milliseconds a part for a catch
 UPLOAD_TIMEOUT_S = 180
 CALL_TIMEOUT_S = 60
@@ -358,7 +396,29 @@ def register_specs(portal: Portal, cfg: dict, agent: str) -> dict:
     specs = spec_catalogue(cfg)
     r = portal.call("registerDrawingSpecs", agent=agent, specs=specs)
     log.info("registered %d specs (with bodies): %s", len(specs), ", ".join(s["name"] for s in specs) or "-")
-    return r if isinstance(r, dict) else {}
+    r = r if isinstance(r, dict) else {}
+    for line, edited in refused_lines(r):
+        # one way in (decision 8): the portal made no version from this file. Said aloud when the file differs
+        # from the portal's current version (a hand edit; the mirror puts it back), quietly otherwise.
+        log.log(logging.WARNING if edited else logging.DEBUG, "%s", line)
+    return r
+
+
+def refused_lines(answer: dict) -> list[tuple[str, bool]]:
+    """[(line, edited)] for registerDrawingSpecs' `refused` list: "flat_panel: change the Base on Drawing Templates".
+    edited = the body this worker sent is not the portal's current version of that name."""
+    out = []
+    answer = answer if isinstance(answer, dict) else {}
+    sent = answer.get("sent") if isinstance(answer.get("sent"), dict) else {}
+    current = {str(t.get("name")): str(t.get("body_sha256") or "") for t in (answer.get("templates") or []) if isinstance(t, dict)}
+    for x in answer.get("refused") or []:
+        if not isinstance(x, dict) or not x.get("name"):
+            continue
+        name = str(x["name"])
+        reason = str(x.get("reason") or "not registered").strip()
+        edited = name not in sent or name not in current or str(sent[name]) != current[name]
+        out.append(("%s: %s%s" % (name, reason[:1].lower() + reason[1:], "; the file is put back" if edited else ""), edited))
+    return out
 
 
 # ----------------------------------------------------------------- template mirror
@@ -369,8 +429,9 @@ class Mirror:
     holds, per template name, the body sha the file is believed to carry: what registerDrawingSpecs hashed
     for the body this worker sent, or the version last written here. The poll answer's `templates` list
     names the current sha per template; a difference means fetch and write (the previous file kept as
-    .bak). A hand edit on the Mac still registers at the next registration and becomes current, so both
-    editors write into one history and neither overwrites the other silently."""
+    .bak). Since Drawing Templates phase 6 (decision 8) the Base has one way in: a hand edit of its file on
+    the Mac registers nothing (the portal answers `refused` and still says which sha was sent), so the
+    difference shows here and the file is written back from the portal's current version."""
 
     def __init__(self):
         self.known: dict[str, str] = {}
@@ -403,7 +464,7 @@ class Mirror:
         if os.path.exists(path):
             shutil.copyfile(path, path + ".bak")
         text = dump_yaml(v["body"], cfg)
-        header = "# Mirror of the portal's %s v%s (%s, %s). Edit here and restart the worker to register a new version,\n# or change it from a drawing's prompt under Template scope (docs/DRAWING_DIALOGUE.md §5).\n" % (
+        header = "# Mirror of the portal's %s v%s (%s, %s). Written by the drawing worker; it is changed on Drawing Templates in the portal.\n# An edit of this file makes no version and is overwritten at the next registration (docs/DRAWING_TEMPLATES.md §5.5).\n" % (
             name, v.get("version", version or "?"), v.get("origin", origin or "?"), str(v.get("created_at") or "")[:19])
         with open(path, "w", encoding="utf-8") as f:
             f.write(header + text)
@@ -424,6 +485,32 @@ class JobClosed(Exception):
 
 def safe_set_name(number: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", number).strip("_") or "drawing"
+
+
+def template_lines(tb: dict) -> list[str]:
+    """The title block's line naming the template a sheet was drawn with (decision 11): title_block.template,
+    "Side panel v2 · Base v3" or "Base v3". Absent or blank (a legacy per-part spec): no line. One line when it
+    fits the change column, else one line per " · " part, each cut to the column with its version kept."""
+    raw = (tb or {}).get("template")
+    text = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if not text:
+        return []
+    if len(text) <= TEMPLATE_LINE_MAX:
+        return [text]
+    parts = [p.strip() for p in text.split(" · ") if p.strip()]
+    return [_cut_template_part(p) for p in parts][:TEMPLATE_LINES_MAX]
+
+
+def _cut_template_part(part: str) -> str:
+    """One part of the template line cut to the column. The NAME is shortened, never the version it ends in:
+    "Adjustable shelf with pin rows v12" reads "Adjustable shelf with p… v12", so the sheet still names the version."""
+    if len(part) <= TEMPLATE_LINE_MAX:
+        return part
+    m = re.match(r"^(.*\S)\s+(v\d+)$", part)
+    if m and len(m.group(2)) + 3 <= TEMPLATE_LINE_MAX:
+        keep = TEMPLATE_LINE_MAX - len(m.group(2)) - 2      # the ellipsis and the space before the version
+        return m.group(1)[:keep].rstrip() + "… " + m.group(2)
+    return part[:TEMPLATE_LINE_MAX - 1].rstrip() + "…"
 
 
 def build_temp_spec(spec: dict, step_path: str, title_block: dict, cad_sha256: str, today: str) -> dict:
@@ -459,7 +546,7 @@ def build_temp_spec(spec: dict, step_path: str, title_block: dict, cad_sha256: s
     out["issue"] = issue
     out["date"] = date
     out["set_name"] = safe_set_name(number)
-    out["change"] = ["From CAD Rev %s · %s" % (rev, sha8), "Rendered by drawset", date]
+    out["change"] = ["From CAD Rev %s · %s" % (rev, sha8)] + template_lines(tb) + ["Rendered by drawset", date]
     # a spec's title stays what the spec says; a template takes the job's drawing title (else the
     # part name); title_block (when the spec has none) is built by drawset from title + the part's size
     return out
@@ -597,6 +684,53 @@ def _verify_reason(stdout: str) -> str:
     return fails[0] if fails else "verification failed"
 
 
+# ----------------------------------------------------------------- the two sides of a preview, as pixels
+
+# Run with the venv python (numpy, PIL): the loop itself stays standard library only. stdin = [[before, after], ...].
+# The title block's CHANGE COLUMN is masked, and nothing else of it: that column carries the line naming the
+# template, which differs between the sides by design. The rest of the block is compared: the general tolerance,
+# the scale and the sheet count are printed there and nowhere else, so a Base change to the general tolerance must
+# read as a difference. drawset.title_block draws the block 255 x 56 mm, 10 mm from the right and the bottom edge
+# of the sheet; the column is its first 37 mm (x0 .. x0 + 37); 1 mm padding for the frame lines
+# (test_worker_preview_real.py guards this copy against the engine). A template line longer than the column
+# would count as a difference, never as "no difference".
+_SHEETS_COMPARE = (
+    "import json, math, sys\n"
+    "import numpy as np\n"
+    "from PIL import Image\n"
+    "out = []\n"
+    "for i, (a, b) in enumerate(json.load(sys.stdin)):\n"
+    "    A = np.asarray(Image.open(a).convert('RGB')); B = np.asarray(Image.open(b).convert('RGB'))\n"
+    "    if A.shape != B.shape:\n"
+    "        out.append({'sheet': i + 1, 'same': False, 'differing_px': None, 'masked_px': None}); continue\n"
+    "    h, w = A.shape[:2]\n"
+    "    W = 420.0 if w > h else 297.0\n"
+    "    s = w / W\n"
+    "    x0 = max(0, int(math.floor((W - 266.0) * s))); x1 = min(w, int(math.ceil((W - 227.0) * s)))\n"
+    "    y0 = max(0, int(math.floor(h - 67.0 * s))); y1 = min(h, int(math.ceil(h - 9.0 * s)))\n"
+    "    d = (A != B).any(axis=2)\n"
+    "    inside = int(d[y0:y1, x0:x1].sum())\n"
+    "    d[y0:y1, x0:x1] = False\n"
+    "    n = int(d.sum())\n"
+    "    out.append({'sheet': i + 1, 'same': n == 0, 'differing_px': n, 'masked_px': inside})\n"
+    "sys.stdout.write(json.dumps(out))\n"
+)
+
+
+def sheets_identical(cfg: dict, before_pngs, after_pngs) -> dict:
+    """{ identical: True | False | None, sheets: [{ sheet, same, differing_px, masked_px }] }: the current side's
+    sheets against the candidate's, pixel by pixel, the title block's change column left out. None when a side has no
+    sheets (a part without a drawing, a named failure); False when the number of sheets or a sheet's size differs.
+    differing_px counts pixels outside the rectangle, masked_px those inside it."""
+    if not before_pngs or not after_pngs:
+        return {"identical": None, "sheets": []}
+    if len(before_pngs) != len(after_pngs):
+        return {"identical": False, "sheets": [], "before": len(before_pngs), "after": len(after_pngs)}
+    pairs = [[str(b), str(a)] for b, a in zip(before_pngs, after_pngs)]
+    sheets = json.loads(_venv(cfg, _SHEETS_COMPARE, [], stdin=json.dumps(pairs)))
+    return {"identical": all(s.get("same") is True for s in sheets), "sheets": sheets}
+
+
 # ----------------------------------------------------------------- one job
 
 def _present(raw) -> bool:
@@ -610,16 +744,34 @@ def _present(raw) -> bool:
 
 def claim_refusal(job: dict, mode: str) -> str | None:
     """Why a claimed job is refused before download, or None. A mode this worker
-    does not know fails at once; a sandbox job needs a spec_body and takes no patch."""
+    does not know fails at once; a sandbox job needs a spec_body and takes no patch;
+    a preview needs a candidate, a template item and a STEP."""
     if mode not in MODES:
         return "Unknown mode %s" % mode
-    # a type body (a sandbox's working copy) travels as a string with its fingerprint, to a sandbox render only
+    # a type body (a sandbox's working copy, or a type version's rules) travels as a string with its fingerprint,
+    # to a job that draws: a sandbox render, a preview, and an issue or iteration of a drawing on a type version
     if job.get("type_body") is not None:
-        if mode != "sandbox":
-            return "Only a sandbox takes a type body"
+        if mode not in TYPED_MODES:
+            return "%s takes no type body" % mode.capitalize()
         if not isinstance(job.get("type_body"), str) or not _present(job.get("type_body")) \
                 or not _present(job.get("type_body_sha256")):
             return "Type body without its fingerprint"
+    if mode == "preview":
+        cand = job.get("candidate")
+        if not isinstance(cand, dict) or not _present(cand.get("spec_body")):
+            return "Preview needs a candidate"
+        if not _present(job.get("template_item_id")):
+            return "Preview needs a template_item_id"
+        if not _present(job.get("step_url")):
+            return "Preview needs a step_url"
+        before = job.get("before")
+        if before is not None and (not isinstance(before, dict) or not _present(before.get("spec_body"))):
+            return "Preview's current side has no spec_body"
+        for side in (before, cand):
+            if side is not None and side.get("type_body") is not None and (
+                    not isinstance(side.get("type_body"), str) or not _present(side.get("type_body"))
+                    or not _present(side.get("type_body_sha256"))):
+                return "Type body without its fingerprint"
     if mode == "sandbox":
         if not _present(job.get("spec_body")):
             return "Sandbox needs a spec_body"
@@ -682,10 +834,22 @@ def claim_line(job: dict, mode: str) -> str:
         return "job %s: claimed · mode sandbox · %s · template item %s · spec %s%s · from CAD Rev %s" % (
             short, part_label(job), item, job.get("spec"),
             " + type %s" % type_sha[:8] if job.get("type_body") is not None else "", tb.get("cad_revision") or "?")
+    if mode == "preview":
+        def side_words(side) -> str:
+            if not isinstance(side, dict):
+                return "no drawing"
+            line = str((side.get("title_block") or {}).get("template") or "").strip()
+            return "%s%s%s" % (str(side.get("spec_body_sha256") or "?")[:8],
+                               " + type %s" % str(side.get("type_body_sha256") or "?")[:8] if side.get("type_body") is not None else "",
+                               " (%s)" % line if line else "")
+        return "job %s: claimed · mode preview · %s · template item %s · %s -> %s%s · from CAD Rev %s" % (
+            short, part_label(job), item, side_words(job.get("before")), side_words(job.get("candidate")),
+            " + patch" if _present(job.get("spec_patch")) else "", tb.get("cad_revision") or "?")
     number = str(tb.get("drawing_number") or "").strip()
     issue = str(tb.get("issue") or job.get("issue") or "").strip()
-    return "job %s: claimed · mode %s · %s Issue %s · %s · spec %s%s · from CAD Rev %s" % (
+    return "job %s: claimed · mode %s · %s Issue %s · %s · spec %s%s%s · from CAD Rev %s" % (
         short, mode, number or "?", issue or "?", part_label(job), job.get("spec"),
+        " + type %s" % str(job.get("type_body_sha256") or "?")[:8] if job.get("type_body") is not None else "",
         " + patch" if job.get("spec_patch") not in (None, "", "null") else "", tb.get("cad_revision") or "?")
 
 
@@ -1134,6 +1298,299 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
         return fin
 
+    # ---- preview: one row of a put-forward sandbox, both sides (DRAWING_TEMPLATES.md §5.3) ----
+    def render_once(side: str, folder: str, body: dict, type_body, title_block: dict) -> dict:
+        """One engine run for one side of a preview, everything under `folder` (<temp>/<side>/): its own temp
+        spec, its own type.json (never under specs/), its own out/ and png/. Returns { exit, summary, pdf,
+        png_dir, seconds, set_name, failure, failure_kind }. Exit 0 (drawn), 3 (drawn, verification failed) and
+        4 (a named failure before any sheet) are returned, never raised. A crash, a timeout, an exit 4 without
+        its reason or an engine that echoes another type fingerprint than the one written fail the job."""
+        spec_name = str(job.get("spec") or "").strip()
+        if not spec_name or spec_name != os.path.basename(spec_name) or spec_name.startswith("."):
+            raise StepFailed("job carries no valid spec name")
+        os.makedirs(folder, exist_ok=True)
+        type_path = type_sha = None
+        if type_body is not None:
+            if not isinstance(type_body, str):
+                raise StepFailed("type body is not a string")
+            try:
+                parsed_type = json.loads(type_body)
+            except ValueError as exc:
+                raise StepFailed("type body is not JSON: %s" % exc)
+            if not isinstance(parsed_type, dict):
+                raise StepFailed("type body is not a JSON object")
+            type_sha = sha256_text(type_body)
+            type_path = os.path.join(folder, TYPE_BODY_FILE)
+            specs_real = os.path.realpath(specs_dir(cfg))
+            if os.path.commonpath([os.path.realpath(type_path), specs_real]) == specs_real:
+                raise StepFailed("a type body is never written under specs/")
+            with open(type_path, "wb") as f:
+                f.write(type_body.encode("utf-8"))      # byte for byte, as received
+        today = datetime.date.today().isoformat()
+        temp = build_temp_spec(body, st["step_path"], title_block, st["step_sha256"], today)
+        temp.pop("patch", None)             # the body must not smuggle one; the job's patch is the only patch
+        if st.get("patch") is not None:
+            temp["patch"] = st["patch"]     # the drawing's own patch, the same on both sides
+        temp_path = os.path.join(folder, (safe_set_name(spec_name) or "spec") + ".yaml")
+        with open(temp_path, "w", encoding="utf-8") as f:
+            f.write(dump_yaml(temp, cfg))
+        out_dir = os.path.join(folder, "out")
+        png_dir = os.path.join(folder, "png")
+        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(png_dir, exist_ok=True)
+        run = [cfg["python"], "drawset.py", temp_path, "--out", out_dir, "--png", png_dir]
+        if type_path:
+            run += ["--type", type_path]
+        log.info("job %s: %s: %s (cwd %s)", short, side, " ".join(run), cfg["drawset_dir"])
+        t0 = time.time()
+        try:
+            proc = subprocess.run(run, cwd=cfg["drawset_dir"], capture_output=True, text=True, timeout=PREVIEW_TIMEOUT_S,
+                                  start_new_session=True)
+        except subprocess.TimeoutExpired:
+            raise StepFailed("%s: drawset did not finish within %d s" % (side, PREVIEW_TIMEOUT_S))
+        seconds = time.time() - t0
+        stdout, stderr = proc.stdout or "", proc.stderr or ""
+        with open(os.path.join(folder, "drawset.stdout.txt"), "w", encoding="utf-8") as f:
+            f.write(stdout)
+        with open(os.path.join(folder, "drawset.stderr.txt"), "w", encoding="utf-8") as f:
+            f.write(stderr)
+        log.debug("job %s: %s: drawset stdout\n%s", short, side, stdout)
+        if stderr.strip():
+            log.debug("job %s: %s: drawset stderr\n%s", short, side, stderr)
+        summary = _parse_summary(stdout)
+        if proc.returncode not in (0, 3, 4):
+            raise StepFailed("%s: drawset exit %d: %s" % (side, proc.returncode, _tail(stderr or stdout)))
+        failure = str(summary.get("failure") or "").strip() if isinstance(summary, dict) else ""
+        if proc.returncode == 4 and not failure:
+            raise StepFailed("%s: drawset exit 4: %s" % (side, _tail(stderr or stdout)))
+        if not isinstance(summary, dict):
+            raise StepFailed("%s: drawset printed no DRAWSET_SUMMARY; update the drawset folder" % side)
+        if type_sha is not None and str(summary.get("type_body_sha256") or "").lower() != type_sha:
+            # the only proof this side's rules reached the engine: its own hash of the file it read
+            raise StepFailed("%s: the engine drew another type body" % side)
+        out = {"exit": proc.returncode, "summary": summary, "pdf": None, "png_dir": png_dir, "seconds": seconds,
+               "set_name": temp["set_name"], "failure": failure or None,
+               "failure_kind": summary.get("failure_kind") if failure else None}
+        if proc.returncode == 4:
+            return out
+        pdf = None
+        for line in stdout.splitlines():
+            if line.startswith("PDF:"):
+                pdf = line[4:].strip()
+                break
+        if not pdf:
+            pdf = os.path.join(out_dir, "VALCYRA_Rev%s_%s.pdf" % (temp["issue"], temp["set_name"]))
+        if not os.path.exists(pdf):
+            raise StepFailed("%s: drawset produced no PDF: %s" % (side, _tail(stdout)))
+        out["pdf"] = pdf
+        return out
+
+    def run_preview_job() -> dict:
+        """download -> render (the current side when the row has a drawing, then the candidate; the same STEP
+        bytes and the same patch) -> verify (per side; the sheets compared with the title block masked) ->
+        upload (whatever the verdict; nothing from a side that was not drawn) -> finishDrawingRender with both
+        sides. A failed verify and a named failure are results. Never docUploadUrl; nothing under specs/."""
+        sides = [("before", job["before"])] if isinstance(job.get("before"), dict) else []
+        sides.append(("candidate", job["candidate"]))
+        runs: dict = {}
+
+        def drew(r) -> bool:
+            return r is not None and r["exit"] != 4
+
+        def stage(key: str, body) -> None:
+            report(key, "running")
+            t0 = time.time()
+            try:
+                detail, data, ok = body()
+            except (StepFailed, JobClosed, KeyboardInterrupt):
+                raise
+            except Exception:
+                tb_text = traceback.format_exc()
+                log.error("job %s: %s raised\n%s", short, key, tb_text)
+                raise StepFailed(tb_text.strip().splitlines()[-1][:300])
+            report(key, "passed" if ok else "failed", detail, data)
+            if ok:
+                log.info("job %s: %s passed in %.1f s — %s", short, key, time.time() - t0, detail)
+            else:
+                log.warning("job %s: %s failed in %.1f s — %s; a preview goes on", short, key, time.time() - t0, detail)
+
+        def preview_download():
+            detail, data = step_download()
+            return detail, data, True
+
+        def preview_render():
+            patch, patch_sha = job_json(job, "spec_patch", "patch_sha256")
+            if patch is not None and not isinstance(patch, dict):
+                raise StepFailed("spec_patch is not a JSON object")
+            st["patch"], st["patch_sha256"] = patch, patch_sha
+            words, data = [], {"patch": patch is not None}
+            for name, sd in sides:
+                body, body_sha = job_json(sd, "spec_body", "spec_body_sha256")
+                if not isinstance(body, dict):
+                    raise StepFailed("%s: spec_body is not a JSON object" % name)
+                type_body = sd.get("type_body")
+                type_sha = None
+                if type_body is not None:
+                    if not isinstance(type_body, str):
+                        raise StepFailed("type body is not a string")
+                    type_sha = sha256_text(type_body)
+                    if type_sha != str(sd.get("type_body_sha256") or "").strip().lower():
+                        raise StepFailed("type body differs from its fingerprint")
+                r = render_once(name, os.path.join(tmp, name), body, type_body, sd.get("title_block") or {})
+                r.update({"spec_body_sha256": body_sha, "type_body_sha256": type_sha, "patch_sha256": patch_sha})
+                runs[name] = r
+                words.append("%s %.0f s" % (name, r["seconds"]) if drew(r) else "%s not drawn: %s" % (name, r["failure"]))
+                data[name] = {"exit": r["exit"], "seconds": round(r["seconds"], 1), "spec_body_sha256": body_sha,
+                              "type_body_sha256": type_sha, "failure": r["failure"]}
+            return " · ".join(words), data, drew(runs["candidate"])
+
+        def verify_side(name: str, r: dict) -> None:
+            summary = r["summary"]
+            if not drew(r):
+                r["verify_ok"], r["reason"] = False, r["failure"]
+                return
+            if r["exit"] == 3 or not summary.get("pass") or summary.get("regression") == "FAIL":
+                r["verify_ok"], r["reason"] = False, _summary_reason(summary)
+            elif summary.get("regression") != "OK":
+                raise StepFailed("%s: no regression verdict in the summary" % name)
+            else:
+                r["verify_ok"], r["reason"] = True, None
+            sidecar = r["pdf"] + ".sources.json"
+            if not os.path.exists(sidecar):
+                raise StepFailed("%s: no sources sidecar: %s" % (name, os.path.basename(sidecar)))
+            with open(sidecar, encoding="utf-8") as f:
+                src = json.load(f)
+            dl = str(src.get("dimension_list_sha256") or "")
+            if not dl:
+                raise StepFailed("%s: sidecar has no dimension_list_sha256" % name)
+            steps = src.get("steps") or []
+            shas = [str(s.get("sha256") or "").lower() for s in steps]
+            if len(steps) != 1 or shas[0] != st["step_sha256"]:
+                raise StepFailed("%s: sidecar STEP sha differs from the registry" % name)
+            r["dimension_list_sha256"] = dl
+            r["geometry_sha256"] = str(src.get("geometry_sha256") or "") or None
+            r["local"] = local_artifacts(summary, r["pdf"], r["set_name"], r["png_dir"])
+            missing = [k for k in ("dimensions", "entities") if not r["local"].get(k)]
+            if missing:
+                raise StepFailed("%s: drawset wrote no %s sidecar beside the PDF; update the drawset folder" % (name, " / ".join(missing)))
+            if not r["local"]["pngs"]:
+                raise StepFailed("%s: drawset wrote no sheet PNGs in the --png folder" % name)
+
+        def preview_verify():
+            for name, _ in sides:
+                verify_side(name, runs[name])
+            cand, before = runs["candidate"], runs.get("before")
+            compare, geometry = {"identical": None, "sheets": []}, None
+            if drew(before) and drew(cand):
+                try:
+                    compare = sheets_identical(cfg, before["local"]["pngs"], cand["local"]["pngs"])
+                except Exception as exc:
+                    raise StepFailed("the sheets could not be compared: %s" % exc)
+                if before.get("geometry_sha256") and cand.get("geometry_sha256"):
+                    geometry = before["geometry_sha256"] == cand["geometry_sha256"]
+            st["compare"], st["geometry_same"] = compare, geometry
+            data = {"verify_ok": bool(cand.get("verify_ok")), "sheets_identical": compare["identical"], "geometry_same": geometry,
+                    "dimension_list_sha256": cand.get("dimension_list_sha256"),
+                    "before_dimension_list_sha256": before.get("dimension_list_sha256") if before else None,
+                    "pngs": len(cand["local"]["pngs"]) if drew(cand) else 0}
+            if not cand.get("verify_ok"):
+                return cand.get("reason") or "verification failed", data, False
+            differ = [s for s in compare["sheets"] if not s.get("same")]
+            sheets = {True: " · sheets identical", None: ""}.get(
+                compare["identical"], " · sheets differ (%d of %d)" % (len(differ), len(compare["sheets"])) if compare["sheets"]
+                else " · %s -> %s sheets" % (compare.get("before"), compare.get("after")))
+            same_rows = before is not None and before.get("dimension_list_sha256") == cand["dimension_list_sha256"]
+            return ("PASS · dimension list %s%s%s · %d PNG" % (
+                cand["dimension_list_sha256"][:8], " (as the current)" if same_rows else "", sheets, len(cand["local"]["pngs"])),
+                data, True)
+
+        def preview_upload():
+            cand, before = runs["candidate"], runs.get("before")
+            art: dict = {"before": None, "candidate": {"pdf": None, "pngs": [], "dimensions": None, "entities": None}}
+            n = 0
+            if drew(cand):
+                local = cand["local"]
+                st["pdf_sha256"] = sha256_of(local["pdf"])
+                art["candidate"]["pdf"] = upload_artifact(PREVIEW_PDF, local["pdf"], "application/pdf")
+                for p in local["pngs"]:
+                    art["candidate"]["pngs"].append(upload_artifact(os.path.basename(p), p, "image/png"))
+                art["candidate"]["dimensions"] = upload_artifact("dimensions.json", local["dimensions"], "application/json")
+                art["candidate"]["entities"] = upload_artifact("entities.json", local["entities"], "application/json")
+                n += 3 + len(local["pngs"])
+            if before is not None:
+                art["before"] = {"pngs": [], "dimensions": None}
+                if drew(before):
+                    local = before["local"]
+                    for p in local["pngs"]:
+                        art["before"]["pngs"].append(upload_artifact("before_" + os.path.basename(p), p, "image/png"))
+                    art["before"]["dimensions"] = upload_artifact("before_dimensions.json", local["dimensions"], "application/json")
+                    n += 1 + len(local["pngs"])
+            st["artifacts"] = art
+            return ("%d files under renders/%s · candidate %d PNG%s" % (
+                n, short, len(art["candidate"]["pngs"]),
+                " · current %d PNG" % len(art["before"]["pngs"]) if art["before"] is not None else ""),
+                {"artifacts": art, "mode": mode}, True)
+
+        def side_result(r):
+            """What finishDrawingRender carries for one side; every key present whatever the exit."""
+            if r is None:
+                return None
+            sm = r["summary"] if isinstance(r["summary"], dict) else {}
+            drawn = drew(r)
+            out = {
+                "exit": r["exit"], "verify_ok": bool(r.get("verify_ok")), "failure": r.get("failure"),
+                "failure_kind": r.get("failure_kind"), "reason": r.get("reason"),
+                "spec_body_sha256": r.get("spec_body_sha256"), "type_body_sha256": r.get("type_body_sha256"),
+                "patch_sha256": r.get("patch_sha256"),
+                "dimension_list_sha256": r.get("dimension_list_sha256"), "geometry_sha256": r.get("geometry_sha256"),
+                "sheets": (sm["sheets"] if isinstance(sm.get("sheets"), int) else len(r["local"]["pngs"])) if drawn else None,
+                "n": (sm.get("round_trip") or {}).get("n") if drawn else None,
+                "verify": {"round_trip": sm.get("round_trip"), "completeness_missing": sm.get("completeness_missing"),
+                           "wall_flags": sm.get("wall_flags"), "regression": sm.get("regression")} if drawn else None,
+                "unmatched_overrides": list(sm.get("unmatched_overrides") or []),
+                "unmatched_rules": list(sm.get("unmatched_rules") or []),
+                "unlinked_rows": sm.get("unlinked_rows") if drawn else None,
+                "seconds": round(r["seconds"], 1),
+            }
+            for k in RULE_SUMMARY_KEYS:
+                out[k] = sm.get(k)
+            out["misprints"] = list(sm.get("misprints") or [])
+            return out
+
+        stage("download", preview_download)
+        stage("render", preview_render)
+        stage("verify", preview_verify)
+        cand, before = runs["candidate"], runs.get("before")
+        if drew(cand) or drew(before):
+            stage("upload", preview_upload)
+        else:
+            report("upload", "skipped", "nothing was drawn")
+            st["artifacts"] = {"before": {"pngs": [], "dimensions": None} if before is not None else None,
+                               "candidate": {"pdf": None, "pngs": [], "dimensions": None, "entities": None}}
+        result = {
+            "mode": "preview", "drawset_version": drawset_version(cfg), "source_sha256": st["want_sha"],
+            "verify_ok": bool(cand.get("verify_ok")),
+            "sheets_identical": st["compare"]["identical"], "sheets_compare": st["compare"]["sheets"],
+            "geometry_same": st["geometry_same"],
+            "spec_body_sha256": cand.get("spec_body_sha256"), "type_body_sha256": cand.get("type_body_sha256"),
+            "patch_sha256": cand.get("patch_sha256"),
+            "before": side_result(before), "candidate": side_result(cand), "artifacts": st["artifacts"],
+        }
+        fin = portal.call("finishDrawingRender", job_id=job_id, source_sha256=st["want_sha"],
+                          storage_path=st["artifacts"]["candidate"]["pdf"], file_name=PREVIEW_PDF,
+                          sha256=st.get("pdf_sha256") if drew(cand) else None, result=result)
+        j = fin.get("job") if isinstance(fin, dict) else None
+        if j and j.get("status") != "done":
+            log.error("job %s: the portal did not accept the preview — %s; files kept in %s",
+                      short, j.get("error") or j.get("status"), tmp)
+            return fin
+        verdict = "not drawn: %s" % cand["failure"] if not drew(cand) else "PASS" if cand.get("verify_ok") else "FAIL: %s" % cand.get("reason")
+        log.info("job %s: done — preview for template item %s · %s%s; no drawing written", short,
+                 str(job.get("template_item_id") or "?")[:8], verdict,
+                 "" if st["compare"]["identical"] is None else " · sheets %s" % ("identical" if st["compare"]["identical"] else "differ"))
+        shutil.rmtree(tmp, ignore_errors=True)
+        return fin
+
     bodies = {"download": step_download, "render": step_render, "verify": step_verify, "upload": step_upload}
 
     def finish_error(error: str) -> None:
@@ -1174,6 +1631,8 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
     try:
         if mode in TEMPLATE_MODES:
             return run_template_job()
+        if mode == "preview":
+            return run_preview_job()
         for key in STEPS:
             report(key, "running")
             t0 = time.time()

@@ -64,11 +64,13 @@ test("every sandbox write checks rev before writing and writes through the guard
     const write = b.indexOf("await writeSandbox(tdb, row, {");
     assert.ok(write > check, `${a} writes before the rev check (or not through writeSandbox)`);
     assert.match(b, /if \(!next\) return sandboxConflict\(await loadSandbox\(tdb, row\.id\)\);/, `${a} ignores a lost race`);
-    assert.match(b, /if \(row\.state !== "sandbox"\) return json\(\{ error: `Sandbox is \$\{row\.state\}` \}, 409\);/, `${a} writes a closed sandbox`);
+    assert.match(b, /if \(!SANDBOX_OPEN\.includes\(row\.state\)\) return json\(\{ error: sandboxStateRefusal\(row\.state\) \}, 409\);/, `${a} writes a closed sandbox`);
   }
   const ws = between("async function writeSandbox(", "/** The sandbox row by id");
   assert.match(ws, /rev: row\.rev \+ 1/);
-  assert.match(ws, /\.eq\("id", row\.id\)\.eq\("rev", row\.rev\)\.eq\("state", "sandbox"\)/, "the update is not guarded by rev and state");
+  // Phase 6: a sandbox is written in play and while put forward (SANDBOX_OPEN), unless the caller narrows it.
+  assert.match(ws, /states: string\[\] = SANDBOX_OPEN/);
+  assert.match(ws, /\.eq\("id", row\.id\)\.eq\("rev", row\.rev\)\.in\("state", states\)/, "the update is not guarded by rev and state");
   const conflict = between("function sandboxConflict(", "/** Write a sandbox guarded");
   assert.match(conflict, /rev: row\?\.rev \?\? null \}, 409\)/, "the 409 does not carry the row's rev");
 });
@@ -92,25 +94,30 @@ test("remove: the rest replayed from start_body; a broken replay refuses and nam
 
 test("create starts from emptyRuleBody; discard cancels queued items; the type page lists sandboxes", () => {
   const c = block("createDrawingTemplateSandbox");
-  assert.match(c, /const start = emptyRuleBody\(\);/);
-  assert.match(c, /start_body: start, operations: \[\], body: start/);
+  // Phase 6: from the type's current version when it has one, else from no rules; a seed adds its operations.
+  assert.match(c, /const start = typeCurrent \? normaliseRuleBody\(typeCurrent\.body\) : emptyRuleBody\(\);/);
+  assert.match(c, /start_body: start, operations, body: seeded, body_sha256: await canonicalSha\(seeded\),/);
   assert.match(c, /created_by_label: actorLabel\(session\)/);
   const d = block("discardDrawingTemplateChange");
   assert.match(d, /writeSandbox\(tdb, row, \{ state: "discarded" \}\)/);
-  assert.match(d, /update\(\{ status: "cancelled"[\s\S]*?\.eq\("change_id", row\.id\)\.eq\("status", "queued"\)/);
-  assert.match(d, /return json\(\{ ok: true \}\);/);
+  // Queued items, and since phase 6 the one the worker is drawing (its job is failed first: no file is left behind).
+  assert.match(d, /update\(\{ status: "cancelled"[\s\S]*?\.eq\("change_id", row\.id\)\.in\("status", \["queued", "running"\]\)/);
+  assert.match(d, /return json\(\{ ok: true, renders \}\);/);
   const g = block("getDrawingTemplate");
-  assert.match(g, /\.eq\("state", "sandbox"\)\.order\("created_at", \{ ascending: false \}\)/);
-  assert.match(g, /sandboxes, edges: describeEdges\(DEFAULT_EDGES\), rules: \[\]/);
+  // Phase 6: the sandboxes in play and put forward; the type's saved rules in words (none before its first version).
+  assert.match(g, /\.in\("state", SANDBOX_OPEN\)\.order\("created_at", \{ ascending: false \}\)/);
+  assert.match(g, /let edges: any = describeEdges\(DEFAULT_EDGES\);/);
+  assert.match(g, /return json\(\{ level: "type", base: base\.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band \}\);/);
 });
 
 test("getDrawingTemplateSandbox answers sandbox, part_type, parts, catch and marks", () => {
   const b = block("getDrawingTemplateSandbox");
   // phase 5 added renders and saved beside the five (tests/drawing-templates-phase5-api.test.mjs)
-  assert.match(b, /return json\(\{ sandbox, part_type, parts, catch: caught, marks: marks \|\| \[\], renders, saved \}\);/);
+  assert.match(b, /return json\(\{ sandbox, part_type, parts, catch: caught, marks: marks \|\| \[\], renders, saved, counts \}\);/);
   assert.match(b, /loadSandboxParts\(tdb, part_type, sandbox\.try_component_ids\)/);
   const view = between("function sandboxView(", "/** The 409 every sandbox write");
-  assert.match(view, /changes: describeRuleOps\(row\.start_body, operations\)/);
+  // Phase 6: a Base sandbox words its own operations; a type's as before.
+  assert.match(view, /changes: isBase \? describeBaseOps\(row\.start_body, operations\) : describeRuleOps\(row\.start_body, operations\),/);
   const parts = between("async function loadSandboxParts(", "/** Queue a `features` item");
   assert.match(parts, /eq\("status", "released"\)/, "the parts take unreleased CAD");
   assert.match(parts, /eq\("format", "step"\)/);
@@ -120,7 +127,7 @@ test("getDrawingTemplateSandbox answers sandbox, part_type, parts, catch and mar
 
 test("the catch request: a sandbox only; features queued first; an older queued catch replaced", () => {
   const b = block("requestDrawingTemplateCatch");
-  assert.match(b, /if \(row\.state !== "sandbox"\) return json\(\{ error: `Sandbox is \$\{row\.state\}` \}, 409\);/);
+  assert.match(b, /if \(!SANDBOX_OPEN\.includes\(row\.state\)\) return json\(\{ error: sandboxStateRefusal\(row\.state\) \}, 409\);/);
   const feats = b.indexOf("queueFeatureItems(tdb, session, parts)");
   const ins = b.indexOf('purpose: "catch"');
   assert.ok(feats > 0 && feats < ins, "features are not queued ahead of the catch");
@@ -330,12 +337,12 @@ test("apply: marks are stored before the guarded write and taken out again when 
   assert.ok(undo > write && undo < lost, "a lost write leaves its marks behind");
   assert.match(b, /if \(mErr\) return json\(\{ error: `Marks not saved: \$\{mErr\.message\}` \}, 500\);/);
   assert.ok(b.indexOf("Marks not saved") < write, "a marks failure is answered after the sandbox was written");
-  assert.ok(!/Marks not saved[^\n]*sandbox: sandboxView/.test(b), "a failed apply still answers a sandbox");
+  assert.ok(!/Marks not saved[^\n]*sandbox: /.test(b), "a failed apply still answers a sandbox");
 });
 
 test("apply and remove answer the sandbox's marks beside the sandbox, read as the page read does", () => {
   for (const a of ["applyDrawingTemplateOps", "removeDrawingTemplateOp"]) {
-    assert.match(block(a), /return json\(\{ sandbox: sandboxView\(next\), marks: await loadSandboxMarks\(tdb, row\.id\) \}\);/, `${a} does not answer marks`);
+    assert.match(block(a), /return json\(\{ sandbox: await sandboxAnswer\(tdb, next\), marks: await loadSandboxMarks\(tdb, row\.id\) \}\);/, `${a} does not answer marks`);
   }
   const r = block("removeDrawingTemplateOp");
   assert.ok(r.indexOf('.delete().in("id", gone)') < r.indexOf("marks: await loadSandboxMarks"), "remove reads the marks before dropping the dead ones");

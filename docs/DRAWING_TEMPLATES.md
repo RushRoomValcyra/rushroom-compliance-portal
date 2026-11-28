@@ -5,8 +5,10 @@ is built and live (0070, v476). Phase 2 (rules he can see: sandboxes, rules by h
 the catch as rings and counts) is live (0071, v477). Phase 3 (Engine I: the resolution pass, the
 adapter, composition) is built 2026-11-28 in fusion_scripts (1b31ff9). Phase 4 (Engine II: the sheet
 draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185), grooves excepted. Phase 5 (the
-sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is built 2026-11-28 in the portal and the
-worker (0072, v478), not yet deployed; phases 6-9 are not built.** It
+sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is live (0072, v478). Phase 6 (Decide
+and Save: the preview, Save, versions for types, History with Proof and Restore, a change to the Base, one
+way in, the title block line) is built 2026-11-28 in the portal and the worker (0073, v479), not yet
+deployed; phases 7-9 are not built.** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -135,6 +137,167 @@ rows. The drawing page reads patch content from `head`, never from a dead tail.
 the sandbox reads select `base_version_id`, and without the column every sandbox answers
 "Sandbox not found". Then portal-ai (the handler reads the same core), the frontend (v478), and
 a restart of the drawing worker so it runs the new `worker.py`.
+
+**As built in phase 6 (portal 0073 and v479, worker; the engine is unchanged at bfe9185). Built
+2026-11-28, not deployed: 0073 has never been applied and `drawing_template_save` has never run.**
+Where it differs from the text below, this block is what the code does.
+(1) **States.** sandbox → put forward → saved | discarded. Decide is refused with its reason while
+the sandbox is Behind, while another sandbox of the same rule set is put forward (a unique
+index), and while a Base sandbox and a type sandbox would both be put forward (no index: read
+again after the write, and the later of two that crossed returns to play). The reason is on
+every sandbox answer, so the button says it on hover before it is pressed. **Operations are
+admitted while put forward** (live proof 15 needs it): a write that moves the working copy
+cancels the preview rows still queued, the rows already drawn read stale, the table is muted,
+Save answers 409 and Preview again stands in its place. Back to sandbox keeps the record; the
+last preview is not shown in play, and Decide shows it again without drawing anew while nothing
+changed.
+(2) **Rows.** No new table (35 stay): a preview row is a `drawing_template_items` row of purpose
+`preview`. A type's rows: every drawing of a part of the type, then every part of the type with
+a released STEP and no drawing. A drawing still on a one-part per-part spec (Side Panel Left
+today) is a row of its TYPE's preview, its current sheets beside what the type would draw (M5's
+evidence), and is left out of a Base preview: the Base does not reach it. A two-part set is
+Skipped. Skip reasons, as printed: "No issue", "No template recorded on Issue B", "CAD file of
+Issue B is gone", "CAD file changed since Issue B", "Two-part set", "No CAD"; the pump adds
+"The sandbox changed after the preview was asked", "The drawing changed after the preview was
+asked" and "The CAD file changed after the preview was asked". A row is fresh only for the
+seven things it was drawn from: the working copy, the Base version, the type's version (a Base
+change), the version the drawing is on, the drawing's issue, its patch, the STEP bytes. Twelve
+rows or fewer are queued by Decide itself; above that the page asks (the time on the button,
+ticks: every row for a type, the stratified sample for the Base) and a sample is stored on the
+sandbox.
+(3) **The worker (`run_preview_job`).** One job is one row. The current side is drawn first
+(when the row has a drawing), then the candidate, both from the one downloaded STEP and the one
+patch, each in its own folder with its own temp spec and type file, never under `specs/`. Exit
+0, 3 and 4 are results; a crash, a timeout (300 s a side), a wrong fingerprint echo or a sheet
+compare that cannot run fail the job. A failed verify is reported and the job goes on to upload
+the candidate's PDF, sheets, dimension list and entities, and the current side's sheets and
+list. `sheets_identical` compares every sheet with the title block's change column masked (the
+first 37 mm of the 255 × 56 mm block, where the template line is printed) and the rest of the
+block compared, so a Base change to the general tolerance, which moves that one cell and no
+dimension row, reads as a difference: none without a current side or after a named failure,
+false when the sheet counts or sizes differ. **`geometry_same` is "the same numbers of the same
+kinds", not "the same part"**: a hole measured from another edge moves it; the page never prints
+it. **`--no-regression` is not built** (§5.3 names it): measured, it saves about 1 s of 20 s a
+row, and an uncommitted engine edit stamps `-dirty` on every live job.
+(4) **The stored summary and Effect.** `previewSummary` stores a compact summary per row
+(verdict, counts, sheets and rows before → after, per rule id · level · count · at least, new
+unmatched rules and overrides, wall flags before → after, what the drawing keeps, the
+fingerprint); the engine's whole answer for both sides stays on the job. Effect is worded on the
+server per rule (`ruleEffects`, `shadowedBy`, `effectWords` in the rules core): "Lower pair: 4
+now c/c", "takes 0", the engine's finding under the rule it names, the rest of the diff, "4
+moved", "3 → 4 sheets", "base default 22", "1 unmatched", "+35 wall flags", "kept by this
+drawing 1" with the values on hover. "No difference" is `sheets_identical` true and equal
+dimension lists, said of a drawing only: a part without a drawing has one side and is neither
+"No difference" nor "Changed" (it counts under No drawing).
+(5) **Save.** Steps 1 to 3 of §5.4 are one pure function over facts read fresh (`saveChecks`):
+the content rebuilt from the starting version and the operations must be the previewed one; the
+rule set's pointer, and for a type the Base it was proved on, must not have moved (409 "Preview
+again" with which one); content equal to the current version answers "No change" (so does a
+first version with no rule and no edge setting); a row still drawn refuses; at least one fresh
+row unless there is none to draw (no row, or every row one the register stops: no issue, a
+two-part set, a CAD file that moved; such a Save goes through the Confirm row, "0 of N
+previewed"). A torn finish (the job closed, its row still "running") is closed as failed by the
+next poll or preview read, so the row is offered again. Step 4 is ONE database function, `drawing_template_save`
+(0073): the version rows, the catalogue pointers guarded on what the server read, and the
+sandbox's state, in one transaction; then the audit row `drawing_template_saved`. Every Save of
+an organisation is serialised there on the Base's catalogue row: a type Save is refused when
+the Base moved under it, a Base Save when a type that has a version is missing from its
+fan-out, and either when a sandbox of the other level is put forward. Decide is one database
+function too (`drawing_template_decide`, under the organisation's advisory lock), so two
+Decides cannot cross. The version
+records who saved, the request, the sandbox and the coverage ("3 of 3 · 2 drawings · 1 part
+without a drawing", the confirm reasons, drafts and released counts). The Confirm row (the
+type's name, or `Base`, typed exactly) appears for: a row that fails, not every row previewed
+(a Skipped row counts as not previewed), a rule that takes nothing anywhere, a catch that
+differs from what was drawn. **Step 5 (the carry on the drawing a sandbox came from) is not
+built**: To sandbox is phase 8; after a Save no drawing has moved. Discard removes the
+sandbox's render files (its own and its preview's) and keeps the row; a row the worker is
+drawing at that moment has its job failed first ("the sandbox was discarded"), no upload URL is
+given for a discarded sandbox, and a finish that arrives anyway sweeps the folder. One object
+uploaded on a URL issued just before Discard, by a worker that then stops without calling
+finish, can still be left: not closed.
+(6) **Versions for types.** A type's first Save creates its catalogue row (name = the type's
+key, or the key suffixed `_2` … when the catalogue or a stored version already bears that name:
+a Mac file named like the type, the Base's own name; title = its name, portal-owned, so the
+worker's registration never deletes it and never mirrors it to the Mac). A new part type's key
+avoids those names from the start, and a Mac file that later bears a type's name is answered
+`refused`. Current = the highest version number; the rule "one row per distinct
+content" is dropped, so two versions may hold one content. The type page shows the saved rules
+in words composed on the Base it pins (a rule the Base holds reads "from Base"). History for
+the Base and for a type: Origin in words ("Mac", "Drawing Templates", "from …X4VLYLQY",
+"restored from v1", "Base v3 → v4"), Proof = the stored coverage, reopening that preview's
+rows read only (the items of the version's sandbox at the saved content; the line above them
+is the coverage, "1 of 2 · 1 PASS · 1 not previewed", never a count over the rows stored), and **Restore vN**: a
+sandbox holding vN's content as stored, on the current Base, saved as the next number through
+Decide. Compare is `compareTemplateVersions`: the Base's lines, a line per pair, hole class and
+relation of today's form added or removed, and one line per rule and key.
+(7) **A change to the Base.** A Base sandbox (`level = 'base'`, no part type) holds the WHOLE
+Base body, never normalised. Its operations: the rule and edge operations, and of the spec
+operations only a tolerance line and the face-sheet order; every other key of the body is kept
+byte for byte. It has no Render, Try on, Compare or catch: its drawing is its preview. The
+preview is grouped by type with a line each, then No part type; Save writes the Base's next
+version and, in the same function call, the next version of every type that has one, its body
+unchanged, noted "Base v3 → v4". A type rule that overrides a Base rule the change removes is
+listed with Drop and blocks Save until dropped (empty in practice: a type cannot switch a Base
+rule off yet). The list is the server's: the preview draws each type WITHOUT those overrides
+(the body the fan-out writes), and a Save that names any other rule to drop is refused.
+(8) **One way in (decision 8).** Enforced in portal-api, so an old worker cannot reopen it: once
+the Base has a version, registration makes no Base version from the Mac's file and answers
+`refused` ("Change the Base on Drawing Templates"); the worker logs it and its mirror writes the
+portal's version back over a hand edit (the edit kept as `.bak`). From then on the Base's
+catalogue row is the portal's as well: a registration that does not name it (a file that did
+not parse, another host, an empty folder) does not delete it, and a row that is gone is made
+again at the Base's highest version. Promote at Template scope on the Base answers 409 with the
+same words, shown where the card's errors show; on a part type's rule set it answers "Change
+the part type on Drawing Templates" (closed until To sandbox, phase 8). Per-part specs
+stay Mac-owned. **A real render composes too**: when a drawing's pinned version is a type
+version, the poll sends the Base body and the type body, and finish requires the type
+fingerprint back. Nothing is on a type version yet: a new issue on a type's rule set is refused
+("Rebase moves a drawing to a part type"), and the rebase target rule is phase 8's, so **M4
+cannot run until phase 8**.
+(9) **The title block line (decision 11).** No engine change: the worker writes the line into
+the temp spec's `change` lines, under "From CAD Rev B · b5dcc866". "Side panel v2 · Base v3"
+prints on ONE line (19.6 mm in the 29 mm column, seen on a real sheet); only past 28 characters
+is it split at " · ", at most four lines, and a part too long for the column has its NAME
+shortened and its version kept ("Adjustable shelf with p… v12"). A drawing on a per-part spec prints none, so no
+legacy sheet moves. The line is in the PDF's text, not in `entities.json`.
+(10) **`legacyToRules` (§9 M3).** Pure and repeatable (ids from the content): a pair → a "can
+be" c/c rule; a hole class → a rule on that Ø with its callout name and tolerances (a class in
+an edge seeds two rules, one per edge across its axis: a class names an axis, a rule one edge;
+face or edge is decided by the part's thickness axis, the model letter no edge word lies on,
+never by the letter Z); "from the top within n" → a rule from the edge that is not the up
+datum; a CTQ → a rule with the relation; an edge band by model side → the band by edge word
+(`set_edge_band`, new). Listed and not carried: a class at one coordinate, the inside face,
+edge names, a pair about another hole, the edge half of a pair that does not say "in a face",
+tolerance lines, variant tables, any key of a row or of the source that no rule says, and
+every hole class and side when the part's edges are not known. A new type sandbox can be seeded **From** one of the type's drawings (its accepted
+patch) or a per-part spec; what was not carried is listed under the changes.
+(11) **Measured, and it changes M3.** Side Panel Left Rev B, Base + its patch against Base + the
+seeded type + its patch: 10 rows differ, none added or lost. Eight c/c rows gain the Base
+tolerance (none → ±0.2) and the two Ø2 in the top edge swap 5 ↔ 13. The seed against an EMPTY
+type body gives equal lists and identical sheets, so it is composing itself, not the seed. **M3
+will not read "No difference" on a drawing that has c/c rows or edge holes** as the engine
+stands.
+(12) **What was run.** The pure helpers by unit tests; portal-api's actions end to end under
+node on an in-memory database with the worker stood in for (Decide, the pump, finish, Save with
+confirm and conflict, an edit after a preview, Restore, both seeds, a Base change with fan-out,
+one way in, a render on a type version); the worker's branches on a fake engine and nine real
+renders on Left Rev B and Shared Rev F with the real pixel compare; `proofs/run.py` unchanged
+(44 cases, 11 catch proofs, 29 plan proofs); the page's own code run under node on a stand-in
+DOM against that same portal-api, and looked at in a browser on canned answers; after the
+review, one scenario a guard on the same in-memory database (a registration that omits the
+Base, a type named like a Mac file, an all-Skipped preview, a drop list not the server's, 1,200
+parts behind a 1,000-row cap, crossed Decides and Saves, Discard under a running row, a torn
+finish, a sampled Proof) and a real render with only the general tolerance changed. **Not run:**
+0073 on any database (the test's Save and Decide are copies of the functions in JavaScript; no
+CHECK, no foreign key, no lock: the FOR SHARE / FOR UPDATE on the Base row, the advisory lock
+and the ON DELETE SET NULL of a preview row's patch are read only), a preview through the real portal and the real worker together, a real issue or
+iterate render with a type body, a landscape sheet through the mask, any live proof, M1-M4.
+(13) **Deploy order.** `supabase db push` (0073) before `portal-api`, or every sandbox read
+fails on the new columns; `portal-ai`, `portal-cellar`, `portal-api` (`_shared/` changed);
+restart the drawing worker before the first Decide (until then a row fails with "The worker is
+from before previews; restart the worker", and no sheet prints the template line); merge to
+main (v479).
 
 Short names used below: DD = DYNAMIC_DRAWINGS.md, DLG = DRAWING_DIALOGUE.md, UX =
 DRAWINGS_TAB_UX.md. "The engine" is drawset.py with the worker on the Mac.
@@ -901,8 +1064,8 @@ the stored list: the stored one may come from another engine version, and a prev
 blames the template for an engine change will not be believed again. Cost about 22 s a drawing,
 12 s a part without one, serial.
 
-**`sheets_identical`.** The job compares the two runs' sheet images with the title block
-rectangle masked and stores the answer per row. "No difference" in M3 and M4, and "nothing to
+**`sheets_identical`.** The job compares the two runs' sheet images with the title block's
+change column masked (the template line; the rest of the block is compared) and stores the answer per row. "No difference" in M3 and M4, and "nothing to
 do" in §7, rest on it together with the dimension list: the list cannot see a dimension line
 that moved.
 
@@ -1085,8 +1248,8 @@ byte-identical PDFs are not a test the engine can pass even against itself. Two 
 compared instead. (1) The fingerprint of the dimension list (`dl`: sheet, feature, kind, value,
 text, tolerance, view), which the 32 pinned proof cases use. (2) **The sheet images**, because
 `dl` cannot see a dimension line that moved: `proofs/run.py` stores a fingerprint of every
-sheet's PNG per case, and a preview compares the two runs' PNGs with the title block rectangle
-masked (§5.3). A critic's two runs of `left_revB` gave byte-identical PNGs; confirming that on
+sheet's PNG per case, and a preview compares the two runs' PNGs with the title block's change
+column masked (§5.3). A critic's two runs of `left_revB` gave byte-identical PNGs; confirming that on
 all 32 cases is the first act of M0. **Acceptance for every step below: the same `dl`, the same
 row count, the same verify result, and the same sheet images outside the title block line**
 (which changes by decision 11).
@@ -1289,7 +1452,7 @@ the other.
 | 3 Engine I | the resolution pass with the adapter; composition and the three-level order | 6 | as phase 2 (no screen) | no pin and no sheet image moves; Left and Right under one type body give the same list apart from face names |
 | 4 Engine II | per-group datum; the top-edge stub; thickness datum; c/c direction, pairs before bands, "shall be"; tolerance per rule and its check; the verification mirrors; relations; the layout guard; new proof cases | 14.5 | as phase 2 (no screen) | each new behaviour pinned; a constructed STEP with one hole at 31.5 fails "shall be c/c 32"; two datums on one panel as a sheet |
 | 5 The sandbox draws | the two fixes of §7 (On and live head) and the drawing surface's builders extracted; Render with the working copy; Try on renders; Compare; Bring up | 3 | by hand and by mark, **drawn** | **he can play**: the reference and other parts drawn by his rules, nothing real touched |
-| 6 Decide and Save | `run_preview_job`; the preview table with the No part type group; the Save modal and its checks; who saved; Restore; the title block line; the Base change across types; **one way in** for the Base (the Mac's `flat_panel` read-only, Promote at Template scope closed; decision 8) | 9 | … and **decided as a version** | a version exists only after its effect was rendered; M1-M4 run here; a hand edit on the Mac makes no Base version |
+| 6 Decide and Save | `run_preview_job`; the preview table with the No part type group; the Save modal and its checks; who saved; Restore; the title block line; the Base change across types; **one way in** for the Base (the Mac's `flat_panel` read-only, Promote at Template scope closed; decision 8) | 9 | … and **decided as a version** | a version exists only after its effect was rendered; M1-M4 run here; a hand edit on the Mac makes no Base version. **Built 2026-11-28 (0073, v479), not deployed; see "As built in phase 6". M1-M3 are acts on real register data and are the owner's to run; M4 waits for phase 8's rebase target rule; M3 will not read "No difference" on a drawing with c/c rows** |
 | 7 Ask | `proposeDrawingRule`, the census, the guard; `suggestPartTypes` | 2 | **by mark and words** | a mark and a sentence become a rule that holds on the other parts |
 | 8 On the drawing, effectivity | rail lines, scope Type, To sandbox, the rule behind each row; Rebase across names; behind by effect, not previewed, Preview the rest, Type changed, the release fact, Rebase drafts | 5.5 | … and from a drawing | who is on what, by effect |
 | 9 First types | Side panel's rules (M6), Side Panel Left (M5); Shelf, Back panel, Plinth and Top worked out in the sandbox with the owner; the three side-panel specs retired | 3 | | the model on real parts |
@@ -1382,6 +1545,15 @@ presses a button, its bar (§4.8) must be seen.
     sandbox still saves. Promote at Template scope from a drawing answers with the page's name.
 21. (phase 2) On the shared side panel, Try on under Side panel: the row fails with "cannot tell
     the inside face: 40 / 38".
+22. (phase 6, the database's own guards: these can only be run on Postgres) Two sessions press
+    Decide… at once, one on a Base sandbox and one on a type sandbox: one is put forward, the
+    other reads who is. A type's first Save and a Base Save pressed together: the later answers
+    "Preview again" and no type's current version pins a Base that is not current. Delete a
+    drawing that has a preview row: it goes, and the row stays as the Proof.
+23. (phase 6) Move `specs/flat_panel.yaml` aside for one registration (five minutes): the Base
+    still shows on Drawing Templates and a sandbox still opens; put it back: no new version.
+24. (phase 6) A Base sandbox that changes the general tolerance only: every drawing's row reads
+    a difference ("Sheet layout differs"), none "No difference".
 
 **Waiting proofs**, recorded and not claimed; until run, what each covers is "built, not
 verified":

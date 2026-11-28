@@ -1074,6 +1074,12 @@ details.phase { scroll-margin-top: calc(var(--header-h, 64px) + 3.5rem); } /* cl
 .dtpl-try-render .btn-xs { margin-left: 0.5rem; min-height: 24px; padding: 0 0.45rem; }
 .dtpl-try-render .dr-progress { margin-left: 0.5rem; }
 .dtpl-dropped { text-decoration: line-through; color: var(--muted); }
+/* Phase 6: the preview of a put-forward sandbox, above the sheet. Its table is the
+   Try on table (.dtpl-try); muted once the rules moved after the preview; a Base
+   change groups its rows by part type. */
+.dtpl-pv { padding: 0.6rem 0.8rem 0; font-size: var(--fs-sm); }
+.dtpl-pv.is-muted tbody { opacity: 0.45; }
+tr.dtpl-pv-group { cursor: pointer; font-weight: 600; background: var(--panel-2); }
 .sheet-ring { fill: none; stroke: var(--accent); stroke-width: 2px; pointer-events: none; }
 .sheet-ring.is-base { stroke: var(--muted); stroke-dasharray: 3 2; }
 .sheet-ring.is-mark { stroke: var(--amber); stroke-width: 2.5px; }

@@ -739,3 +739,40 @@ Words come from `_shared/template-rules-core.mjs` (`renderVerdictWords`, `render
 | **Compare** | left the saved state (`Base v3`), right `Sandbox` (or `Sandbox · before the last change`), sheets turning together, the differing rows amber on the right. Under them the diff head and one line per group of rows, in words. "Not rendered" with **Render** when there is nothing fresh; the newest render's error or named failure in its place when that is why. "No reference render on Base v4" (or "Drawing the reference on Base v4") when the reference has no render on the sandbox's Base; "Rows not read" when a dimension list could not be read |
 | **Bring up** | one click under its bar when nothing is lost. Otherwise a facts modal: From · To · Changes, each change that no longer fits with **Drop**; **Bring up** is disabled until every one is dropped. No `confirm()` |
 | **Drawing surface** | the Dimensions rail's kind title and the selection chip say the kind in words, by this drawing's datums and edge names ("from the top edge" for a y datum at max; an edge's own name wins). The Template line reads `v2 pending` and offers no **Rebase** while a carry on the current version is open; a refused Rebase says why |
+
+## 17 Drawing Templates, phase 6 — Decide and Save (contract, 2026-11-28, v479)
+
+Design: `docs/DRAWING_TEMPLATES.md` §5, §6, §12 row 6 and its "As built in phase 6" block. The
+rows, their state, the Effect, the refusals and the Save facts are the server's words
+(`getDrawingTemplatePreview`, `previewDrawingTemplateSave`; `effectWords`, `diffRuleBodies` in
+`_shared/template-rules-core.mjs`); the page filters, ticks and paints. Every write runs under
+its button's bar; nothing asks through `confirm()`.
+
+| where | what |
+|---|---|
+| **Sandbox head, in play** | `Bring up` · `Render` · **Decide…** · `Rename` · `Discard`. Decide… is off, with the reason on hover only, while the sandbox may not be put forward ("Behind Base v4", `"<name>" is put forward`, `A Base change is put forward: "<name>"`); a refusal at the click is flashed |
+| **Sandbox head, put forward** | title `Side panel · "pins as pairs" → v2 · Base v3`; the preview in one line, `3 of 3 · 3 PASS` (amber when a row fails or not every row is previewed); **Save v2…** (primary; off with the server's reason on hover: "The preview is still running", "Preview first", "No change"), **Back to sandbox**, `Discard`. Once the rules moved after the preview, **Preview again** stands where Save was |
+| **The preview** | above the render line and the sheets, in the same pane; the tabs stay below it. The run's bar, "Rendering 2 of 3", with **Cancel** beside it while rows are queued or drawn; it ends and leaves; "No worker" after the idle limit (the rows stay queued) |
+| **Change line** | what the change does, in words, joined by `·`, above the chips: edge bands and names never reach a dimension row |
+| **Chips** | `All (3)` · `Changed (2)` · `Fail (0)` · `No drawing (1)`; `Skipped (n)` and `Not previewed (n)` only when there is one. **Preview the rest** at the right after a sample or a cancel |
+| **Sample** (more than 12 rows, before a run) | one bar: `51 selected` · **Preview on 51 · 19 min** · `All` · `Clear`, a tick on every row (all ticked for a type, the stratified sample for the Base; a row that cannot be drawn cannot be ticked); the minutes follow the ticks |
+| **Table** | (open) · Part · CAD · Drawing · Issue · On · Dimensions · Effect · Verify. Drawing: the last 8 characters, the whole number on hover, `—` for a part without one. Issue: the letter and its status chip. Dimensions `233 → 233`, `— → 354`. Effect: per rule, amber where the server says so, "No difference" muted, "kept by this drawing 1" with the values on hover. Verify: `PASS`, `FAIL` amber, the engine's named failure amber, `Skipped` (the reason amber in Effect), `Not previewed` muted, `Failed` amber (the error in Effect); a queued or drawn row shows its own bar. Empty: "No parts with CAD." |
+| **Group rows** (a Base change) | one line per type, `▶ Side panel · 3 rows · no difference` (amber when a row fails or is not previewed), folded when every row reads no difference; last **No part type** |
+| **A row opened** | one at a time. The current sheets beside the candidate's, captioned `Issue A · Base v3` and `Side panel v2 · Base v3`, turning together, the changed rows amber on the right; a part without a drawing has one pane. Under them the engine's four checks, its findings in amber, the diff head and one line per group of changed rows |
+| **Muted** | after an edit the rows were drawn on other rules: the table is dimmed, no sentence; a single row drawn on other content (a new issue of that drawing) is dimmed alone |
+| **Save modal** | the `releaseModal` skeleton, titled `Save Side panel v2`. `Part type` (or `Base`) `Side panel v1 → v2 · Base v3` · `Changes` · `Previewed` `3 of 3 · 2 drawings · 1 part without a drawing` · `Verify` `3 PASS` · `Drafts` `2 · v2 available` · `Released` · `Restored from` (only then) · `Types` `3 · each to its next version` (the Base) · `Confirm` (only then: why the name is asked, "1 row fails · 2 of 3 previewed") · `Request` (a box). `Overrides of removed rules (n)` with **Drop** per line. Foot: a refusal in amber where the button would be; with a Confirm row `Type Side panel to confirm` and its box, Save off until the name is typed exactly; `Cancel` · **Save v2**. A 409 closes the modal, says why on the page and reads the sandbox again; "No change" is said in the modal |
+| **Discard modal** | gains `Renders` (how many render folders go with it) |
+| **Base sandbox** | back `← Base`; title `Base · Sandbox "<name>"`; one tab, Rules. Group **Lines** first: one row per tolerance line, the label outside its box, **Set** live once the value moved (`General tolerance`, `Outline`, `Hole positions`, …), and `Face sheets` (top band first / bottom band first); then Edges and Rules as on a type. No Render, Try on, Compare, Marks or Catch |
+| **Sandbox menu** | lists sandboxes in play and put forward (`Put forward`, `Behind` before who and age); on the Base page too. **New** on a type: `Name` and `From` on one row (`—`, the type's drawings, the per-part specs); after a seed, `Not carried (n)` under the Change rail lists what a rule cannot say |
+| **Type page** | rail Version: `v2 · Base v3` (amber `Behind` when its Base is not the current one), `Saved 28/11 · MQ`, `Proof 3 of 3`; before a first version `On Base v3`. Rules tab: the saved rules in words, a Base rule marked `from Base`, the edge bands. Register: Version `v2 · Base v3`, amber `Behind` |
+| **History** (type and Base) | From · To · Version · Base · Origin · By · Saved · Request · Proof · Restore. Proof: a button `3 of 3` (amber when partial) opening `Side panel v2 · Proof`, that preview's rows read only under the same figure (`1 of 2 · 1 PASS · 1 not previewed`, amber, for a sampled Save; a Base version's rows grouped by type); `—` without one. Restore: `Restore v1…` on every row but the current, never on a retired type: `From` `v1 · 28/11 · MQ` · `To` `Side panel v4 · Base v3` · `Rules` `7`, `Cancel` · **Restore**, which opens the sandbox |
+| **Base page** | the sandbox menu in the head; a tab `Types (n)`: Name · Version (the types a Base Save moves) |
+| **Drawing surface** | Promote at Template scope on the Base shows the server's "Change the Base on Drawing Templates" where the card's errors show (on a part type's rule set: "Change the part type on Drawing Templates"); no new control. The New issue list leaves out a part type's rule set |
+
+Vocabulary added: **Decide… · Put forward · Back to sandbox · Preview · Preview again · Preview
+the rest · Preview on n · m min · Changed · Fail · No drawing · Skipped · Not previewed · No
+difference · kept by this drawing · Save vN… · Type <name> to confirm · No change · Proof ·
+Restore vN… · Restored from · Lines · Set · Types · Not carried · from Base**.
+
+Not in this phase: Ask, rail lines on the drawing surface, To sandbox, Rebase across names,
+Rebase drafts, the Template column's "available / pending" for types (phases 7-8).

@@ -87,6 +87,11 @@ Drawing templates (0070-0071, docs/DRAWING_TEMPLATES.md): part_types,
         drawing_template_items (the queue: reference, features, catch),
         drawing_template_changes (a type's sandbox), drawing_template_marks,
         cad_feature_cache (raw STEP features per file + sha)
+Decide and Save (0073, no new table; docs/DRAWING_TEMPLATES.md §5-§6): a type's versions live in
+        drawing_spec_versions (base_version_id pins the Base; change_id, saved_by_label, coverage,
+        restored_from_version_id); a preview row is a drawing_template_items row of purpose preview;
+        one Save is ONE database function, drawing_template_save(); the Base is changed only on
+        Drawing Templates (the Mac's flat_panel file and Promote at Template scope make no version)
 Custom fields (PROP-040): custom_spec_fields
 Manufacturing (PROP-030): family_routing_steps, work_orders,
         work_order_steps, work_order_components
@@ -99,6 +104,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=478 (app.js, viewer.js, styles.css, drawing-spec-core.mjs)
+Frontend cache version: ?v=479 (app.js, viewer.js, styles.css, drawing-spec-core.mjs)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

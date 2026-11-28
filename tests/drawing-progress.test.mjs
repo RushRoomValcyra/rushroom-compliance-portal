@@ -116,11 +116,11 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v478 on both shells and in CLAUDE.md", () => {
+test("cache v479 on both shells and in CLAUDE.md", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "478", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "479", `${f}: ${a}`);
   }
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=478/);
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=478/);
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=479/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=479/);
 });

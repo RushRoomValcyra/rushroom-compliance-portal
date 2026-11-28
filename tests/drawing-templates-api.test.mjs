@@ -126,7 +126,8 @@ test("cancel refuses a reference render; expiry fails its item", () => {
 
 test("the upload url serves a sandbox job under its item's folder", () => {
   const up = block("drawingRenderUploadUrl");
-  assert.match(up, /job\.mode !== "sandbox" && !job\.drawing_id/);
+  // Phase 6: a preview job has no drawing either.
+  assert.match(up, /job\.mode !== "sandbox" && job\.mode !== "preview" && !job\.drawing_id/);
   assert.match(src, /`drawing-templates\/items\/\$\{job\.template_item_id\}\/renders\/\$\{job\.id\}\/`/);
 });
 
@@ -135,8 +136,11 @@ test("the worker mirrors the Base alone and never touches a portal-owned spec", 
   assert.match(tl, /r\.level === "base"/, "templateList does not filter on level");
   const reg = block("registerDrawingSpecs");
   assert.match(reg, /tdb\("drawing_render_specs"\)\.delete\(\)\.eq\("portal_owned", false\)/, "the delete can remove a portal-owned row");
-  assert.match(reg, /if \(owned\.has\(n\.name\)\) continue;/, "a portal-owned row is upserted");
-  assert.match(reg, /level: n\.name === "flat_panel" \? "base" : "legacy"/);
+  assert.match(reg, /if \(owned\.has\(n\.name\)\) \{ refused\.push\(\{ name: n\.name, reason: SPEC_NAME_TAKEN_REASON \}\); continue; \}/, "a portal-owned row is upserted");
+  assert.match(reg, /const level = n\.name === baseName \? "base" : "legacy";/);
+  assert.match(reg, /const baseName = baseCat\?\.name \?\? BASE_SPEC_NAME;/);
+  assert.match(read("supabase/functions/portal-api/index.ts"), /const BASE_SPEC_NAME = "flat_panel";/);
+  assert.match(reg, /const out: any = \{ \.\.\.row, agent, updated_at: at, level \};/);
 });
 
 test("a reference cannot be deleted: CAD revision and part", () => {

@@ -92,9 +92,11 @@ test("a type body reaches drawset as --type from the job's temp folder; the pinn
   assert.doesNotMatch(w, /--plan-out/);
 });
 
-test("a type body is refused at claim outside mode sandbox or without its fingerprint", () => {
+test("a type body is refused at claim on a job that does not draw, or without its fingerprint", () => {
   const refusal = w.slice(w.indexOf("def claim_refusal("), w.indexOf("def part_label("));
-  assert.match(refusal, /return "Only a sandbox takes a type body"/);
+  // phase 6 (decision 8): a preview, and an issue or iteration of a drawing on a type version, carry one too
+  assert.match(w, /TYPED_MODES = \("sandbox", "preview", "issue", "iterate"\)/);
+  assert.match(refusal, /if mode not in TYPED_MODES:\s*\n\s*return "%s takes no type body" % mode\.capitalize\(\)/);
   assert.match(refusal, /return "Type body without its fingerprint"/);
   assert.match(refusal, /not isinstance\(job\.get\("type_body"\), str\)/);
 });

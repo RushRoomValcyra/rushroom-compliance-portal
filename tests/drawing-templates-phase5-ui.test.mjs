@@ -79,8 +79,9 @@ test("Render: posts requestDrawingTemplateSandboxRender with the page's rev; the
   const paint = fn("dtplSbPaint");
   assert.match(paint, /class: "btn btn-xs btn-primary", type: "button", onclick: \(\) => dtplSbRequestRender\(S, null\) \}, "Render"\)/);
   assert.match(paint, /renderBtn\.disabled = !t\.reference \|\| !refKey \|\| S\.rowBars\.has\(refKey\) \|\| S\.asking\.has\(refKey\);/);
-  assert.match(paint, /bringBtn, renderBtn, renameBtn, discardBtn,/, "Bring up before Render, Render first of the standing group");
-  assert.match(paint, /\[S\.renderSlot, S\.refSlot, sh\.tabs, sh\.pane\]/, "the render line stands above the sheet");
+  // Phase 6 added Decide… after Render, and the preview's slot above the render line.
+  assert.match(paint, /\[bringBtn, isBase \? null : renderBtn, decideBtn, renameBtn, discardBtn\]/, "Bring up before Render, Render first of the standing group");
+  assert.match(paint, /\[S\.decideSlot, S\.renderSlot, S\.refSlot, sh\.tabs, sh\.pane\]/, "the render line stands above the sheet");
   // No automatic render: an operation asks for a catch and nothing else.
   for (const f of ["dtplSbApply", "dtplSbRemoveOp", "dtplSbTake"]) assert.doesNotMatch(fn(f), /dtplSbRequestRender/, f);
   assert.match(fn("dtplSbApply"), /dtplSbRequestCatch\(S, null\);/);

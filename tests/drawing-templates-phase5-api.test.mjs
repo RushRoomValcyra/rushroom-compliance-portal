@@ -58,7 +58,7 @@ test("a sandbox knows its Base: the field is read, shown and set when the sandbo
 test("Render: a sandbox only, a reference and a Base required, one try item per part with its fingerprint; rev does not move", () => {
   const b = block("requestDrawingTemplateSandboxRender");
   assert.match(b, /if \(!row\) return json\(\{ error: "Sandbox not found" \}, 404\);/);
-  assert.match(b, /if \(row\.state !== "sandbox"\) return json\(\{ error: `Sandbox is \$\{row\.state\}` \}, 409\);/);
+  assert.match(b, /if \(!SANDBOX_OPEN\.includes\(row\.state\)\) return json\(\{ error: sandboxStateRefusal\(row\.state\) \}, 409\);/);
   assert.match(b, /if \(body\.rev != null && body\.rev !== "" && Number\(body\.rev\) !== row\.rev\) return sandboxConflict\(row\);/, "a rev that is given is checked");
   assert.match(b, /if \(!part_type\.reference\) return json\(\{ error: "No reference" \}, 409\);/);
   assert.equal((b.match(/return json\(\{ error: "No Base" \}, 409\);/g) || []).length, 2);
@@ -67,7 +67,7 @@ test("Render: a sandbox only, a reference and a Base required, one try item per 
   assert.match(b, /return json\(\{ error: "Part is not on this sandbox" \}, 400\);/);
   assert.match(b, /skipped\.push\(\{ component_id: cid, reason: "No CAD" \}\);/);
   // a sandbox from before 0072 is given today's Base without its rev moving
-  assert.match(b, /\.update\(\{ base_version_id: baseNow\.spec\.current_version_id \}\)\s*\.eq\("id", row\.id\)\.eq\("state", "sandbox"\)\.is\("base_version_id", null\);/);
+  assert.match(b, /\.update\(\{ base_version_id: baseNow\.spec\.current_version_id \}\)\s*\.eq\("id", row\.id\)\.in\("state", SANDBOX_OPEN\)\.is\("base_version_id", null\);/);
   assert.ok(!b.includes("writeSandbox("), "Render does not bump the sandbox's rev");
   // queued renders of the same parts are replaced; one running for the same fingerprint is the answer
   assert.match(b, /\.update\(\{ status: "cancelled", finished_at: at \}\)\s*\.eq\("change_id", row\.id\)\.eq\("purpose", "try"\)\.eq\("status", "queued"\)\.in\("component_id", wantIds\);/);
@@ -81,7 +81,8 @@ test("the pump: try renders beside reference; a closed or changed sandbox and a 
   const pump = between("async function pumpTemplateItem(", "async function recordDrawingEvent(");
   assert.match(pump, /if \(item\.purpose !== "reference" && item\.purpose !== "try"\) \{ await failItem\(`Purpose \$\{item\.purpose\} is not built yet`\); return PUMP_CLOSED; \}/);
   assert.match(pump, /if \(!change\) \{ await failItem\("the sandbox no longer exists"\); return PUMP_CLOSED; \}/);
-  assert.match(pump, /if \(change\.state !== "sandbox"\) return await skipItem\("the sandbox was closed"\);/);
+  // Phase 6: a sandbox that is put forward still draws its own renders.
+  assert.match(pump, /if \(!SANDBOX_OPEN\.includes\(change\.state\)\) return await skipItem\("the sandbox was closed"\);/);
   assert.match(pump, /\(item\.request\?\.body_sha256 \?\? null\) !== \(change\.body_sha256 \?\? null\) \|\| item\.spec_version_id !== change\.base_version_id/);
   assert.match(pump, /return await skipItem\("the sandbox changed after the render was asked"\);/);
   assert.match(pump, /const reason = "the STEP changed after it was queued";/);
@@ -147,7 +148,7 @@ test("getDrawingTemplateSandbox answers the Base, behind, the renders and the sa
   const standing = between("async function sandboxStanding(", "/** The saved state a sandbox is compared with");
   assert.match(standing, /sandboxBehind\(\{/);
   assert.match(standing, /replayRuleOps\(targetStart, /);
-  assert.match(standing, /const targetStart = typeCurrent \? normaliseRuleBody\(typeCurrent\.body\) : row\.start_body;/);
+  assert.match(standing, /const targetStart = restored \? row\.start_body : typeCurrent \? normaliseRuleBody\(typeCurrent\.body\) : row\.start_body;/);
   assert.match(standing, /blocked: replay\.blocked,/);
   assert.match(block("getDrawingTemplateItem"), /select\(TEMPLATE_RENDER_FIELDS\)/);
   assert.match(src, /const TEMPLATE_RENDER_FIELDS = `\$\{TEMPLATE_ITEM_FIELDS\}, change_id, request`;/);
@@ -178,14 +179,16 @@ test("Bring up: rev-guarded, refused when not behind or while a lost change is n
   const check = b.indexOf("if (Number(body.rev) !== row.rev) return sandboxConflict(row);");
   const write = b.indexOf("await writeSandbox(tdb, row, {");
   assert.ok(check > 0 && write > check, "the rev is checked before the write");
-  assert.match(b, /if \(row\.state !== "sandbox"\) return json\(\{ error: `Sandbox is \$\{row\.state\}` \}, 409\);/);
+  // Bring up is from play only (phase 6: not while put forward), and its write is narrowed to that state.
+  assert.match(b, /if \(row\.state !== "sandbox"\) return json\(\{ error: sandboxStateRefusal\(row\.state\) \}, 409\);/);
+  assert.match(b, /\}, \["sandbox"\]\);/);
   assert.match(b, /if \(!standing\.behind\) return json\(\{ error: "Nothing to bring up" \}, 409\);/);
   assert.match(b, /const left = blocked\.filter\(\(b\) => !drop\.has\(b\.index\)\);/);
   assert.match(b, /return json\(\{ error: `\$\{left\.length\} \$\{left\.length === 1 \? "change no longer fits" : "changes no longer fit"\}`, blocked \}, 409\);/);
   assert.ok(b.indexOf("no longer fit") < write, "nothing is written while a lost change is not dropped");
   assert.match(b, /start_body: standing\.targetStart, operations: standing\.replay\.kept\.map\(\(i\) => prior\[i\]\),/);
   assert.match(b, /base_version_id: standing\.baseCurrent\?\.id \?\? row\.base_version_id \?\? null,/);
-  assert.match(b, /started_from_version_id: standing\.typeCurrent\?\.id \?\? null,/);
+  assert.match(b, /started_from_version_id: isBaseLevel \? standing\.baseCurrent\?\.id \?\? row\.started_from_version_id \?\? null : standing\.typeCurrent\?\.id \?\? null,/);
   assert.match(b, /if \(!next\) return sandboxConflict\(await loadSandbox\(tdb, row\.id\)\);/);
   assert.match(b, /drawing_template_marks"\)\.delete\(\)\.in\("id", gone\)/, "marks of rules that are gone are pruned");
   assert.match(b, /\.eq\("change_id", row\.id\)\.in\("purpose", \["try", "catch"\]\)\.eq\("status", "queued"\)/, "queued renders and catches are cancelled");
@@ -371,5 +374,6 @@ test("Compare's saved side: the reference on the sandbox's Base, asked for with 
 
 test("Bring up replays with the old start: an operation on a rule the newer version also changed is listed", () => {
   const standing = between("async function sandboxStanding(", "/** The saved state a sandbox is compared with");
-  assert.match(standing, /replayRuleOps\(targetStart, Array\.isArray\(row\.operations\) \? row\.operations : \[\], row\.start_body\)/);
+  assert.match(standing, /const ops = Array\.isArray\(row\.operations\) \? row\.operations : \[\];/);
+  assert.match(standing, /: replayRuleOps\(targetStart, ops, row\.start_body\);/);
 });

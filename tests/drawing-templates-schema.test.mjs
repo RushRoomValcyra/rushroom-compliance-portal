@@ -203,3 +203,118 @@ test("0072 changes no CHECK: purpose try and status skipped were admitted in 007
   assert.match(items, /purpose IN \('reference','features','catch','try','preview','rebase'\)/);
   assert.match(items, /status IN \('queued','running','done','failed','skipped','cancelled'\)/);
 });
+
+// ---------------------------------------------------------------------------
+// Phase 6 — 0073: Decide and Save
+// ---------------------------------------------------------------------------
+const FILE_6 = "supabase/migrations/0073_template_decide_and_save.sql";
+const raw6 = () => readFileSync(join(root, FILE_6), "utf8");
+const sql6 = () => raw6().replace(/^\s*--.*$/gm, "").replace(/--.*$/gm, "");
+const one = (s) => s.replace(/\s+/g, " ");
+
+test("0073 exists, creates no table (the count stays 35) and says when to push it", () => {
+  assert.ok(existsSync(join(root, FILE_6)), `${FILE_6} is missing`);
+  assert.doesNotMatch(sql6(), /CREATE TABLE/i);
+  assert.match(raw6(), /PUSH THIS BEFORE portal-api/);
+});
+
+test("0073: a version names its Base, its sandbox, who saved, the coverage and what it restored", () => {
+  const src = one(sql6());
+  for (const col of [
+    "base_version_id UUID REFERENCES drawing_spec_versions(id)",
+    "change_id UUID REFERENCES drawing_template_changes(id) ON DELETE SET NULL",
+    "saved_by_label TEXT", "coverage JSONB",
+    "restored_from_version_id UUID REFERENCES drawing_spec_versions(id)",
+  ]) assert.ok(src.includes(`ADD COLUMN IF NOT EXISTS ${col}`), `drawing_spec_versions lacks ${col}`);
+});
+
+test("0073: two versions may hold one content: the content key is dropped by its columns and becomes a plain index", () => {
+  const src = one(sql6());
+  assert.match(src, /con\.conrelid = 'drawing_spec_versions'::regclass AND con\.contype = 'u'/);
+  assert.ok(src.includes("= ARRAY['body_sha256','name','organization_id']"), "the key is found by its three columns, whatever its name");
+  assert.ok(src.includes("EXECUTE format('ALTER TABLE drawing_spec_versions DROP CONSTRAINT %I', c)"));
+  assert.ok(src.includes("CREATE INDEX IF NOT EXISTS idx_drawing_spec_versions_content ON drawing_spec_versions (organization_id, name, body_sha256);"));
+  assert.doesNotMatch(src, /CREATE UNIQUE INDEX IF NOT EXISTS idx_drawing_spec_versions_content/);
+  assert.ok(src.includes("CREATE INDEX IF NOT EXISTS idx_drawing_spec_versions_change ON drawing_spec_versions (change_id) WHERE change_id IS NOT NULL;"));
+  // (organization_id, name, version) stays unique: 0068's, untouched here.
+  assert.doesNotMatch(src, /'name','organization_id','version'/);
+});
+
+test("0073: the sandbox gains a level, Restore, put forward, saved, the sample and the seed; a Base sandbox has no part type", () => {
+  const src = one(sql6());
+  for (const col of [
+    "level TEXT NOT NULL DEFAULT 'type' CHECK (level IN ('type', 'base'))",
+    "restore_version_id UUID REFERENCES drawing_spec_versions(id)", "put_forward_at TIMESTAMPTZ",
+    "saved_version_id UUID REFERENCES drawing_spec_versions(id)", "preview_sample JSONB", "seed_label TEXT",
+  ]) assert.ok(src.includes(`ADD COLUMN IF NOT EXISTS ${col}`), `drawing_template_changes lacks ${col}`);
+  assert.ok(src.includes("ALTER TABLE drawing_template_changes ALTER COLUMN part_type_id DROP NOT NULL;"));
+  assert.ok(src.includes("DROP CONSTRAINT IF EXISTS drawing_template_changes_level_shape;"), "not re-runnable");
+  assert.ok(src.includes("ADD CONSTRAINT drawing_template_changes_level_shape CHECK ((level = 'type' AND part_type_id IS NOT NULL) OR (level = 'base' AND part_type_id IS NULL));"));
+  assert.ok(src.includes("CREATE UNIQUE INDEX IF NOT EXISTS idx_drawing_template_changes_one_base_put_forward ON drawing_template_changes (organization_id) WHERE state = 'put_forward' AND level = 'base';"));
+});
+
+test("0073: a preview item belongs to a sandbox and a Base version; a Skipped one needs no CAD file", () => {
+  const src = one(sql6());
+  assert.ok(src.includes("DROP CONSTRAINT IF EXISTS drawing_template_items_part_shape;"));
+  assert.ok(src.includes("ADD CONSTRAINT drawing_template_items_part_shape CHECK ( purpose = 'catch' OR (purpose = 'preview' AND status = 'skipped' AND component_id IS NOT NULL) "
+    + "OR (component_id IS NOT NULL AND cad_model_revision_id IS NOT NULL AND cad_file_id IS NOT NULL AND cad_sha256 IS NOT NULL));"));
+  assert.ok(src.includes("DROP CONSTRAINT IF EXISTS drawing_template_items_preview_shape;"));
+  assert.ok(src.includes("ADD CONSTRAINT drawing_template_items_preview_shape CHECK (purpose <> 'preview' OR (change_id IS NOT NULL AND spec_version_id IS NOT NULL));"));
+  assert.ok(src.includes("CREATE INDEX IF NOT EXISTS idx_drawing_template_items_preview ON drawing_template_items (change_id, created_at DESC) WHERE purpose = 'preview';"));
+  assert.ok(src.includes("CREATE INDEX IF NOT EXISTS idx_drawing_template_items_preview_drawing ON drawing_template_items (drawing_id) WHERE purpose = 'preview';"));
+});
+
+test("0073: the render job gains mode preview, in the sandbox arm of the shape", () => {
+  const src = sql6();
+  assert.match(src, /ADD CONSTRAINT drawing_render_jobs_mode_check CHECK \(mode IN \('issue', 'iterate', 'sandbox', 'features', 'catch', 'preview'\)\);/);
+  const shape = src.match(/ADD CONSTRAINT drawing_render_jobs_mode_shape CHECK \(([\s\S]*?)\)\);/);
+  assert.ok(shape, "the mode shape CHECK is missing");
+  const arms = shape[1].split(/\n\s*OR /).map(one);
+  assert.equal(arms.length, 4, "one arm per mode group");
+  assert.ok(arms[0].includes("mode IN ('issue','iterate') AND issue IS NOT NULL AND spec IS NOT NULL AND template_item_id IS NULL"));
+  assert.ok(arms[1].startsWith("(mode IN ('sandbox','preview') AND template_item_id IS NOT NULL AND drawing_id IS NULL"));
+  for (const k of ["created_drawing = FALSE", "issue IS NULL", "spec_patch_id IS NULL", "replaces_revision_id IS NULL", "spec_version_id IS NOT NULL",
+    "component_id IS NOT NULL AND cad_model_revision_id IS NOT NULL AND cad_file_id IS NOT NULL"]) {
+    assert.ok(arms[1].includes(k), `the sandbox / preview arm lacks ${k}`);
+  }
+  assert.ok(arms[2].includes("mode = 'features'") && arms[3].includes("mode = 'catch'"));
+  assert.ok(!arms[3].includes("component_id IS NOT NULL"), "catch requires a part");
+});
+
+test("0073: one Save is one function: it only writes and raises, and only the service role may call it", () => {
+  const src = sql6();
+  assert.match(src, /CREATE OR REPLACE FUNCTION drawing_template_save\(p_org UUID, p JSONB\) RETURNS JSONB\s+LANGUAGE plpgsql AS \$\$/);
+  for (const text of ["TEMPLATE_SAVE: sandbox moved", "TEMPLATE_SAVE: pointer moved: %", "TEMPLATE_SAVE: name taken: %", "TEMPLATE_SAVE: base moved",
+    "TEMPLATE_SAVE: types moved", "TEMPLATE_SAVE: crossed", "TEMPLATE_DECIDE: crossed"]) assert.ok(src.includes(`RAISE EXCEPTION '${text}'`), text);
+  assert.equal((src.match(/RAISE EXCEPTION 'TEMPLATE_SAVE: pointer moved: %'/g) || []).length, 1, "a moved pointer only: a name that exists has its own text");
+  assert.equal((src.match(/RAISE EXCEPTION/g) || []).length, 7);
+  const body = one(src.slice(src.indexOf("CREATE OR REPLACE FUNCTION")));
+  // Every Save of an organisation is serialised on the Base's catalogue row, so a type Save and a Base Save cannot cross.
+  assert.ok(body.includes("WHERE organization_id = p_org AND level = 'base' AND current_version_id = (p->'change'->>'expect_base')::uuid FOR SHARE;"), "a type Save holds the Base row and is refused when the Base moved");
+  assert.ok(body.includes("PERFORM 1 FROM drawing_render_specs WHERE organization_id = p_org AND level = 'base' FOR UPDATE;"), "a Base Save holds the Base row first");
+  assert.ok(body.includes("s.level = 'type' AND s.current_version_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p->'versions') x WHERE x.value->>'name' = s.name)"), "a type with a version missing from the fan-out refuses the Base Save");
+  assert.ok(body.includes("c.state = 'put_forward' AND c.id <> (p->'change'->>'id')::uuid AND c.level <> lvl"), "a sandbox of the other level put forward refuses the Save");
+  // Decide: the lock, both rules, the write.
+  const dec = one(src.slice(src.indexOf("CREATE OR REPLACE FUNCTION drawing_template_decide")));
+  assert.match(src, /CREATE OR REPLACE FUNCTION drawing_template_decide\(p_org UUID, p_id UUID, p_rev INT\) RETURNS JSONB\s+LANGUAGE plpgsql AS \$\$/);
+  assert.ok(dec.includes("PERFORM pg_advisory_xact_lock(hashtext('dtpl_decide:' || p_org::text));"), "Decides of one organisation queue");
+  assert.ok(dec.includes("AND state = 'sandbox' AND rev = p_rev FOR UPDATE;"));
+  assert.ok(dec.includes("AND (c.level <> lvl OR lvl = 'base' OR c.part_type_id = pt)"), "the same rule set, or the other level");
+  assert.ok(dec.includes("SET state = 'put_forward', put_forward_at = NOW(), rev = rev + 1, updated_at = NOW()"));
+  assert.match(src, /REVOKE ALL ON FUNCTION drawing_template_decide\(UUID, UUID, INT\) FROM PUBLIC, anon, authenticated;/);
+  assert.match(src, /GRANT EXECUTE ON FUNCTION drawing_template_decide\(UUID, UUID, INT\) TO service_role;/);
+  // A previewed drawing can still be deleted: the patch a preview row names is forgotten with the patch.
+  assert.match(src, /ALTER TABLE drawing_template_items DROP CONSTRAINT IF EXISTS drawing_template_items_spec_patch_id_fkey;/);
+  assert.match(src, /ADD CONSTRAINT drawing_template_items_spec_patch_id_fkey\s+FOREIGN KEY \(spec_patch_id\) REFERENCES drawing_spec_patches\(id\) ON DELETE SET NULL;/);
+  assert.ok(body.includes("state = 'put_forward' AND rev = (p->'change'->>'rev')::int FOR UPDATE"), "the sandbox row is locked on its rev and state");
+  assert.ok(body.includes("AND current_version_id = (v->>'expect_current')::uuid FOR UPDATE"), "the pointer is guarded on what the caller read");
+  assert.ok(body.includes("INSERT INTO drawing_spec_versions (id, organization_id, name, version, kind, body, body_sha256, registered_by, origin, author_user_id, "
+    + "parent_version_id, note, base_version_id, change_id, saved_by_label, coverage, restored_from_version_id)"));
+  assert.ok(body.includes("TRUE, 'type', (v->>'part_type_id')::uuid, TRUE);"), "a type's catalogue row is born portal-owned at its first version");
+  assert.ok(body.includes("UPDATE drawing_template_changes SET state = 'saved', saved_version_id = (p->'change'->>'saved_version_id')::uuid"));
+  // The pointer move does not touch updated_at: that column is "worker last seen".
+  assert.doesNotMatch(body, /UPDATE drawing_render_specs SET[^;]*updated_at/);
+  assert.ok(body.includes("WHERE organization_id = p_org"), "every statement is scoped to the caller's organisation");
+  assert.match(src, /REVOKE ALL ON FUNCTION drawing_template_save\(UUID, JSONB\) FROM PUBLIC, anon, authenticated;/);
+  assert.match(src, /GRANT EXECUTE ON FUNCTION drawing_template_save\(UUID, JSONB\) TO service_role;/);
+});

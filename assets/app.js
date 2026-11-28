@@ -14270,15 +14270,23 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     let _dtplCatchTimer = null; // a sandbox's catch poll (phase 2)
     let _dtplRenderTimer = null; // a sandbox's render poll (phase 5)
     let _dtplCmp = [];          // the two sheet viewers of a sandbox's Compare (phase 5)
+    let _dtplPvTimer = null;    // a put-forward sandbox's preview poll (phase 6)
+    let _dtplPv = [];           // the sheet viewers of the preview row that is open (phase 6)
     function dtplCmpStop() {
       for (const v of _dtplCmp) { try { v.dispose(); } catch { /* already gone */ } }
       _dtplCmp = [];
+    }
+    function dtplPvStop() {
+      for (const v of _dtplPv) { try { v.dispose(); } catch { /* already gone */ } }
+      _dtplPv = [];
     }
     function dtplStop() {
       if (_dtplTimer) { clearTimeout(_dtplTimer); _dtplTimer = null; }
       if (_dtplCatchTimer) { clearTimeout(_dtplCatchTimer); _dtplCatchTimer = null; }
       if (_dtplRenderTimer) { clearTimeout(_dtplRenderTimer); _dtplRenderTimer = null; }
+      if (_dtplPvTimer) { clearTimeout(_dtplPvTimer); _dtplPvTimer = null; }
       dtplCmpStop();
+      dtplPvStop();
       if (_dtplSheets) { try { _dtplSheets.dispose(); } catch { /* already gone */ } _dtplSheets = null; }
     }
     const dtplDash = () => el("span", { class: "muted" }, "—");
@@ -14376,7 +14384,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         style: key ? "cursor:pointer;user-select:none" : "",
         onclick: key ? () => { dtplState.dir = dtplState.sort === key ? -dtplState.dir : 1; dtplState.sort = key; repaint(); } : null,
       }, key && dtplState.sort === key ? `${label} ${dtplState.dir > 0 ? "▲" : "▼"}` : label);
-      const typeKey = { name: (t) => t.name, reference: refText, parts: (t) => t.parts ?? 0, drawings: (t) => t.drawings ?? 0, version: () => "" };
+      const typeKey = { name: (t) => t.name, reference: refText, parts: (t) => t.parts ?? 0, drawings: (t) => t.drawings ?? 0, version: (t) => t.version ?? 0 };
 
       function paintChips() {
         const chip = (id, label) => bomChip(label, { active: dtplState.chip === id, onClick: () => { dtplState.chip = id; repaint(); } });
@@ -14417,7 +14425,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           rows.push(el("tr", { class: "dtpl-row", onclick: () => dtplOpenType(t.id) }, [
             el("td", {}, el("strong", {}, t.name)),
             el("td", {}, t.reference ? refText(t) : dtplDash()),
-            el("td", {}, String(t.parts ?? 0)), el("td", {}, String(t.drawings ?? 0)), el("td", {}, dtplDash()),
+            el("td", {}, String(t.parts ?? 0)), el("td", {}, String(t.drawings ?? 0)),
+            // Phase 6: the type's version and the Base it pins; Behind when that Base is not the current one.
+            el("td", {}, t.version != null ? [
+              `v${t.version}${t.base_version != null ? ` · Base v${t.base_version}` : ""}`,
+              t.behind ? el("span", { class: "dtpl-line is-warn dtpl-behind" }, "Behind") : null,
+            ].filter(Boolean) : dtplDash()),
           ]));
         }
         if (dtplState.chip === "all" && hit("No part type")) {
@@ -14556,9 +14569,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const history = page.history || [];
       const sandboxes = page.sandboxes || [];
       const warnEl = el("div", {});
+      const ver = t.version && typeof t.version === "object" ? t.version : null;
+      const proofRow = history.find((h) => h.current) || history[0] || {};
 
       const renameBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplNameModal(t) }, "Rename");
-      const sandboxBtn = dtplSandboxMenu(t, sandboxes);
+      // A new sandbox may be seeded from one of the type's drawings or from a per-part spec.
+      const sandboxBtn = dtplSandboxMenu(t, sandboxes, { drawings });
       const retireBtn = el("button", { class: "btn btn-xs", type: "button" }, t.retired_at ? "Restore" : "Retire");
       retireBtn.onclick = async () => {
         warnEl.replaceChildren();
@@ -14587,7 +14603,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const chooseBtn = t.retired_at ? null : el("button", { class: "btn btn-sm", type: "button", style: "width:100%", onclick: () => dtplPickReference(t.id) }, ref ? "Change" : "Choose");
       const rail = el("div", { class: "drawing-rail" }, [
         el("h4", { class: "drawing-rail-h" }, "Version"),
-        el("dl", { class: "drawing-meta" }, [el("dt", {}, "Version"), el("dd", {}, base.version != null ? `On Base v${base.version}` : "On Base")]),
+        // Phase 6: the type's own version, who saved it and on what proof; before a first version, the Base it is drawn on.
+        el("dl", { class: "drawing-meta" }, ver ? [
+          el("dt", {}, "Version"), el("dd", {}, [`v${ver.version}${ver.base_version != null ? ` · Base v${ver.base_version}` : ""}`, ver.behind ? el("span", { class: "is-warn dtpl-behind" }, "Behind") : null].filter(Boolean)),
+          el("dt", {}, "Saved"), el("dd", {}, [dtplStamp(ver.saved_at).slice(0, 5), ver.by].filter(Boolean).join(" · ") || "—"),
+          el("dt", {}, "Proof"), el("dd", { class: proofRow.proof_warn ? "is-warn" : null }, proofRow.proof || "—"),
+        ] : [el("dt", {}, "Version"), el("dd", {}, base.version != null ? `On Base v${base.version}` : "On Base")]),
         el("h4", { class: "drawing-rail-h" }, "Reference"),
         el("dl", { class: "drawing-meta" }, [
           el("dt", {}, "Part"),
@@ -14771,6 +14792,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const L = page.lines || {};
       const rules = Array.isArray(L.rules) ? L.rules : [];
       const history = page.history || [];
+      const types = Array.isArray(page.types) ? page.types : [];
       const pane = el("div", { class: "dtpl-pane" });
       const lines = () => el("dl", { class: "drawing-meta dtpl-lines" }, [
         el("dt", {}, "Title block"), el("dd", {}, L.title_block || "—"),
@@ -14781,6 +14803,11 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       ]);
       const tabs = dtplTabs([
         { id: "lines", label: "Lines", build: (p) => p.append(lines()) },
+        // Phase 6: the types that have a version; a Base Save writes each one's next version in the same act.
+        { id: "types", label: `Types (${types.length})`, build: (p) => p.append(dtplTable(["Name", "Version"],
+          types.length ? types.map((x) => el("tr", { class: "dtpl-row", onclick: () => dtplOpenType(x.id) }, [
+            el("td", {}, el("strong", {}, x.name || "—")), el("td", {}, x.version != null ? `v${x.version}` : "—"),
+          ])) : [dtplEmpty(2, "No types.")])) },
         { id: "history", label: `History (${history.length})`, build: (p) => dtplHistory(p, page) },
       ], pane);
       const rail = el("div", { class: "drawing-rail" }, [
@@ -14794,7 +14821,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("dl", { class: "drawing-meta" }, [el("dt", {}, "Drawings"), el("dd", {}, String(b.drawings ?? 0))]),
       ]);
       host.replaceChildren(
-        dtplHead([el("strong", {}, "Base")]),
+        dtplHead([el("strong", {}, "Base")], [dtplSandboxMenu(null, page.sandboxes || [], { base: true })]),
         el("div", { class: "drawing-surface" }, [el("div", { class: "drawing-file dtpl-file" }, [tabs, pane]), rail]),
       );
     }
@@ -14804,6 +14831,18 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // radio columns; choosing both compares, previous → newest by default.
     function dtplHistory(target, page) {
       const rows = page.history || [];
+      const t = page.part_type || null;
+      const word = t ? (t.name || "Part type") : "Base";
+      // Current = the highest number; Restore is offered on every other row, never on a retired type.
+      const current = (rows.find((r) => r.current) || rows[0] || {}).version_id || null;
+      const proof = (r) => {
+        if (!r.proof) return "—";
+        const b = el("button", { class: "btn btn-xs", type: "button", style: r.proof_warn ? "color:var(--amber)" : null }, r.proof);
+        b.onclick = () => dtplProofModal(`${word} v${r.version}`, r.version_id);
+        return b;
+      };
+      const restore = (r) => (r.version_id === current || (t && t.retired_at) ? null
+        : el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplRestoreModal(page, r) }, `Restore v${r.version}…`));
       const group = `dtpl-h${++_dtplSeq}`;
       const diffEl = el("div", { class: "dtpl-compare" });
       let from = (rows[1] || rows[0] || {}).version_id || null;
@@ -14821,8 +14860,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("td", {}, r.by_label || "—"),
         el("td", { style: "white-space:nowrap" }, dtplWhen(r.saved_at)),
         el("td", {}, r.request || "—"),
-        el("td", {}, "—"),
-        el("td", {}),
+        el("td", {}, proof(r)),
+        el("td", {}, restore(r)),
       ]))), diffEl);
       if (from && to) dtplCompare(from, to, diffEl);
     }
@@ -14896,26 +14935,34 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
 
     // [Sandbox ▾ n] in the type page's head: name · who · age, then New.
-    function dtplSandboxMenu(t, sandboxes) {
-      const list = (sandboxes || []).filter((s) => !s.state || s.state === "sandbox");
+    function dtplSandboxMenu(t, sandboxes, o = {}) {
+      const list = (sandboxes || []).filter((s) => !s.state || s.state === "sandbox" || s.state === "put_forward");
       const btn = el("button", { class: "btn btn-xs", type: "button", "aria-haspopup": "menu" }, `Sandbox ▾ ${list.length}`);
       btn.onclick = () => dtplMenu(btn, [
         ...list.map((s) => el("button", { class: "dtpl-menu-item", type: "button", role: "menuitem", onclick: () => dtplOpenSandbox(s.id) }, [
           el("strong", {}, s.name || "Sandbox"),
-          el("span", { class: "muted" }, [s.by_label, dtplAge(s.updated_at || s.created_at)].filter(Boolean).join(" · ")),
+          el("span", { class: "muted" }, [s.state === "put_forward" ? "Put forward" : null, s.behind ? "Behind" : null, s.by_label, dtplAge(s.updated_at || s.created_at)].filter(Boolean).join(" · ")),
         ])),
-        t.retired_at ? null : el("button", { class: "dtpl-menu-item", type: "button", role: "menuitem", onclick: () => dtplSandboxNameModal(t, null) }, el("strong", {}, "New")),
+        t && t.retired_at ? null : el("button", { class: "dtpl-menu-item", type: "button", role: "menuitem", onclick: () => dtplSandboxNameModal(t, null, o) }, el("strong", {}, "New")),
       ]);
       return el("span", { class: "dtpl-menu-wrap" }, btn);
     }
 
     // New sandbox / rename: one row, `Name [      ] [Create]`, as dtplNameModal.
-    function dtplSandboxNameModal(t, sb) {
+    function dtplSandboxNameModal(t, sb, o = {}) {
       const input = el("input", { class: "up-text", type: "text", "aria-label": "Name", maxlength: "80", value: sb ? sb.name || "" : "", style: "flex:1;min-width:240px" });
       const btn = el("button", { class: "btn btn-sm btn-primary", type: "button" }, sb ? "Save" : "Create");
       const err = el("div", { class: "dr-error", style: "display:none;margin-top:0.4rem" });
+      // Phase 6: a new type sandbox may start from today's rule forms of one of the
+      // type's drawings (its patch) or of a per-part spec, read into rules.
+      const seeds = sb || o.base || !t ? [] : [
+        ...(o.drawings || []).map((d) => [`d:${d.drawing_id}`, [d.drawing_number, d.title].filter(Boolean).join(" · ") || "Drawing"]),
+        ...((_dtplData && _dtplData.legacy) || []).map((l) => [`s:${l.name}`, l.title || l.name]),
+      ];
+      const from = seeds.length ? dtplSelect("From", [["", "—"], ...seeds], "") : null;
+      const seed = () => (!from || !from.value ? null : from.value.startsWith("d:") ? { from_drawing_id: from.value.slice(2) } : { from_spec: from.value.slice(2) });
       const close = openModal(sb ? "Rename sandbox" : "New sandbox", el("div", {}, [
-        el("div", { class: "dtpl-form-row" }, [el("label", { class: "dtpl-label" }, "Name"), input, btn]),
+        el("div", { class: "dtpl-form-row" }, [el("label", { class: "dtpl-label" }, "Name"), input, ...(from ? [el("label", { class: "dtpl-label" }, "From"), from] : []), btn]),
         err,
       ]));
       const go = async () => {
@@ -14926,14 +14973,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           try {
             return sb
               ? await API.post(token, "renameDrawingTemplateSandbox", { id: sb.id, rev: sb.rev, name })
-              : await API.post(token, "createDrawingTemplateSandbox", { part_type_id: t.id, name });
+              : await API.post(token, "createDrawingTemplateSandbox", o.base ? { base: true, name } : seed() ? { ...seed(), part_type_id: t.id, name } : { part_type_id: t.id, name });
           } catch (ex) { err.textContent = ex.message; err.style.display = ""; return false; }
         });
         btn.disabled = false;
         if (!res) return;
         close();
         const id = (res.sandbox && res.sandbox.id) || (sb && sb.id);
-        if (id) dtplOpenSandbox(id);
+        // What a rule cannot say of the seed is listed under the Change rail.
+        if (id) dtplOpenSandbox(id, sb ? {} : { dropped: Array.isArray(res.dropped) ? res.dropped : [] });
       };
       btn.onclick = go;
       input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
@@ -14958,11 +15006,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const RC = dtplRC();
       const lines = Array.isArray(page.edges) ? page.edges : (RC ? RC.describeEdges(null) : []);
       const rules = Array.isArray(page.rules) ? page.rules : [];
+      const bands = Array.isArray(page.edge_band) ? page.edge_band : [];
+      // Phase 6: a saved type answers its rules in words, composed on its Base (a rule the Base holds reads "from Base").
+      const words = (r) => (typeof r.takes === "string" ? r : RC ? RC.describeRule(r) : { name: r.name || "Rule", takes: "", measured: "" });
       target.append(
         el("h4", { class: "drawing-rail-h" }, "Edges"),
         dtplEdgesRows(lines, null, null),
+        ...(bands.length ? [el("dl", { class: "drawing-meta dtpl-lines" }, bands.flatMap((b) => [el("dt", {}, `Edge band, ${b.edge} edge`), el("dd", {}, b.text || "—")]))] : []),
         el("h4", { class: "drawing-rail-h" }, `Rules (${rules.length})`),
-        rules.length ? el("div", { class: "dtpl-rules" }, rules.map((r, i) => dtplRuleRow(RC ? RC.describeRule(r) : { name: r.name || "Rule", takes: "", measured: "" }, i + 1, null, {})))
+        rules.length ? el("div", { class: "dtpl-rules" }, rules.map((r, i) => dtplRuleRow(words(r), i + 1, null, { actions: r.from === "base" ? [el("span", { class: "muted t-sm" }, "from Base")] : [] })))
           : el("div", { class: "muted t-sm" }, "No rules."),
         el("div", { class: "dtpl-rule dtpl-base" }, [el("span", {}), el("strong", {}, "Base default"), el("span", {}), el("span", {}), el("span", { class: "dtpl-count" }, "—"), el("span", {})]),
       );
@@ -15063,11 +15115,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         renders: new Map(), saved: null, queue: [], watchId: null, rowBars: new Map(), topBar: null, all: null, asking: new Set(),
         renderSlot: el("div", { class: "dtpl-render" }), allSlot: el("div", {}),
         shown: null, showSeq: 0, capEl: null, verdictEl: null, cmp: null, cmpSeq: 0,
+        // Phase 6: the preview of a put-forward sandbox (the server's answer), the
+        // chip, the open row and its kept pane, the ticks of a sample, the bars.
+        decideSlot: el("div", { class: "dtpl-pv" }), pvBarSlot: el("div", {}), pv: null, pvChip: "all", pvOpen: null, pvBox: null,
+        pvPick: null, pvFold: new Map(), pvBars: new Map(), pvRun: null, pvSeq: 0, isBase: false, dropped: opts.dropped || null,
       };
       _dtplSb = S;
       S.page = page;
       S.sb = page.sandbox || {};
       S.t = page.part_type || {};
+      S.isBase = S.sb.level === "base";
+      S.counts = page.counts || {};
       S.parts = page.parts || [];
       S.catch = page.catch || null;
       S.marks = page.marks || [];
@@ -15077,10 +15135,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       else if (!keep) S.out = null;
       S.flash = (msg) => S.warnEl.replaceChildren(msg ? dtplWarn(msg) : "");
       S.repaint = () => { if (here()) dtplSbPaint(S); };
+      S.repaintHead = () => { if (here()) dtplSbPaint(S, "head"); };
+      S.pvRepaint = () => { if (here()) dtplPvPaint(S); };
       dtplSbPaint(S);
+      // Phase 6: put forward, the preview stands above the sheet; in play there is none.
+      dtplPvSync(S);
       // The sheets: the sandbox's own render of the reference when it has one,
       // else the reference on the Base alone (phase 1). A part's sheets stay up.
-      dtplSbShow(S, S.shown && S.shown.kind === "part" ? S.shown : {});
+      // A Base sandbox has no reference and no catch: it is drawn by its preview.
+      if (!S.isBase) dtplSbShow(S, S.shown && S.shown.kind === "part" ? S.shown : {});
       // Renders asked before this page was opened: watched in the pump's order.
       if (!keep) {
         const open = [...S.renders.values()].filter((r) => r.state === "running" || r.state === "queued")
@@ -15090,7 +15153,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       // The catch on open: watch a queued one, ask for one when there is none,
       // it was skipped or cancelled, or it was taken on another body.
       const c = S.catch;
-      if (keep) return;
+      if (keep || S.isBase) return;
       const otherBody = !!(c && S.sb.body_sha256 && c.body_sha256 && c.body_sha256 !== S.sb.body_sha256);
       if (c && (c.status === "queued" || c.status === "running")) dtplSbWatchCatch(S, c.item_id);
       else if (c && c.status === "failed") { const p = drProgress({ label: "Catch" }); S.catchSlot.replaceChildren(p.el); p.jump(100, false, c.error || "Failed"); }
@@ -15104,13 +15167,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       return S.out && Array.isArray(S.out.parts) ? S.out.parts.find((p) => p.key === k) || null : null;
     };
 
-    function dtplSbPaint(S) {
+    function dtplSbPaint(S, only) {
       const RC = dtplRC();
       const host = dtplHost();
       const sb = S.sb, t = S.t;
+      const isBase = S.isBase = sb.level === "base";
+      const put = sb.state === "put_forward";
       const rules = (sb.body && Array.isArray(sb.body.rules)) ? sb.body.rules : [];
       const changes = Array.isArray(sb.changes) ? sb.changes : [];
-      const back = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplOpenType(t.id || sb.part_type_id) }, `← ${t.name || "Part type"}`);
+      const back = el("button", { class: "btn btn-xs", type: "button", onclick: () => (isBase ? dtplOpenBase() : dtplOpenType(t.id || sb.part_type_id)) }, isBase ? "← Base" : `← ${t.name || "Part type"}`);
       const renameBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSandboxNameModal(t, sb) }, "Rename");
       const discardBtn = el("button", { class: "btn btn-xs", type: "button", onclick: () => dtplSbDiscard(S) }, "Discard");
       // Phase 5: Render draws the reference with the working copy; "Behind vN"
@@ -15121,14 +15186,40 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const ahead = sb.behind ? ((sb.behind.base || sb.behind.type || {}).to || null) : null;
       const bringBtn = ahead ? el("button", { class: "btn btn-xs", type: "button" }, "Bring up") : null;
       if (bringBtn) bringBtn.onclick = () => dtplSbBringUp(S, bringBtn);
+      // Phase 6. In play: Decide… puts the sandbox forward (off, with the reason
+      // on hover, while it may not be). Put forward: what it would be saved as,
+      // the preview in one line, Save (or Preview again once the rules moved
+      // after the preview), Back to sandbox.
+      const decideBtn = el("button", { class: "btn btn-xs", type: "button", title: sb.decide_refusal || null }, "Decide…");
+      decideBtn.disabled = !!sb.decide_refusal;
+      decideBtn.onclick = () => dtplSbDecide(S, decideBtn);
+      const word = isBase ? "Base" : (t.name || "Part type");
+      const tgt = sb.target || {};
+      const to = String(tgt.label || "").startsWith(`${word} `) ? String(tgt.label).slice(word.length + 1) : (tgt.version != null ? `v${tgt.version}` : "");
+      const pv = put ? S.pv : null;
+      const muted = dtplPvMuted(S);
+      const why = pv && pv.save ? pv.save.why || null : null;
+      const saveBtn = muted
+        ? el("button", { class: "btn btn-xs btn-primary", type: "button" }, "Preview again")
+        : el("button", { class: "btn btn-xs btn-primary", type: "button", title: why }, `Save${tgt.version != null ? ` v${tgt.version}` : ""}…`);
+      if (muted) saveBtn.onclick = () => dtplPvAgain(S, saveBtn);
+      else { saveBtn.disabled = !(pv && pv.save && pv.save.allowed); saveBtn.onclick = () => dtplSbSaveModal(S); }
+      const backBtn = el("button", { class: "btn btn-xs", type: "button" }, "Back to sandbox");
+      backBtn.onclick = () => dtplSbReturn(S, backBtn);
+      const sumEl = pv && pv.summary_line ? el("span", { class: pv.warn ? "dtpl-line is-warn" : "muted t-sm" }, pv.summary_line) : null;
+      const title = put ? `${word} · "${sb.name || ""}" → ${to}`
+        : isBase ? `Base · Sandbox "${sb.name || ""}"`
+        : `${t.name || "Part type"} · Sandbox "${sb.name || ""}"`;
+      const titleEl = el("strong", {}, title);
+      const spacer = el("span", { style: "flex:1" });
       const head = el("div", { class: "drawing-head dtpl-sb-head" }, [
         back,
         el("div", { class: "drawing-title" }, [
-          el("strong", {}, `${t.name || "Part type"} · Sandbox "${sb.name || ""}"`),
+          titleEl,
           ahead ? el("span", { class: "dtpl-behind" }, ahead.version != null ? `Behind v${ahead.version}` : "Behind") : null,
         ].filter(Boolean)),
-        el("span", { style: "flex:1" }),
-        bringBtn, renderBtn, renameBtn, discardBtn,
+        spacer,
+        ...(put ? [sumEl, saveBtn, backBtn, discardBtn] : [bringBtn, isBase ? null : renderBtn, decideBtn, renameBtn, discardBtn]),
       ].filter(Boolean));
       // The shell is built once per page: a repaint never moves the reference
       // sheets (their scroll stays), and the box being typed in keeps its focus.
@@ -15136,9 +15227,26 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const fresh = !sh || sh.host !== host || !host.contains(sh.surface);
       if (fresh) {
         sh = S.shell = { host, head, tabs: el("div", {}), pane: el("div", { class: "dtpl-pane" }), rail: el("div", { class: "drawing-rail" }) };
-        sh.surface = el("div", { class: "drawing-surface" }, [el("div", { class: "drawing-file dtpl-file" }, [S.renderSlot, S.refSlot, sh.tabs, sh.pane]), sh.rail]);
+        sh.surface = el("div", { class: "drawing-surface" }, [el("div", { class: "drawing-file dtpl-file" }, [S.decideSlot, S.renderSlot, S.refSlot, sh.tabs, sh.pane]), sh.rail]);
         host.replaceChildren(head, S.warnEl, sh.surface);
+      } else if (only === "head" && (sh.btns || []).some((b) => b && b.__drBusy)) {
+        // A poll while one of the head's buttons is at work: the head is not
+        // swapped (the button would come back live, without its bar, and a second
+        // press would send the call again). The title and the summary move in
+        // place; the buttons are painted again when the call has answered.
+        if (sh.titleEl) sh.titleEl.textContent = title;
+        if (sh.sumEl && sumEl) sh.sumEl.replaceWith(sumEl);
+        else if (sh.sumEl) sh.sumEl.remove();
+        else if (sumEl && sh.sumAnchor && sh.sumAnchor.isConnected) sh.sumAnchor.after(sumEl);
+        sh.sumEl = sumEl;
+        sh.headStale = true;
+        dtplPvPaint(S);
+        return;
       } else { sh.head.replaceWith(head); sh.head = head; }
+      sh.btns = [saveBtn, backBtn, discardBtn, bringBtn, renderBtn, decideBtn, renameBtn];
+      sh.titleEl = titleEl; sh.sumEl = put ? sumEl : null; sh.sumAnchor = spacer; sh.headStale = false;
+      // A poll of the preview moves the head and the table only: the tabs, a form being typed in and the rail stay.
+      if (only === "head" && !fresh) { dtplPvPaint(S); return; }
       const focused = document.activeElement;
       const inHand = !!(focused && S.handSlot.contains(focused));
       let caret = null;
@@ -15149,7 +15257,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         { id: "try", label: `Try on ${S.parts.length}`, build: (p) => { dtplSbTab(S, "try"); dtplSbTryPane(S, p); } },
         // Compare has its own two panes: the sheet above the tabs steps aside.
         { id: "compare", label: "Compare", build: (p) => { dtplSbTab(S, "compare"); dtplSbComparePane(S, p); } },
-      ], pane, S.tab);
+        // A Base sandbox: Rules only. A Base change is drawn by its preview.
+      ].filter((x) => !isBase || x.id === "rules"), pane, isBase ? "rules" : S.tab);
 
       // The rail: CHANGE (n) with × per operation, Marks, the catch's bar.
       const changeRows = changes.length ? changes.map((line, index) => {
@@ -15183,9 +15292,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const notDrawn = RC && rSum ? RC.renderRuleNotes(rSum, rules, null).not_drawn : [];
       const onBase = rNow && rNow.base_version != null ? `Base v${rNow.base_version}` : (sb.base && sb.base.label) || "—";
       sh.tabs.replaceWith(tabs); sh.tabs = tabs;
-      sh.rail.replaceChildren(
+      // What the seed held that a rule cannot say (phase 6): listed once, under the changes.
+      const lostSeed = Array.isArray(S.dropped) ? S.dropped : [];
+      sh.rail.replaceChildren(...[
         el("h4", { class: "drawing-rail-h" }, `Change (${changes.length})`),
         el("div", { class: "dr-patch-lines" }, changeRows),
+        ...(lostSeed.length ? [
+          el("h4", { class: "drawing-rail-h" }, `Not carried (${lostSeed.length})`),
+          el("div", { class: "dr-patch-lines" }, lostSeed.map((d) => el("div", { class: "dr-patch-line" }, el("span", {}, [d.what, d.why].filter(Boolean).join(" · "))))),
+        ] : []),
+        ...(isBase ? [] : [
         el("h4", { class: "drawing-rail-h" }, `Marks (${S.picks.length + (S.marks || []).length})`),
         ...pickRows, ...stored,
         el("h4", { class: "drawing-rail-h" }, "Catch"),
@@ -15202,21 +15318,23 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           el("h4", { class: "drawing-rail-h" }, `Not drawn (${notDrawn.length})`),
           el("div", { class: "dr-patch-lines" }, notDrawn.map((line) => el("div", { class: "dr-patch-line" }, el("span", {}, line)))),
         ] : []),
+        ]),
         el("h4", { class: "drawing-rail-h" }, "Sandbox"),
         el("dl", { class: "drawing-meta" }, [
           el("dt", {}, "By"), el("dd", {}, sb.by_label || "—"),
           el("dt", {}, "Started"), el("dd", {}, dtplWhen(sb.created_at)),
           el("dt", {}, "Changed"), el("dd", {}, dtplWhen(sb.updated_at)),
         ]),
-      );
+      ]);
       if (inHand && focused.isConnected && document.activeElement !== focused) {
         focused.focus();
         if (caret) try { focused.setSelectionRange(caret[0], caret[1]); } catch { /* not a text box */ }
       }
       // The render line, the cap over the sheet and the verdict under it follow
       // the sandbox as it is now: after an operation the render reads stale.
-      dtplSbRenderLine(S); dtplSbCap(S); dtplSbVerdict(S);
+      if (!isBase) { dtplSbRenderLine(S); dtplSbCap(S); dtplSbVerdict(S); }
       dtplSbRings(S);
+      dtplPvPaint(S);
     }
 
     // RULES: EDGES (pencil) · the rules (drag to reorder, ✎, ×) · [+ Rule] · the
@@ -15241,6 +15359,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const edgeSlot = el("div", {});
       p.append(
         S.opSlot,
+        ...(S.isBase ? dtplSbBaseLines(S) : []),
         el("h4", { class: "drawing-rail-h" }, "Edges"),
         dtplEdgesRows(lines, reads, () => dtplSbEdgesForm(S, edgeSlot)),
         edgeSlot,
@@ -15331,6 +15450,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
 
     // ---- The catch: request, poll every 1.5 s, repaint counts and rings --------
     async function dtplSbRequestCatch(S, mark) {
+      if (S.isBase) return;     // a Base change is drawn by its preview
       const seq = ++S.catchSeq;
       if (_dtplCatchTimer) { clearTimeout(_dtplCatchTimer); _dtplCatchTimer = null; }
       const p = drProgress({ label: "Catch" });
@@ -15433,6 +15553,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!res) return false;
       await dtplSbTake(S, res.sandbox, res.marks, !!(o.marks && o.marks.length) || (S.marks || []).length > 0);
       dtplSbRequestCatch(S, null);
+      dtplPvSync(S);     // put forward: the rows were previewed on other rules now
       return true;
     }
     async function dtplSbRemoveOp(S, index, btn) {
@@ -15445,6 +15566,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!res) return;
       await dtplSbTake(S, res.sandbox, res.marks, (S.marks || []).length > 0);
       dtplSbRequestCatch(S, null);
+      dtplPvSync(S);
     }
     // The answer's sandbox and its stored marks. The page is read again when the
     // answer lacks the CHANGE lines, or lacks the marks and they may have changed.
@@ -16268,6 +16390,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("dl", { class: "drawing-meta" }, [
           el("dt", {}, "Changes"), el("dd", {}, `${n} ${n === 1 ? "change" : "changes"}`),
           el("dt", {}, "Marks"), el("dd", {}, String((S.marks || []).length)),
+          el("dt", {}, "Renders"), el("dd", {}, String((S.counts && S.counts.renders) || 0)),
           el("dt", {}, "Started"), el("dd", {}, `${dtplWhen(sb.created_at)}${sb.by_label ? ` · ${sb.by_label}` : ""}`),
         ]),
         err,
@@ -16284,7 +16407,594 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         cancel.disabled = false;
         if (!ok) { discard.disabled = false; return; }
         close();
-        dtplOpenType(S.t.id || sb.part_type_id);
+        if (S.isBase) dtplOpenBase(); else dtplOpenType(S.t.id || sb.part_type_id);
+      };
+    }
+
+    // ---- Phase 6: Decide and Save (DRAWING_TEMPLATES §5, §6; DRAWINGS_TAB_UX §17) ----
+    // A sandbox is put forward with Decide…; its preview then stands above the
+    // sheet: one row per drawing of the type and per part with CAD that has no
+    // drawing (for the Base: grouped by type, then No part type). The rows,
+    // their state, the Effect in words and whether Save is allowed are the
+    // server's (getDrawingTemplatePreview); the page filters, ticks and paints.
+    // Seconds a row costs the worker: render-job-core's (the test holds them equal).
+    const DTPL_PV_SECONDS = { drawing: 22, part: 12 };
+    const dtplPvMinutes = (rows) => Math.max(1, Math.ceil((rows || []).reduce((n, r) => n + (r.state === "skipped" ? 0 : DTPL_PV_SECONDS[r.kind === "part" ? "part" : "drawing"]), 0) / 60));
+    // Which rows a chip shows: the same reading as the server's counts.
+    // A part without a drawing has one side: it is never "changed" (it lists under No drawing).
+    const dtplPvFilter = (chip, r) => (chip === "changed" ? r.state === "fresh" && r.kind !== "part" && r.no_difference === false
+      : chip === "fail" ? r.state === "fresh" && r.verdict !== "pass"
+      : chip === "none" ? r.kind === "part"
+      : chip === "skipped" ? r.state === "skipped"
+      : chip === "left" ? !["fresh", "skipped", "queued", "running"].includes(r.state)
+      : true);
+    // The rules moved after the preview: every row was drawn on other content.
+    // Read from the server's answer, and at once from the fingerprint the page
+    // holds, so an Apply mutes the rows before the next read arrives.
+    const dtplPvMuted = (S) => {
+      const pv = S.sb.state === "put_forward" ? S.pv : null;
+      if (!pv) return false;
+      if (pv.save && pv.save.why === "Changed after the preview") return true;
+      const was = pv.sandbox && pv.sandbox.body_sha256, now = S.sb.body_sha256;
+      return !!(was && now && was !== now && (pv.rows || []).some((r) => r.state === "fresh" || r.state === "stale"));
+    };
+    // A sample is asked for before a run of more than twelve rows.
+    const dtplPvPicking = (S) => {
+      const pv = S.pv, c = (pv && pv.counts) || {};
+      return !!(pv && pv.ask && !(Number(c.previewed) > 0) && !(Number(c.running) > 0));
+    };
+
+    // The preview follows the sandbox: read when it is put forward, dropped when it is in play.
+    function dtplPvSync(S) {
+      if (S.sb.state === "put_forward") { dtplPvLoad(S); return; }
+      S.pvSeq++;
+      if (_dtplPvTimer) { clearTimeout(_dtplPvTimer); _dtplPvTimer = null; }
+      if (S.pvRun) { S.pvRun.bar.stop(); S.pvRun = null; S.pvBarSlot.replaceChildren(); }
+      S.pv = null; S.pvOpen = null; S.pvPick = null;
+      dtplPvPaint(S);
+    }
+    async function dtplPvLoad(S) {
+      const seq = ++S.pvSeq;
+      let r;
+      try { r = await API.post(token, "getDrawingTemplatePreview", { id: S.id }); }
+      catch (ex) { if (seq === S.pvSeq && dtplSbAlive(S)) S.flash(ex.message); return false; }
+      if (seq !== S.pvSeq || !dtplSbAlive(S)) return false;
+      dtplPvTake(S, r);
+      return true;
+    }
+    // One preview answer. It carries the sandbox as the server holds it: an
+    // answer older than the page (an operation was applied meanwhile) is read again.
+    function dtplPvTake(S, pv) {
+      const sbx = pv && pv.sandbox ? pv.sandbox : null;
+      if (sbx && Number(sbx.rev) < Number(S.sb.rev)) { dtplPvLoad(S); return; }
+      const moved = !!(sbx && (sbx.rev !== S.sb.rev || sbx.state !== S.sb.state));
+      // The same answer as the last one (a poll while a row is drawn): nothing is painted again.
+      const facts = (x) => JSON.stringify(x ? [x.rows, x.counts, x.save, x.groups, x.changes, x.summary_line] : null);
+      const same = !moved && !!S.pv && facts(S.pv) === facts(pv);
+      if (sbx) S.sb = { ...S.sb, ...sbx };
+      S.pv = S.sb.state === "put_forward" ? pv : null;
+      if (same) { dtplPvWatch(S); return; }
+      if (S.pv && !S.pvPick) {
+        const rows = S.pv.rows || [];
+        const asked = rows.filter((r) => r.sampled && r.state !== "skipped").map((r) => r.key);
+        S.pvPick = new Set(asked.length ? asked : (S.pv.sample || []));
+      }
+      if (moved) S.repaint(); else S.repaintHead();
+      dtplPvWatch(S);
+    }
+
+    // The bar of a run: "Rendering 2 of 3" from the rows still queued or drawn,
+    // [Cancel] beside it. It ends and leaves when no row is open; with no worker
+    // on any row for the idle limit it ends "No worker" (the rows stay queued and
+    // are drawn when a worker gets to them).
+    function dtplPvWatch(S) {
+      if (_dtplPvTimer) { clearTimeout(_dtplPvTimer); _dtplPvTimer = null; }
+      const pv = S.pv;
+      const open = pv ? Number((pv.counts || {}).running) || 0 : 0;
+      let run = S.pvRun;
+      if (!open) {
+        // The run is over: Cancel leaves at once, the bar lands on 100 and leaves by itself.
+        if (run) { S.pvRun = null; S.pvBarSlot.replaceChildren(run.bar.el); if (run.lost) run.bar.stop(); else run.bar.done(""); run.bar.remove(run.lost ? 0 : 900); }
+        return;
+      }
+      if (!run || run.lost) {
+        if (run) run.bar.stop();
+        run = S.pvRun = { done: 0, last: open, idle: 0, misses: 0, lost: false, bar: drProgress({ label: "Preview" }) };
+        const cancel = el("button", { class: "btn btn-xs", type: "button" }, "Cancel");
+        cancel.onclick = () => dtplPvCancel(S, cancel);
+        run.bar.el.style.flex = "1";
+        S.pvBarSlot.replaceChildren(el("div", { style: "display:flex;align-items:center;gap:0.5rem;margin-bottom:0.4rem" }, [run.bar.el, cancel]));
+      }
+      run.done += Math.max(0, run.last - open);
+      run.last = open;
+      const n = run.done + open, k = Math.min(run.done, n - 1);
+      const drawn = (pv.rows || []).some((r) => r.state === "running");
+      if (drawn) run.idle = 0;
+      else if (++run.idle > 40) { run.lost = true; run.bar.fail("No worker"); return; }
+      run.bar.stage(Math.max(1, (k / n) * 100), ((k + 1) / n) * 100, 30000, drawn ? `Rendering ${k + 1} of ${n}` : "Waiting for the worker");
+      const tick = async () => {
+        _dtplPvTimer = null;
+        if (!dtplSbAlive(S) || S.pvRun !== run) { run.bar.stop(); return; }
+        // Another Drawings sub-tab in front: no calls; the poll picks up again when Drawing Templates is shown.
+        if (_subTab !== "drawing_templates") { _dtplPvTimer = setTimeout(tick, 3000); return; }
+        const seq = ++S.pvSeq;
+        let r;
+        try { r = await API.post(token, "getDrawingTemplatePreview", { id: S.id }); run.misses = 0; }
+        catch (ex) {
+          if (!dtplSbAlive(S) || S.pvRun !== run) return;
+          // A 4xx ends the poll; a network blip or a 5xx backs off and tries again.
+          const fatal = !!(ex && ex.status >= 400 && ex.status < 500);
+          if (fatal || ++run.misses > 5) { run.lost = true; run.bar.fail(ex.message); return; }
+          _dtplPvTimer = setTimeout(tick, 6000);
+          return;
+        }
+        if (seq !== S.pvSeq || !dtplSbAlive(S) || S.pvRun !== run) return;
+        dtplPvTake(S, r);
+      };
+      _dtplPvTimer = setTimeout(tick, drawn ? 3000 : run.idle > 20 ? 15000 : run.idle > 8 ? 5000 : 3000);
+    }
+
+    // Decide…: the sandbox is put forward; with twelve rows or fewer the whole
+    // preview is queued by the same call. A refusal is flashed in the server's words.
+    async function dtplSbDecide(S, btn) {
+      S.flash("");
+      let moved = false;
+      const res = await drBusy(btn, async () => {
+        try { return await API.post(token, "decideDrawingTemplateSandbox", { id: S.id, rev: S.sb.rev }); }
+        catch (ex) { S.flash(ex.message); moved = ex.status === 409; return false; }
+      });
+      if (btn.isConnected) btn.disabled = false;
+      if (!res) { if (moved) dtplOpenSandbox(S.id, { keep: true }); return; }
+      S.pvPick = null; S.pvChip = "all"; S.pvOpen = null; S.pvFold = new Map();
+      S.pvSeq++;
+      dtplPvTake(S, res.preview || null);
+    }
+    // Back to sandbox: in play again; the record of the preview stays with the server.
+    // The head painted again when a poll was held back while one of its buttons was at work.
+    const dtplSbHeadSettle = (S) => { if (S.shell && S.shell.headStale && typeof S.repaintHead === "function") S.repaintHead(); };
+    async function dtplSbReturn(S, btn) {
+      // One call at a time, whatever node the press came from.
+      if (S.returning) return;
+      S.returning = true;
+      S.flash("");
+      let moved = false;
+      let res;
+      try {
+        res = await drBusy(btn, async () => {
+          try { return await API.post(token, "returnDrawingTemplateSandbox", { id: S.id, rev: S.sb.rev }); }
+          catch (ex) { S.flash(ex.message); moved = ex.status === 409; return false; }
+        });
+      } finally { S.returning = false; }
+      if (btn.isConnected) btn.disabled = false;
+      if (!res) { if (moved) dtplOpenSandbox(S.id, { keep: true }); else dtplSbHeadSettle(S); return; }
+      if (res.sandbox) S.sb = { ...S.sb, ...res.sandbox };
+      dtplPvSync(S);
+      S.repaint();
+    }
+    // Queue rows: `only` the ticked ones (a sample), `rest` every row that is not fresh, neither: all.
+    async function dtplPvRequest(S, ask, btn) {
+      S.flash("");
+      let moved = false;
+      const res = await drBusy(btn, async () => {
+        try { return await API.post(token, "requestDrawingTemplatePreview", { id: S.id, rev: S.sb.rev, ...ask }); }
+        catch (ex) { S.flash(ex.message); moved = ex.status === 409; return false; }
+      });
+      if (btn && btn.isConnected) btn.disabled = false;
+      if (!res) { if (moved) dtplOpenSandbox(S.id, { keep: true }); else dtplSbHeadSettle(S); return; }
+      S.pvSeq++;
+      dtplPvTake(S, res.preview || null);
+      dtplSbHeadSettle(S);
+    }
+    // Preview again, after the rules moved: what the ticks hold when the sample
+    // bar is in play (the same request as its own "Preview on N"), else every row.
+    function dtplPvAgain(S, btn) {
+      const rows = (S.pv && S.pv.rows) || [];
+      if (S.pv && S.pv.ask && S.pvPick) {
+        const can = rows.filter((r) => r.state !== "skipped");
+        const ticked = can.filter((r) => S.pvPick.has(r.key)).map((r) => r.key);
+        if (ticked.length) return dtplPvRequest(S, ticked.length === can.length ? {} : { only: ticked }, btn);
+      }
+      return dtplPvRequest(S, { rest: true }, btn);
+    }
+    // Cancel: what is still queued; a row the worker has taken finishes.
+    async function dtplPvCancel(S, btn) {
+      S.flash("");
+      const ok = await drBusy(btn, async () => {
+        try { await API.post(token, "cancelDrawingTemplatePreview", { id: S.id }); return true; }
+        catch (ex) { S.flash(ex.message); return false; }
+      });
+      if (btn.isConnected) btn.disabled = false;
+      if (ok) dtplPvLoad(S);
+    }
+
+    // The slot above the sheet: the run's bar, the change in words, the chips,
+    // the sample bar (more than twelve rows, before a run), the table.
+    function dtplPvPaint(S) {
+      const slot = S.decideSlot;
+      const pv = S.sb.state === "put_forward" ? S.pv : null;
+      slot.style.display = pv ? "" : "none";
+      if (!pv) {
+        dtplPvStop(); S.pvBox = null;
+        for (const b of S.pvBars.values()) b.stop();
+        S.pvBars.clear();
+        slot.classList.remove("is-muted");
+        slot.replaceChildren();
+        return;
+      }
+      const rows = Array.isArray(pv.rows) ? pv.rows : [];
+      const c = pv.counts || {};
+      const muted = dtplPvMuted(S);
+      const picking = dtplPvPicking(S);
+      slot.classList.toggle("is-muted", muted);
+      const changes = Array.isArray(pv.changes) ? pv.changes : [];
+      const changeLine = changes.length
+        ? el("div", { class: "dr-strip-head" }, changes.flatMap((line, i) => (i ? [dtplDot(), el("span", {}, line)] : [el("span", {}, line)])))
+        : null;
+      const n = (k) => Number(c[k]) || 0;
+      const left = rows.filter((r) => dtplPvFilter("left", r)).length;
+      const chips = [
+        ["all", `All (${rows.length})`], ["changed", `Changed (${n("changed")})`], ["fail", `Fail (${n("fail") + n("failure")})`], ["none", `No drawing (${n("no_drawing")})`],
+        n("skipped") > 0 ? ["skipped", `Skipped (${n("skipped")})`] : null,
+        left > 0 ? ["left", `Not previewed (${left})`] : null,
+      ].filter(Boolean);
+      if (!chips.some(([id]) => id === S.pvChip)) S.pvChip = "all";
+      const chipEl = el("div", { class: "dtpl-chips" }, chips.map(([id, label]) => bomChip(label, { active: S.pvChip === id, onClick: () => { S.pvChip = id; dtplPvPaint(S); } })));
+      const shown = rows.filter((r) => dtplPvFilter(S.pvChip, r));
+      // After a sample, or after a cancel: the rows that are left.
+      const restBtn = !picking && !muted && !n("running") && left > 0 ? el("button", { class: "btn btn-xs", type: "button" }, "Preview the rest") : null;
+      if (restBtn) restBtn.onclick = () => dtplPvRequest(S, { rest: true }, restBtn);
+      let bulk = null;
+      if (picking) {
+        const can = rows.filter((r) => r.state !== "skipped");
+        const pick = S.pvPick || (S.pvPick = new Set());
+        const ticked = can.filter((r) => pick.has(r.key));
+        const go = el("button", { class: "btn btn-sm btn-primary", type: "button" }, `Preview on ${ticked.length} · ${dtplPvMinutes(ticked)} min`);
+        go.disabled = !ticked.length;
+        go.onclick = () => dtplPvRequest(S, ticked.length === can.length ? {} : { only: ticked.map((r) => r.key) }, go);
+        bulk = el("div", { class: "cs-bulk" }, [
+          el("strong", {}, `${ticked.length} selected`), go,
+          el("button", { class: "btn btn-sm", type: "button", onclick: () => { for (const r of can) pick.add(r.key); dtplPvPaint(S); } }, "All"),
+          el("button", { class: "btn btn-sm", type: "button", onclick: () => { pick.clear(); dtplPvPaint(S); } }, "Clear"),
+        ]);
+      }
+      slot.replaceChildren(...[
+        S.pvBarSlot, changeLine,
+        el("div", { style: "display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;margin:0.4rem 0" }, [chipEl, el("span", { style: "flex:1" }), restBtn].filter(Boolean)),
+        bulk,
+        dtplPvTable(S, shown, { groups: pv.groups || null, all: rows, picking, muted }),
+      ].filter(Boolean));
+    }
+
+    // The preview's table (also a version's Proof, read only): ▶ · Part · CAD ·
+    // Drawing · Issue · On · Dimensions · Effect · Verify. `S` holds what outlives
+    // a repaint: the open row and its pane, the ticks, the folded groups, the
+    // row bars; S.pvRepaint() paints again.
+    function dtplPvTable(S, rows, o = {}) {
+      const cols = 9;
+      const all = o.all || rows;
+      if (S.pvBox && S.pvBox.key !== S.pvOpen) { dtplPvStop(); S.pvBox = null; }
+      // A queued or drawn row carries its own bar, kept across repaints.
+      const live = new Set();
+      const barOf = (r) => {
+        live.add(r.key);
+        let b = S.pvBars.get(r.key);
+        if (!b) { b = drProgress({ label: "Preview", inline: true }); S.pvBars.set(r.key, b); }
+        if (r.state === "running") b.stage(DR_QUEUE_TOP, 95, (r.kind === "part" ? 12 : 22) * 1000, "Rendering");
+        else b.stage(1, DR_QUEUE_TOP, 15000, "Queued");
+        return b.el;
+      };
+      const tone = (t) => (t === "warn" ? "is-warn" : t === "muted" ? "muted" : null);
+      const rowEl = (r) => {
+        const open = S.pvOpen === r.key;
+        const opens = !!r.item_id && (r.state === "fresh" || r.state === "stale");
+        const tick = o.picking && !o.readOnly ? el("input", {
+          type: "checkbox", class: "dtpl-pick", "aria-label": "Select", checked: !!(S.pvPick && S.pvPick.has(r.key)), disabled: r.state === "skipped",
+          onchange: (e) => { if (e.currentTarget.checked) S.pvPick.add(r.key); else S.pvPick.delete(r.key); S.pvRepaint(); },
+        }) : null;
+        const effect = Array.isArray(r.effect) ? r.effect.filter((e) => e && e.text) : [];
+        const dims = r.dimensions || {};
+        let verify;
+        if (!o.readOnly && (r.state === "queued" || r.state === "running")) verify = barOf(r);
+        else if (r.state === "fresh" || r.state === "stale") verify = el("span", { class: r.verdict === "pass" ? null : "is-warn" }, r.verify || "—");
+        else if (r.state === "skipped") verify = el("span", {}, "Skipped");
+        else if (r.state === "failed") verify = el("span", { class: "is-warn" }, "Failed");
+        else verify = el("span", { class: "muted" }, "Not previewed");
+        return el("tr", {
+          class: opens ? "dtpl-row" : null,
+          // A row drawn on other content than the sandbox holds now reads muted (the whole table is, after an edit).
+          style: r.state === "stale" && !o.muted ? "opacity:0.45" : null,
+          onclick: opens ? (e) => { if (hitRowControl(e)) return; S.pvOpen = open ? null : r.key; S.pvRepaint(); } : null,
+        }, [
+          el("td", { style: "white-space:nowrap" }, [tick, opens ? el("span", { class: "muted" }, open ? "▼" : "▶") : null].filter(Boolean)),
+          el("td", {}, [
+            el("span", { style: "font-family:monospace;font-size:0.8125rem" }, r.part_number || "—"), " ",
+            r.name || "", r.is_reference ? el("span", { class: "dtpl-badge" }, "Reference") : null,
+          ].filter(Boolean)),
+          el("td", {}, r.cad_revision ? String(r.cad_revision) : "—"),
+          el("td", {}, r.drawing_number ? el("span", { title: r.drawing_number, style: "white-space:nowrap" }, `…${String(r.drawing_number).slice(-8)}`) : dtplDash()),
+          el("td", { style: "white-space:nowrap" }, r.issue ? [String(r.issue), " ", r.issue_status ? drawingStatusChip(r.issue_status) : null].filter(Boolean) : dtplDash()),
+          el("td", {}, r.on_label || "—"),
+          el("td", { style: "white-space:nowrap" }, dims.before == null && dims.after == null ? "—" : `${dims.before ?? "—"} → ${dims.after ?? "—"}`),
+          el("td", {}, effect.length ? effect.flatMap((e, i) => {
+            const span = el("span", { class: tone(e.tone), title: e.title || null }, e.text);
+            return i ? [" ", dtplDot(), " ", span] : [span];
+          }) : ""),
+          el("td", {}, verify),
+        ]);
+      };
+      const body = [];
+      // Only a row that opens (drawn, fresh or stale) has a pane. A row that is
+      // queued again keeps being the open one (S.pvOpen) but shows no pane, and
+      // the pane kept for it is let go: when it is drawn its sheets are loaded.
+      const push = (r) => {
+        body.push(rowEl(r));
+        if (S.pvOpen !== r.key) return;
+        if (r.item_id && (r.state === "fresh" || r.state === "stale")) body.push(dtplPvOpenRow(S, r, cols));
+        else if (S.pvBox && S.pvBox.key === r.key) { dtplPvStop(); S.pvBox = null; }
+      };
+      if (Array.isArray(o.groups) && o.groups.length) {
+        for (const g of o.groups) {
+          const gid = g.part_type_id || "";
+          const mine = rows.filter((r) => (r.part_type_id || "") === gid);
+          if (!mine.length) continue;
+          // A group whose every row was previewed and reads no difference starts folded.
+          const whole = all.filter((r) => (r.part_type_id || "") === gid);
+          // (A part without a drawing has nothing to compare: it does not keep the group open.)
+          const quiet = whole.some((r) => r.no_difference === true) && whole.every((r) => r.state === "fresh" && r.verdict === "pass" && r.no_difference !== false);
+          const folded = S.pvFold.has(gid) ? S.pvFold.get(gid) : quiet;
+          body.push(el("tr", { class: "dtpl-pv-group", onclick: () => { S.pvFold.set(gid, !folded); S.pvRepaint(); } },
+            el("td", { colspan: cols, class: g.warn ? "is-warn" : null }, `${folded ? "▶" : "▼"} ${g.name || "No part type"} · ${g.line || ""}`)));
+          if (!folded) mine.forEach(push);
+        }
+      } else rows.forEach(push);
+      for (const [key, b] of [...S.pvBars]) if (!live.has(key)) { b.stop(); S.pvBars.delete(key); }
+      const wrap = dtplTable(["", "Part", "CAD", "Drawing", "Issue", "On", "Dimensions", "Effect", "Verify"],
+        body.length ? body : [dtplEmpty(cols, all.length ? "No rows." : "No parts with CAD.")]);
+      wrap.firstChild.classList.add("dtpl-try");
+      return wrap;
+    }
+
+    // One row open at a time: the current sheets beside the candidate's, turning
+    // together, the changed rows amber on the right; a part without a drawing has
+    // one pane. Under them the engine's checks, its findings, the changed rows in
+    // words. The pane is kept on S while the row stays open, so a repaint (the
+    // poll, a chip) never loads the sheets again.
+    function dtplPvOpenRow(S, r, cols) {
+      let box = S.pvBox;
+      if (!box || box.key !== r.key || box.item_id !== r.item_id) {
+        dtplPvStop();
+        box = S.pvBox = { key: r.key, item_id: r.item_id, el: el("div", {}, drLoading("Loading the sheets…")) };
+        dtplPvOpenLoad(S, box, [r.part_number, r.name].filter(Boolean).join(" "));
+      }
+      return el("tr", {}, el("td", { colspan: cols }, box.el));
+    }
+    async function dtplPvOpenLoad(S, box, name) {
+      const mine = () => S.pvBox === box;
+      let r;
+      try { r = await API.post(token, "getDrawingTemplatePreviewRow", { item_id: box.item_id }); }
+      catch (ex) { if (mine()) box.el.replaceChildren(el("div", { class: "error" }, `Couldn't load the row: ${ex.message}`)); return; }
+      if (!mine()) return;
+      const before = r && r.before ? r.before : null;
+      const cand = (r && r.candidate) || {};
+      const rightT = el("div", { class: "drawing-file-target" }, drLoading("Loading the sheets…"));
+      const leftT = before ? el("div", { class: "drawing-file-target" }, drLoading("Loading the sheets…")) : null;
+      const nodes = [];
+      if (before) {
+        const split = drSplit(before.caption || "Current", cand.caption || "Candidate");
+        split.left.append(leftT); split.right.append(rightT);
+        nodes.push(split.el);
+      } else nodes.push(el("div", { class: "drawing-split-cap" }, cand.caption || "Candidate"), rightT);
+      const verify = drVerifyLines(r);
+      if (verify.length) nodes.push(el("dl", { class: "drawing-meta dtpl-verify" }, verify.flatMap((l) => [el("dt", {}, l.label), el("dd", { class: l.warn ? "is-warn" : null }, l.text)])));
+      for (const f of Array.isArray(r.findings) ? r.findings : []) nodes.push(dtplWarn(f));
+      const head = [];
+      for (const h of Array.isArray(r.head) ? r.head : []) { if (head.length) head.push(dtplDot()); head.push(el("span", { class: h.warn ? "is-warn" : null }, h.text)); }
+      const lines = Array.isArray(r.lines) ? r.lines : [];
+      if (head.length || lines.length) nodes.push(el("div", { class: "dr-strip" }, [
+        head.length ? el("div", { class: "dr-strip-head" }, head) : null,
+        lines.length ? el("ul", { class: "dtpl-diff" }, lines.map((l) => el("li", {}, l))) : null,
+      ].filter(Boolean)));
+      box.el.replaceChildren(...nodes);
+      const pair = { left: null, right: null };
+      const mount = async (side, target, art) => {
+        const other = side === "left" ? "right" : "left";
+        const viewer = await drMountSheets(target, art, { name, onSheet: drSyncSheets(() => pair[other]) });
+        if (!viewer) return;
+        if (!mine() || !target.isConnected) { viewer.dispose(); return; }
+        pair[side] = viewer;
+        _dtplPv.push(viewer);
+        if (pair[other] && Number(pair[other].sheet) !== Number(viewer.sheet)) viewer.showSheet(pair[other].sheet);
+        if (side === "right" && before) {
+          const touched = new Set((Array.isArray(r.touched) ? r.touched : []).map(drTouchKey));
+          const rows = touched.size && art.dimensions ? await drFetchDims(art.dimensions) : [];
+          if (mine() && pair.right === viewer) viewer.setTouched(rows.filter((x) => touched.has(drTouchKey(x))).map(drEntId).filter(Boolean));
+        }
+      };
+      if (before) mount("left", leftT, { pngs: before.pngs || [], entities: null });
+      mount("right", rightT, { pngs: cand.pngs || [], entities: cand.entities || null, dimensions: cand.dimensions || null });
+    }
+
+    // ---- Save (§5.4): the facts, then one click; the name typed only when the proof is not whole ----
+    // The releaseModal pattern, never a browser dialog. The facts are the server's
+    // (previewDrawingTemplateSave): what would be written and on what proof.
+    function dtplSbSaveModal(S) {
+      const body = el("div", { style: "min-width:min(640px,88vw)" }, drLoading("Loading the facts…"));
+      const tgt = S.sb.target || {};
+      const close = openModal(`Save${tgt.version != null ? ` v${tgt.version}` : ""}`, body);
+      const setTitle = (txt) => {
+        const h = body.closest(".viewer-dialog")?.querySelector(".viewer-title");
+        if (h) h.textContent = txt;
+      };
+      const amber = (txt) => el("span", { style: "font-size:0.8125rem;color:#b45309;font-weight:600" }, txt);
+      function render(f) {
+        setTitle(f.title || "Save");
+        const err = el("div", { class: "dr-error", style: "display:none;margin-top:0.5rem" });
+        const request = el("input", { class: "up-text", type: "text", "aria-label": "Request", maxlength: "400", value: f.request || "", style: "width:100%" });
+        const changes = Array.isArray(f.changes) ? f.changes : [];
+        const fan = Array.isArray(f.fan_out) ? f.fan_out : null;
+        const lost = Array.isArray(f.dropped_overrides) ? f.dropped_overrides : [];
+        const conf = f.confirm && f.confirm.word ? f.confirm : null;
+        const dropped = new Set();
+        const keyOf = (x) => `${x.part_type_id}|${x.rule_id}`;
+        const go = el("button", { class: "btn btn-sm btn-primary", type: "button" }, `Save${f.version != null ? ` v${f.version}` : ""}`);
+        const cancel = el("button", { class: "btn btn-sm", type: "button", onclick: () => close() }, "Cancel");
+        const typed = conf ? el("input", { class: "up-text", type: "text", "aria-label": `Type ${conf.word} to confirm`, style: "width:12rem" }) : null;
+        // Save is one click; with a Confirm row it stays off until the name is typed, and until every override of a removed rule is dropped.
+        const sync = () => { go.disabled = !!go.__drBusy || (typed ? typed.value.trim() !== conf.word : false) || dropped.size < lost.length; };
+        if (typed) typed.addEventListener("input", sync);
+        const lostRows = lost.map((x) => {
+          const text = el("span", {}, [x.type, x.rule].filter(Boolean).join(" · "));
+          const drop = el("button", { class: "btn btn-xs", type: "button" }, "Drop");
+          drop.onclick = () => { dropped.add(keyOf(x)); text.classList.add("dtpl-dropped"); drop.disabled = true; sync(); };
+          return el("div", { class: "dr-patch-line" }, [text, drop]);
+        });
+        const dl = el("dl", { class: "drawing-meta" }, [
+          el("dt", {}, S.isBase ? "Base" : "Part type"), el("dd", {}, f.rule_set || "—"),
+          el("dt", {}, "Changes"), el("dd", {}, changes.length ? changes.map((line) => el("div", {}, line)) : "—"),
+          el("dt", {}, "Previewed"), el("dd", { class: f.previewed_warn ? "is-warn" : null }, f.previewed || "—"),
+          el("dt", {}, "Verify"), el("dd", { class: f.verify_warn ? "is-warn" : null }, f.verify || "—"),
+          el("dt", {}, "Drafts"), el("dd", {}, f.drafts || "0"),
+          el("dt", {}, "Released"), el("dd", {}, f.released || "0"),
+          ...(f.restored ? [el("dt", {}, "Restored from"), el("dd", {}, f.restored)] : []),
+          ...(fan ? [el("dt", {}, "Types"), el("dd", {}, fan.length ? `${fan.length} · each to its next version` : "0")] : []),
+          ...(conf && Array.isArray(conf.reasons) && conf.reasons.length ? [el("dt", {}, "Confirm"), el("dd", { class: "is-warn" }, conf.reasons.join(" · "))] : []),
+          el("dt", {}, "Request"), el("dd", {}, request),
+        ]);
+        const refusal = f.refusal ? amber([f.refusal, f.refusal_reason].filter(Boolean).join(" · ")) : null;
+        const foot = el("div", { style: "display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:1rem" }, [
+          refusal, el("span", { style: "flex:1" }),
+          ...(conf && !f.refusal ? [el("label", { class: "dtpl-label" }, `Type ${conf.word} to confirm`), typed] : []),
+          cancel, f.refusal ? null : go,
+        ].filter(Boolean));
+        go.onclick = async () => {
+          if (go.__drBusy) return;
+          err.style.display = "none"; cancel.disabled = true;
+          let out = null, moved = null;
+          await drBusy(go, async () => {
+            try {
+              out = await API.post(token, "saveDrawingTemplateChange", {
+                id: S.id, rev: S.sb.rev, request: request.value.trim(),
+                ...(typed ? { confirm: typed.value.trim() } : {}),
+                ...(dropped.size ? { drop: lost.filter((x) => dropped.has(keyOf(x))).map((x) => ({ part_type_id: x.part_type_id, rule_id: x.rule_id })) } : {}),
+              });
+              return true;
+            } catch (ex) {
+              // 409: another version, another rule, a row still drawn. What is true now is read again.
+              if (ex.status === 409) { moved = [ex.message, ex.body && ex.body.reason].filter(Boolean).join(" · "); return false; }
+              err.textContent = ex.message; err.style.display = "";
+              return false;
+            }
+          });
+          cancel.disabled = false;
+          if (moved) { close(); S.flash(moved); dtplOpenSandbox(S.id, { keep: true }); return; }
+          if (!out) { sync(); return; }
+          // The content equals the version it started from: nothing was written.
+          if (out.no_change) { go.replaceWith(amber("No change")); return; }
+          close();
+          await dtplRefreshTypes();
+          if (S.isBase) dtplOpenBase(); else dtplOpenType(S.t.id || S.sb.part_type_id);
+        };
+        body.replaceChildren(...[
+          dl,
+          lost.length ? el("h4", { class: "drawing-rail-h" }, `Overrides of removed rules (${lost.length})`) : null,
+          lost.length ? el("div", { class: "dr-patch-lines" }, lostRows) : null,
+          err, foot,
+        ].filter(Boolean));
+        sync();
+      }
+      (async () => {
+        let f;
+        try { f = await API.post(token, "previewDrawingTemplateSave", { id: S.id }); }
+        catch (ex) { body.replaceChildren(el("div", { class: "error" }, `Couldn't load: ${ex.message}`)); return; }
+        if (body.isConnected) render(f || {});
+      })();
+      return close;
+    }
+
+    // ---- A Base sandbox: the lines it may change beside rules and edges (§5.5, §10.2) ----
+    // One row per tolerance line and the face-sheet order, each label outside
+    // its box; the words are the spec core's. Every Set is one operation.
+    function dtplSbBaseLines(S) {
+      const SC = specCore();
+      const body = S.sb.body || {};
+      const tol = body.tolerances && typeof body.tolerances === "object" ? body.tolerances : {};
+      const words = (SC && SC.TOLERANCE_WORDS) || {};
+      const label = (kind) => (kind === "general" ? "General tolerance" : words[kind] || "");
+      const rows = [];
+      for (const kind of (SC && SC.TOLERANCE_KINDS) || []) {
+        if (!label(kind)) continue;
+        const was = tol[kind] == null ? "" : String(tol[kind]);
+        const box = dtplInput(label(kind), was);
+        box.style.width = "9rem";
+        const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
+        box.addEventListener("input", () => { set.disabled = !box.value.trim() || box.value.trim() === was; });
+        const go = () => { if (!set.disabled) dtplSbApply(S, [{ op: "set_tolerance", kind, tol: box.value.trim(), reason: "" }], { btn: set }); };
+        set.onclick = go;
+        box.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+        rows.push(el("dt", {}, label(kind)), el("dd", { class: "dtpl-edge-dd" }, [box, set]));
+      }
+      const orders = ((SC && SC.FACE_ORDERS) || []).map((v) => [v, ((SC && SC.FACE_ORDER_WORDS) || {})[v] || ""]).filter(([, w]) => w);
+      if (orders.length) {
+        const now = (body.plan && body.plan.face_order) || "";
+        const sel = dtplSelect("Face sheets", now ? orders : [["", "—"], ...orders], now);
+        sel.onchange = () => { if (sel.value && sel.value !== now) dtplSbApply(S, [{ op: "set_sheet_plan", face_order: sel.value, reason: "" }], {}); };
+        rows.push(el("dt", {}, "Face sheets"), el("dd", { class: "dtpl-edge-dd" }, sel));
+      }
+      return [el("h4", { class: "drawing-rail-h" }, "Lines"), el("dl", { class: "drawing-meta dtpl-lines dtpl-edges", style: "align-items:center" }, rows)];
+    }
+
+    // ---- History: Proof and Restore (§6) ----
+    // Proof: the rows of the preview a version was saved on, read only.
+    function dtplProofModal(label, versionId) {
+      dtplPvStop();
+      const body = el("div", { style: "min-width:min(1040px,92vw)" }, drLoading("Loading the proof…"));
+      openModal(`${label} · Proof`, body);
+      const P = { pv: null, pvOpen: null, pvBox: null, pvPick: null, pvFold: new Map(), pvBars: new Map() };
+      P.pvRepaint = () => {
+        if (!body.isConnected || !P.pv) return;
+        const pv = P.pv;
+        body.replaceChildren(
+          el("div", { class: "dr-strip-head", style: "margin-bottom:0.4rem" }, [el("span", { class: pv.warn ? "dtpl-line is-warn" : null }, pv.summary_line || "")]),
+          dtplPvTable(P, Array.isArray(pv.rows) ? pv.rows : [], { readOnly: true, groups: pv.groups || null }),
+        );
+      };
+      (async () => {
+        try { P.pv = await API.post(token, "getDrawingTemplatePreview", { version_id: versionId }); }
+        catch (ex) { body.replaceChildren(el("div", { class: "error" }, `Couldn't load: ${ex.message}`)); return; }
+        P.pvRepaint();
+      })();
+    }
+    // Restore vN: a sandbox holding vN's content as stored. It goes through
+    // Decide like any change and is saved as the next number, on the current Base.
+    function dtplRestoreModal(page, r) {
+      const t = page.part_type || null;
+      const next = (page.history || []).reduce((n, x) => Math.max(n, Number(x.version) || 0), 0) + 1;
+      const baseV = (page.base || {}).version;
+      const to = t ? `${t.name || "Part type"} v${next}${baseV != null ? ` · Base v${baseV}` : ""}` : `Base v${next}`;
+      const err = el("div", { class: "dr-error", style: "display:none;margin-top:0.5rem" });
+      const go = el("button", { class: "btn btn-sm btn-primary", type: "button" }, "Restore");
+      const cancel = el("button", { class: "btn btn-sm", type: "button" }, "Cancel");
+      const close = openModal(`Restore v${r.version}`, el("div", { style: "min-width:min(480px,88vw)" }, [
+        el("dl", { class: "drawing-meta" }, [
+          el("dt", {}, "From"), el("dd", {}, [`v${r.version}`, dtplStamp(r.saved_at).slice(0, 5), r.by_label].filter(Boolean).join(" · ")),
+          el("dt", {}, "To"), el("dd", {}, to),
+          el("dt", {}, "Rules"), el("dd", {}, r.rules != null ? String(r.rules) : "—"),
+        ]),
+        err,
+        el("div", { style: "display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:1rem" }, [el("span", { style: "flex:1" }), cancel, go]),
+      ]));
+      cancel.onclick = () => close();
+      go.onclick = async () => {
+        if (go.__drBusy) return;
+        err.style.display = "none"; cancel.disabled = true;
+        const res = await drBusy(go, async () => {
+          try { return await API.post(token, "restoreDrawingTemplateVersion", { version_id: r.version_id }); }
+          catch (ex) { err.textContent = ex.message; err.style.display = ""; return false; }
+        });
+        cancel.disabled = false;
+        if (!res || !res.sandbox) { go.disabled = false; return; }
+        close();
+        dtplOpenSandbox(res.sandbox.id);
       };
     }
 
@@ -16886,7 +17596,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       let res;
       try { res = await API.post(token, "listDrawingSpecs", {}); }
       catch (ex) { error(ex.message); loadBar.fail(); return; }
-      const all = res?.specs || [];
+      const all = (res?.specs || []).filter((s) => s.level !== "type");
       const seen = res?.last_seen ? Date.parse(res.last_seen) : 0;
       const notice = (txt) => specSlot.replaceChildren(el("span", { style: "font-size:0.8125rem;color:#b45309;font-weight:600;white-space:nowrap" }, txt));
       if (!all.length || !seen || Date.now() - seen > DR_WORKER_STALE_MS) {
@@ -17741,6 +18451,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
               // The template moved: the whole surface repaints on the new version.
               await reload();
             } catch (ex) {
+              // One way in (DRAWING_TEMPLATES §5.5): the Base is changed on Drawing Templates; the server's words stand where every other error does.
+              if (ex.status === 409 && ex.body?.page === "drawing_templates") { setMsg(msg, ex.message, "error"); apply.disabled = false; discard.disabled = false; return false; }
               if (ex.status === 409) { await reload(); return false; }
               const rejected = Array.isArray(ex.body?.rejected) ? ex.body.rejected : [];
               setMsg(msg, rejected.length ? rejected.map((x) => x.reason).join(" · ") : ex.message, "error");

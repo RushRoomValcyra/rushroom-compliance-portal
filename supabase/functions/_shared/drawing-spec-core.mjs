@@ -892,6 +892,39 @@ export function diffTouchedKeys(diff) {
   return out;
 }
 
+/** movedRows(a, b) → n: the rows that are the same dimension in both lists
+ *  (matched as a multiset on feature-or-address, kind, value, text and
+ *  tolerance) and stand on another sheet or in another view. The diff above
+ *  cannot see them: sheet and view are not part of a row's key. */
+export function movedRows(a, b) {
+  const idOf = (r) => [
+    r && r.at != null ? canonicalJson(r.at) : String(r && r.feature), String(r && r.kind),
+    String(Number.isFinite(Number(r && r.value)) ? Math.round(Number(r.value) * 1e6) / 1e6 : (r && r.value)),
+    String((r && r.text) || ""), String((r && r.tol) || ""),
+  ].join("|");
+  const placeOf = (r) => `${r && r.sheet}|${(r && r.view) || ""}`;
+  const pool = new Map();
+  for (const r of Array.isArray(a) ? a : []) {
+    const k = idOf(r);
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push(placeOf(r));
+  }
+  const left = [];
+  for (const r of Array.isArray(b) ? b : []) {
+    const places = pool.get(idOf(r));
+    if (!places || !places.length) continue;
+    const i = places.indexOf(placeOf(r));
+    // The same row in the same place is taken first, so a pair that only swapped order is not "moved".
+    if (i >= 0) places.splice(i, 1); else left.push(r);
+  }
+  let moved = 0;
+  for (const r of left) {
+    const places = pool.get(idOf(r));
+    if (places && places.length) { places.pop(); moved++; }
+  }
+  return moved;
+}
+
 // ---------------------------------------------------------------------------
 // On and Live head (DRAWING_TEMPLATES §7): two questions one row used to answer.
 //   On        which version is this drawing's file made with? The version
@@ -1057,17 +1090,21 @@ export function touchedEntities(ops, dims) {
 // { subject, value }, printed "subject value", and two bodies are compared by
 // those phrases, not by keys.
 // ---------------------------------------------------------------------------
-const TOLERANCE_WORDS = Object.freeze({
+export const TOLERANCE_WORDS = Object.freeze({
   outline: "Outline", hole_position: "Hole positions", hole_depth: "Depth of holes in the face",
   edge_bore_depth: "Depth of holes in an edge", pocket_depth: "Pocket depth",
   groove_width: "Groove width", groove_depth: "Groove depth", counterbore_depth: "Counterbore depth",
 });
-const FACE_ORDER_WORDS = Object.freeze({ bottom_up: "bottom band first", top_down: "top band first" });
+export const FACE_ORDER_WORDS = Object.freeze({ bottom_up: "bottom band first", top_down: "top band first" });
 /** Keys a body carries that are per-render facts or later-phase content; they
  *  are neither described nor counted as "other settings". */
 const TEMPLATE_META_KEYS = Object.freeze(["date", "issue", "group", "title", "set_name", "template", "parts", "change", "ctq", "pairs", "features"]);
 /** Keys the phrases describe (plan only through face_order). */
 const DESCRIBED_KEYS = Object.freeze(["owner", "designed_by", "tolerances", "plan"]);
+
+/** The keys of a rule body (a type's, and the Base's own rules): worded per rule by
+ *  diffRuleBodies in template-rules-core.mjs, so diffTemplateBodies skips them. */
+const RULE_BODY_KEYS = Object.freeze(["rules", "edges", "edge_band", "off"]);
 
 /** "+a -b" → "+a / −b" (U+2212 minus); anything else as written. */
 function tolWords(raw) {
@@ -1151,6 +1188,8 @@ export function diffTemplateBodies(fromBody, toBody) {
       continue;
     }
     if (DESCRIBED_KEYS.includes(k)) continue;
+    // A rule body's own keys are worded by diffRuleBodies (template-rules-core.mjs), never counted here.
+    if (RULE_BODY_KEYS.includes(k)) continue;
     if (canonicalJson(a[k] === undefined ? null : a[k]) !== canonicalJson(b[k] === undefined ? null : b[k])) other++;
   }
   if (other) lines.push(`${other} other settings changed`);

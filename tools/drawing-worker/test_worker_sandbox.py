@@ -221,9 +221,10 @@ class SandboxTest(unittest.TestCase):
         self.assertNotIn(("upload", "running"), p.steps())
 
     def test_unknown_mode_fails_before_download(self):
-        p = self.run_sandbox(0, mode="preview")
+        # "preview" was the unknown mode here until phase 6 built it (test_worker_preview.py)
+        p = self.run_sandbox(0, mode="rebase")
         self.assertEqual(p.actions(), ["finishDrawingRender"])
-        self.assertEqual(p.finish()["error"], "Unknown mode preview")
+        self.assertEqual(p.finish()["error"], "Unknown mode rebase")
 
     def test_patch_refused(self):
         p = self.run_sandbox(0, spec_patch=json.dumps({"ops": []}), patch_sha256="x" * 64)
@@ -392,12 +393,14 @@ class SandboxTest(unittest.TestCase):
         self.assertTrue(r["artifacts"]["pngs"])
         self.assertEqual(r["type_body_sha256"], worker.sha256_text(TYPE_BODY))
 
-    def test_type_body_on_an_issue_job_is_refused_at_claim(self):
-        p = FakePortal()
-        worker.run_job(self.job(mode="issue", title_block={"drawing_number": "DRW-0001", "issue": "A", "title": "T"}, **self.typed()),
-                       p, self.cfg)
-        self.assertEqual(p.actions(), ["finishDrawingRender"])
-        self.assertEqual(p.finish()["error"], "Only a sandbox takes a type body")
+    def test_type_body_on_a_job_that_does_not_draw_is_refused_at_claim(self):
+        # phase 6: an issue or iterate job of a drawing on a type version carries a type body too
+        # (test_worker_preview.py); a features or catch job still takes none
+        for mode in ("features", "catch"):
+            p = FakePortal()
+            worker.run_job(self.job(mode=mode, **self.typed()), p, self.cfg)
+            self.assertEqual(p.actions(), ["finishDrawingRender"])
+            self.assertEqual(p.finish()["error"], "%s takes no type body" % mode.capitalize())
 
     def test_type_body_that_is_not_a_string_is_refused_at_claim(self):
         p = self.run_sandbox(0, **self.typed(type_body=json.loads(TYPE_BODY)))

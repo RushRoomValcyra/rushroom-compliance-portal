@@ -215,7 +215,7 @@ test("viewer: setRings draws circles in the overlay, onPaperClick reports paper 
   assert.match(rs, /setRings\(list\)/);
   assert.match(rs, /createElementNS\(SVG_NS, "circle"\)/);
   assert.match(rs, /c\.setAttribute\("cy", ringH - r\.y_mm\)/, "paper mm origin bottom-left, as the rects");
-  assert.match(rs, /opts\.onPaperClick\(\{ sheet: currentSheet, x_mm: d\.p\[0\], y_mm: d\.p\[1\] \}\)/);
+  assert.match(rs, /opts\.onPaperClick\(\{ sheet: currentSheet, x_mm: d\.p\[0\], y_mm: d\.p\[1\], toggle: d\.meta \}\)/);
   assert.match(css, /\.sheet-ring \{[^}]*pointer-events: none/);
   assert.match(body("dtplShowReference"), /onPaperClick: view && view\.onPaperClick/);
 });
@@ -344,4 +344,42 @@ test("a groove row's Thickness from offers \"—\" (the Base default) whether th
   assert.match(h, /\[\.\.\.\(dash \? \[\["", "—"\]\] : \[\]\), \["inside", "inside"\], \["outside", "outside"\]\], v \|\| \(dash \? "" : "inside"\)\)/);
   // the terms are set before the saved extras open, so isGroove() already reads the saved rule
   assert.ok(h.indexOf("setTerms(r.select);") < h.indexOf("for (const x of DTPL_EXTRAS) if (extraValue[x.k]"), "terms before the saved extras");
+});
+
+// v484: cmd/ctrl adds like shift; cmd/ctrl + click on a selected box or a marked hole removes it.
+test("v484: cmd/ctrl + click adds like shift and removes what it clicks if already chosen", () => {
+  const i = viewer.indexOf("function renderSheets(");
+  const rs = viewer.slice(i, viewer.indexOf("\n  window.PortalViewer", i));
+  assert.match(rs, /const meta = ev\.metaKey \|\| ev\.ctrlKey;/);
+  assert.match(rs, /shift: ev\.shiftKey \|\| meta, meta,/);
+  assert.match(rs, /ids: \[id\], add: d\.shift, toggle: d\.meta, region: null/);
+  assert.match(rs, /addEventListener\("contextmenu", \(ev\) => \{ if \(ev\.ctrlKey\) ev\.preventDefault\(\); \}\)/);
+  const sel = app.slice(app.indexOf("const onSheetSelect = (rowsOf) =>"), app.indexOf("// ---- The dialogue (DRAWING_DIALOGUE"));
+  assert.match(sel, /\(\{ ids, add, toggle, region \}\)/);
+  assert.match(sel, /if \(toggle && !region && keys\.length && keys\.every\(\(k\) => state\.sel\.has\(k\)\)\)/);
+  assert.match(sel, /for \(const k of keys\) state\.sel\.delete\(k\);/);
+});
+
+test("v484: dtplSbClick — a plain click marks once, cmd/ctrl + click on a marked hole removes it, on an unmarked hole marks it", () => {
+  const src = body("dtplSbClick") + "\n  }";
+  const calls = { catch: 0, rings: 0, repaint: 0 };
+  const holes = { H1: { id: "H1" }, H2: { id: "H2" } };
+  const make = new Function("dtplRC", "dtplSbOut", "dtplHoleAt", "dtplSbRings", "dtplSbRequestCatch", `${src}; return dtplSbClick;`);
+  const click = make(
+    () => ({ describeHole: (h) => `hole ${h.id}` }),
+    () => ({ key: "C1", cad_sha256: "s", holes: Object.values(holes) }),
+    (_e, _h, _s, x) => ({ hole: x < 50 ? holes.H1 : holes.H2, view: "face" }),
+    () => { calls.rings++; },
+    () => { calls.catch++; },
+  );
+  const S = { ents: [], picks: [], repaint: () => { calls.repaint++; } };
+  click(S, { sheet: 0, x_mm: 10, y_mm: 0 });
+  click(S, { sheet: 0, x_mm: 10, y_mm: 0 });
+  assert.deepEqual(S.picks.map((m) => m.hole_id), ["H1"], "a plain click on a marked hole keeps one mark");
+  click(S, { sheet: 0, x_mm: 90, y_mm: 0, toggle: true });
+  assert.deepEqual(S.picks.map((m) => [m.hole_id, m.n]), [["H1", 1], ["H2", 2]], "cmd + click on an unmarked hole marks it");
+  const before = calls.catch;
+  click(S, { sheet: 0, x_mm: 10, y_mm: 0, toggle: true });
+  assert.deepEqual(S.picks.map((m) => m.hole_id), ["H2"], "cmd + click on a marked hole removes its mark");
+  assert.equal(calls.catch, before, "removing a mark asks for no catch");
 });

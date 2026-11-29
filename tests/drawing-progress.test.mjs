@@ -118,16 +118,16 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v483 on both shells (api.js 433); CLAUDE.md at 483", () => {
+test("cache v484 on both shells (api.js 433); CLAUDE.md at 484", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "483", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "484", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
   // drawing-spec-core is unchanged by grooves: its tag stays. template-rules-core moved with the groove rules (483).
   assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=479/);
   assert.match(read("index.html"), /template-rules-core\.mjs\?v=483/);
-  // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16).
+  // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=483/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=484/);
 });

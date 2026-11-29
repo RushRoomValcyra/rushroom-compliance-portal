@@ -15433,7 +15433,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
 
     // A click on a face sheet: the nearest hole of the reference's catch is marked
     // (a numbered chip worded by describeHole) and a catch with the mark is asked
-    // for; its candidates fill the hand row's Takes.
+    // for; its candidates fill the hand row's Takes. Cmd/ctrl + click on a marked
+    // hole removes its mark, as its × does.
     function dtplSbClick(S, at) {
       const RC = dtplRC();
       const refOut = dtplSbOut(S);
@@ -15441,7 +15442,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const hit = dtplHoleAt(S.ents, refOut.holes, at.sheet, at.x_mm, at.y_mm);
       if (!hit) return;
       const h = hit.hole;
-      if (!S.picks.some((m) => m.hole_id === h.id)) {
+      const was = S.picks.findIndex((m) => m.hole_id === h.id);
+      if (at.toggle && was >= 0) { S.picks.splice(was, 1); dtplSbRings(S); S.repaint(); return; }
+      if (was < 0) {
         const n = S.picks.reduce((a, m) => Math.max(a, m.n), 0) + 1;
         S.picks.push({
           n, component_id: refOut.key, cad_sha256: refOut.cad_sha256 || null, hole_id: h.id, hole: h,
@@ -18429,10 +18432,20 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
     // What a sheet viewer reports: `rows` maps its entity ids to dimension rows
     // (the current issue's, or the candidate's — the keys are the same rows).
-    const onSheetSelect = (rowsOf) => ({ ids, add, region }) => {
+    // Cmd/ctrl + click on a selected box drops its rows from the selection (`toggle`).
+    const onSheetSelect = (rowsOf) => ({ ids, add, toggle, region }) => {
       const keys = [];
       for (const id of ids) for (const r of rowsOf(id)) { const k = drDimKey(r); if (!keys.includes(k)) keys.push(k); }
       if (!ids.length && !region) { if (!add) clearSelection(); return; }
+      if (toggle && !region && keys.length && keys.every((k) => state.sel.has(k))) {
+        for (const k of keys) state.sel.delete(k);
+        if (!state.sel.size) { clearSelection(); return; }
+        if (applyFilter) applyFilter();
+        paintSelection();
+        if (state.sheets) state.sheets.setSelected(selIds(dims));
+        if (state.cand && state.candDims) state.cand.setSelected(selIds(state.candDims));
+        return;
+      }
       selectRows(keys, { add, region, openOne: ids.length === 1 && !add && !region });
     };
     // ---- The dialogue (DRAWING_DIALOGUE §3, §6; the Ask thread, ASK_THREAD.md

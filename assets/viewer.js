@@ -200,8 +200,8 @@
    *
    * opts: { pngs: [url per sheet], entities: { sheets: [...] } (the sidecar),
    *         name, tools: [nodes for the bar], onSelect({ sheet, ids, add,
-   *         region }), onHover(id | null), onSheet(n),
-   *         onPaperClick({ sheet, x_mm, y_mm }) — every plain click, in paper mm
+   *         toggle, region }), onHover(id | null), onSheet(n),
+   *         onPaperClick({ sheet, x_mm, y_mm, toggle }) — every plain click, in paper mm
    *         with the origin bottom-left, as the boxes }.
    * Returns { dispose, showSheet(n), sheet, setSelected(ids), setTouched(ids),
    *           setRings([{ sheet, x_mm, y_mm, r_mm, cls, label? }]) } — ids are
@@ -301,7 +301,8 @@
       ringH = H;
       svg.appendChild(ringLayer);
 
-      // Click selects one box (shift adds); a drag draws a marquee that selects
+      // Click selects one box (shift or cmd/ctrl adds; cmd/ctrl + click on a
+      // selected box removes it: `toggle`); a drag draws a marquee that selects
       // every box it touches and reports the rectangle, mapped through the
       // sheet's face view to model coordinates when it crosses one.
       const marquee = document.createElementNS(SVG_NS, "rect");
@@ -315,7 +316,8 @@
       let down = null, dragging = false;
       svg.addEventListener("pointerdown", (ev) => {
         if (ev.button !== 0) return;
-        down = { p: mm(ev), x: ev.clientX, y: ev.clientY, shift: ev.shiftKey, target: ev.target };
+        const meta = ev.metaKey || ev.ctrlKey;
+        down = { p: mm(ev), x: ev.clientX, y: ev.clientY, shift: ev.shiftKey || meta, meta, target: ev.target };
         dragging = false;
         svg.setPointerCapture(ev.pointerId);
       });
@@ -346,13 +348,15 @@
           return;
         }
         const id = d.target && d.target.dataset ? d.target.dataset.id : null;
-        if (opts.onPaperClick) opts.onPaperClick({ sheet: currentSheet, x_mm: d.p[0], y_mm: d.p[1] });
+        if (opts.onPaperClick) opts.onPaperClick({ sheet: currentSheet, x_mm: d.p[0], y_mm: d.p[1], toggle: d.meta });
         if (!opts.onSelect) return;
-        if (id) opts.onSelect({ sheet: currentSheet, ids: [id], add: d.shift, region: null });
+        if (id) opts.onSelect({ sheet: currentSheet, ids: [id], add: d.shift, toggle: d.meta, region: null });
         else if (!d.shift) opts.onSelect({ sheet: currentSheet, ids: [], add: false, region: null });
       };
       svg.addEventListener("pointerup", up);
       svg.addEventListener("pointercancel", () => { down = null; dragging = false; marquee.style.display = "none"; });
+      // ctrl + click is a right click on a Mac: no menu over the sheet when it means "add".
+      svg.addEventListener("contextmenu", (ev) => { if (ev.ctrlKey) ev.preventDefault(); });
 
       const page = h("div", { class: "sheet-page" }, [img, svg]);
       stage.replaceChildren(page);

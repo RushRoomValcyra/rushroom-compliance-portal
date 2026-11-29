@@ -28,7 +28,7 @@ import {
   issueSession, verifySession, hashPassword, verifyPassword,
 } from "../_shared/auth.ts";
 import { RUSHROOM_ORG_ID, TENANT_TABLES, makeTdb, membershipRoleFor } from "../_shared/tenant.ts";
-import { usagePeriod, buildComplianceGraph, loadClassificationItems } from "../_shared/domain.ts";
+import { usagePeriod, buildComplianceGraph, loadClassificationItems, coverageForDirective, LIFECYCLE_PHASES, COMPLIANCE_SCOPES, isUuid } from "../_shared/domain.ts";
 import { startTimer } from "../_shared/timing.ts";
 import { resolvePlannerGraph } from "../_shared/planner-resolver-core.mjs";
 import { ARTICLE_LOOKUP_MAX_LENGTH, exactIlikePattern, matchArticle, normaliseArticleNumber } from "../_shared/article-lookup-core.mjs";
@@ -357,97 +357,8 @@ async function aiTokensUsed(orgId: string, period: string): Promise<number> {
   } catch { return 0; }
 }
 
-const SEVERITIES = ["Critical", "High", "Medium", "Low", "Info"];
 const TEXT_CAP = 40000; // per-file char cap fed to the model
-const DOCUMENT_DRAFT_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    summary: { type: "string" },
-    proposed_changes: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          title: { type: "string" },
-          description: { type: "string" },
-          rationale: { type: "string" },
-        },
-        required: ["title", "description", "rationale"],
-      },
-    },
-    draft_text: { type: "string" },
-    version_hint: { type: "string" },
-    file_name_hint: { type: "string" },
-  },
-  required: ["summary", "proposed_changes", "draft_text", "version_hint", "file_name_hint"],
-};
-const STANDARD_META_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    code: { type: "string" },
-    title: { type: "string" },
-    category: { type: "string" },
-    reg_type: { type: "string" },
-    jurisdiction: { type: "string" },
-    version: { type: "string" },
-    effective_date: { type: "string" },
-    summary: { type: "string" },
-  },
-  required: ["code", "title", "category", "reg_type", "jurisdiction", "version", "effective_date", "summary"],
-};
-const FILE_META_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    name: { type: "string" },
-    category: { type: "string" },
-    version: { type: "string" },
-    effective_date: { type: "string" },
-    kind: { type: "string" },
-    summary: { type: "string" },
-  },
-  required: ["name", "category", "version", "effective_date", "kind", "summary"],
-};
-const COMPONENT_META_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    part_number: { type: "string" },
-    oem_number:  { type: "string" },
-    name:        { type: "string" },
-    type:        { type: "string" },
-    description: { type: "string" },
-    summary:     { type: "string" },
-  },
-  required: ["part_number", "oem_number", "name", "type", "description", "summary"],
-};
-const FINDINGS_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    summary: { type: "string" },
-    findings: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          severity: { type: "string", enum: SEVERITIES },
-          title: { type: "string" },
-          description: { type: "string" },
-          document: { type: "string" },
-          standard: { type: "string" },
-          recommendation: { type: "string" },
-        },
-        required: ["severity", "title", "description", "document", "standard", "recommendation"],
-      },
-    },
-  },
-  required: ["summary", "findings"],
-};
+// The AI output schemas (and SEVERITIES) live in ../_shared/ai-schemas.ts.
 
 // NOTE: document parsing (jszip/pdf-lib) and the AI file helpers that used it
 // moved to supabase/functions/portal-ai/ on 2026-09-16. portal-api no longer
@@ -457,40 +368,7 @@ const FINDINGS_SCHEMA = {
 const DIRECTIVE_RELATION_TYPES = ["requires", "supplements", "implements", "amends", "supersedes", "references", "conflicts_with", "defines_terms_for"];
 const APPLICABILITY_STATUSES = ["applicable", "not_applicable", "partial", "under_review"];
 
-// Compliance coverage for a directive: we tie a directive to the standards in the
-// register whose DOMAIN (category) or code matches the directive's short name, then
-// count clause-level interpretations by status. No matching standards → not assessed
-// (coverage_pct = null → grey node).
-async function coverageForDirective(tdb: any, dir: any): Promise<{ total_clauses: number; covered_clauses: number; coverage_pct: number | null; pending_count: number; deviation_count: number; standard_ids: string[] }> {
-  const zero = { total_clauses: 0, covered_clauses: 0, coverage_pct: null as number | null, pending_count: 0, deviation_count: 0, standard_ids: [] as string[] };
-  try {
-    const shortU = String(dir.short_name || "").toUpperCase();
-    if (!shortU) return zero;
-    const { data: stds } = await tdb("standards").select("id, code, category, reg_type, title");
-    const related = (stds || []).filter((s: any) => {
-      const hay = `${s.category || ""} ${s.code || ""} ${s.title || ""}`.toUpperCase();
-      return hay.includes(shortU);
-    });
-    const relIds = related.map((s: any) => s.id);
-    if (!relIds.length) return zero;
-    const { data: vers } = await tdb("standard_versions").select("id, standard_id, created_at").in("standard_id", relIds).order("created_at", { ascending: false });
-    const latestByStd = new Map<string, string>();
-    for (const v of vers || []) if (!latestByStd.has(v.standard_id)) latestByStd.set(v.standard_id, v.id);
-    const versionIds = [...latestByStd.values()];
-    if (!versionIds.length) return { ...zero, standard_ids: relIds };
-    const { data: clauses } = await tdb("standard_clauses").select("id").in("standard_version_id", versionIds);
-    const clauseIds = (clauses || []).map((c: any) => c.id);
-    const total = clauseIds.length;
-    if (!total) return { ...zero, standard_ids: relIds };
-    const { data: interps } = await tdb("as_operates_interpretations").select("compliance_status, clause_id").in("clause_id", clauseIds);
-    const statusByClause = new Map<string, string>();
-    for (const it of interps || []) statusByClause.set(it.clause_id, it.compliance_status);
-    let covered = 0, deviation = 0;
-    for (const st of statusByClause.values()) { if (st === "compliant") covered++; else if (st === "deviation") deviation++; }
-    const pending = total - covered - deviation;
-    return { total_clauses: total, covered_clauses: covered, coverage_pct: Math.round((covered / total) * 100), pending_count: pending, deviation_count: deviation, standard_ids: relIds };
-  } catch { return zero; }
-}
+// coverageForDirective is imported from ../_shared/domain.ts (the graph builder there needs it too).
 
 // Derive a CELEX number from a standards-register code, e.g. "2014/35/EU" →
 // 32014L0035, "(EU) 2023/1542" → 32023R1542, "(EC) No 765/2008" → 32008R0765.
@@ -548,8 +426,7 @@ async function importDirectivesFromStandards(tdb: any): Promise<number> {
 // in scope / not in the portal). scope: "all" (whole registry) | "company" | "product".
 
 // ---- Compliance Status classification (lifecycle phase × scope) ------------
-const LIFECYCLE_PHASES = ["pre_launch", "monitoring"];
-const COMPLIANCE_SCOPES = ["company", "product_services"];
+// LIFECYCLE_PHASES and COMPLIANCE_SCOPES are imported from ../_shared/domain.ts.
 const CLASS_STATUSES = ["compliant", "deviation", "not_applicable", "pending"];
 
 // Apply one classification change and append to the audit log. phase/scope may be
@@ -5320,7 +5197,6 @@ Deno.serve(async (req) => {
     const RL_ENDPOINT_TYPES = ["clause", "document_version", "statement"];
     const RL_LINK_TYPES = ["same_clause", "citation", "implements", "similar_intent", "defines_terms_for", "supersedes", "conflicts_with"];
     const RL_STATUSES = ["proposed", "accepted", "rejected", "flagged", "archived"];
-    const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
     // Resolve a plain-language label for each (type,id) endpoint referenced by a set of links.
     const labelEndpoints = async (links: any[]) => {
@@ -7776,7 +7652,7 @@ Deno.serve(async (req) => {
     if (fetchErr || !comp) return json({ error: "Component not found" }, 404);
     if (flag && !canBeEligibleType(comp.type))
       return json({ error: "A Kit or Dynamic BOM cannot be built ahead of orders" }, 422);
-    const patch: Record<string, unknown> = { is_stocked: flag, updated_by: userId };
+    const patch: Record<string, unknown> = { is_stocked: flag, updated_at: new Date().toISOString(), updated_by: session.uid || null };
     const { error: updErr } = await tdb("bom_components").update(patch).eq("id", component_id);
     if (updErr) return json({ error: updErr.message }, 400);
     return json({ ok: true });

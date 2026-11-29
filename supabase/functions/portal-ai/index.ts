@@ -29,7 +29,11 @@ import { proposeDrawingSpecOps } from "./handlers/drawing-spec.ts";
 import { normaliseExtractedLines } from "../_shared/cost-math.mjs";
 import { sheetTextFromXlsxParts } from "../_shared/xlsx-text.mjs";
 import { eq } from "../_shared/auth.ts";
-import { usagePeriod, buildComplianceGraph, loadClassificationItems } from "../_shared/domain.ts";
+import { usagePeriod, buildComplianceGraph, loadClassificationItems, LIFECYCLE_PHASES, COMPLIANCE_SCOPES, isUuid } from "../_shared/domain.ts";
+import {
+  SEVERITIES, DOCUMENT_DRAFT_SCHEMA, STANDARD_META_SCHEMA, FILE_META_SCHEMA,
+  COMPONENT_META_SCHEMA, FINDINGS_SCHEMA,
+} from "../_shared/ai-schemas.ts";
 
 const TEXT_CAP = 40000; // per-file char cap fed to the model
 

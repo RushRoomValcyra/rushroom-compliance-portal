@@ -4,7 +4,7 @@
 // depends on it: OPTIONS first, then POST-only, then TOKEN_SECRET, then JSON
 // parse, then auth — so a protected action is rejected BEFORE dispatch and a
 // forged organization_id in the body can never reach a query.
-import { CORS, json, preflight } from "./http.ts";
+import { CORS, json, preflight, isEventStream } from "./http.ts";
 import { TOKEN_SECRET } from "./env.ts";
 import { verifySession } from "./auth.ts";
 import { makeTdb, RUSHROOM_ORG_ID } from "./tenant.ts";
@@ -73,7 +73,7 @@ export function serve(opts: ServeOptions) {
       };
 
       const res = await opts.handle(ctx);
-      if (res) { timer.done(res.status); return res; }
+      if (res) { if (!isEventStream(res)) timer.done(res.status); return res; }
       timer.done(400);
       return json({ error: `Unknown action: ${action}` }, 400);
     } catch (e) {

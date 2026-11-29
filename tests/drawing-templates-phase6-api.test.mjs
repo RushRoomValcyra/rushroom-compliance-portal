@@ -287,12 +287,13 @@ test("One way in: registration makes no Base version once one exists; Promote an
   // Two versions may hold one content since 0073: no lookup by content expects one row.
   assert.ok(!/\.eq\("body_sha256", [^)]*\)\s*\.maybeSingle\(\)/.test(src), "a lookup by body_sha256 still uses maybeSingle");
   const pro = block("promoteDrawingSpecOps");
-  const refuse = pro.indexOf('if (promoCat?.level === "base" || (!promoCat && version.name === BASE_SPEC_NAME)) return json({ error: BASE_CLOSED_REASON, page: "drawing_templates" }, 409);');
-  assert.ok(refuse > 0, "Promote on the Base is not refused");
-  // A part type's rule set is closed the same way: its versions are made by Save, pinned to a Base.
-  const typeRefuse = pro.indexOf('if (promoCat?.level === "type" || promoCat?.portal_owned === true || promoPin?.base_version_id) {');
-  assert.ok(typeRefuse > 0 && typeRefuse < refuse, "Promote on a type's rule set is not refused");
-  assert.match(pro, /return json\(\{ error: TYPE_CLOSED_REASON, page: "drawing_templates" \}, 409\);/);
+  // The Base and a part type's rule set are closed by the one gate the Send and getDrawingSpec read
+  // (templateScopeGate, ASK_THREAD §4.1 rule 6): its versions are made by Save, pinned to a Base.
+  const gateAt = pro.indexOf('const gate = templateScopeGate({ version: { name: version.name, kind: version.kind, base_version_id: promoPin?.base_version_id ?? null }, catalogue: promoCat ?? null });');
+  assert.ok(gateAt > 0, "Promote does not ask the gate");
+  const refuse = pro.indexOf('if (!gate.open) return json({ error: gate.reason, page: "drawing_templates" }, gate.code === "per_part" ? 400 : 409);');
+  assert.ok(refuse > gateAt, "Promote on the Base or a type's rule set is not refused");
+  assert.ok(!/BASE_CLOSED_REASON|TYPE_CLOSED_REASON/.test(pro), "no second copy of the gate in Promote");
   for (const w of ['tdb("drawing_spec_versions").insert(', 'tdb("drawing_render_specs").update(', 'tdb("drawing_spec_patches").insert(']) {
     assert.ok(pro.indexOf(w) > refuse, `Promote writes (${w}) before it refuses`);
   }

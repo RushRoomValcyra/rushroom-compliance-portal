@@ -366,8 +366,11 @@ test("every action the page posts exists in portal-api; every core name it reads
 test("one way in on the drawing surface, and no type rule set in the New issue list", () => {
   // Promote at Template scope: the server's words where every other error of the card stands; no new control.
   assert.match(app, /if \(ex\.status === 409 && ex\.body\?\.page === "drawing_templates"\) \{ setMsg\(msg, ex\.message, "error"\); apply\.disabled = false; discard\.disabled = false; return false; \}\s*if \(ex\.status === 409\) \{ await reload\(\); return false; \}/);
-  assert.match(api, /error: BASE_CLOSED_REASON, page: "drawing_templates"|error: "Change the Base on Drawing Templates", page: "drawing_templates"/);
+  // Promote's Base refusal is the shared gate's (templateScopeGate, ASK_THREAD §4.1 rule 6), with the page named.
+  assert.match(api, /if \(!gate\.open\) return json\(\{ error: gate\.reason, page: "drawing_templates" \}, gate\.code === "per_part" \? 400 : 409\);/);
   assert.equal(RJC.BASE_CLOSED_REASON, "Change the Base on Drawing Templates");
+  const baseGate = RJC.templateScopeGate({ version: { name: "flat_panel", kind: "template", base_version_id: null }, catalogue: { name: "flat_panel", level: "base", portal_owned: false } });
+  assert.deepEqual([baseGate.open, baseGate.code, baseGate.reason], [false, "base", RJC.BASE_CLOSED_REASON]);
   // A part type's rule set is not a spec to issue on: Rebase moves a drawing there (phase 8).
   assert.match(app, /const all = \(res\?\.specs \|\| \[\]\)\.filter\(\(s\) => s\.level !== "type"\);/);
 });

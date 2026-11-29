@@ -157,7 +157,7 @@ test("portal-ai: the proposal schema's op enum is OPS, the scope is read from th
   assert.match(src, /above_scope = scope === "callout" && op\.at === undefined/, "a callout-scope op without an address is offered, flagged above_scope");
   assert.doesNotMatch(src, /category:\s*"scope"/, "no op is refused only for its scope");
   assert.match(src, /drawing_spec_turns"\)\.insert\(\{[\s\S]*scope,/, "the turn row records the scope");
-  assert.match(src, /cache_control:\s*\{\s*type:\s*"ephemeral"\s*\}/, "the system block is cached");
+  assert.match(src, /cache_control:\s*\{\s*type:\s*"ephemeral",\s*ttl:\s*"1h"\s*\}/, "the system block is cached, with the one-hour lifetime (ASK_THREAD §3.4)");
   assert.match(src, /thinking:\s*\{\s*type:\s*"adaptive"\s*\}/);
   const ai = read("supabase/functions/portal-ai/index.ts");
   assert.match(ai, /action === "proposeDrawingSpecOps"/);
@@ -201,16 +201,20 @@ test("the rail: scope row, Ask, the card, Promote wording, the From form, the sw
   const app = read("assets/app.js");
   assert.match(app, /scopeBtn\("callout", "This callout"\), scopeBtn\("drawing", "This drawing"\), tBtn/);
   assert.match(app, /placeholder: "Ask…"/);
-  assert.match(app, /"proposeDrawingSpecOps", \{ drawing_id: drawing\.id, prompt, scope: state\.scope, selection, parent_seq: parentSeq\(\) \}/);
+  // The Ask thread (ASK_THREAD §5.4): every Send is threaded and names the thread and the answer it follows.
+  assert.match(app, /const body = \{ drawing_id: drawing\.id, prompt, scope: state\.scope, selection, parent_seq: parentSeq\(\), threaded: true, thread_id: thread\?\.id \?\? null, after_turn_id: newest\?\.turn_id \?\? null, unticked, stream: DR_ASK_STREAM \}/);
+  assert.match(app, /await API\.postStream\(token, "proposeDrawingSpecOps", body, onEvent\)/);
   assert.match(app, /`Promote to \$\{tmpl\.name\} v\$\{Number\(tmpl\.current_version \|\| tmpl\.version\) \+ 1\}`/);
   assert.match(app, /"promoteDrawingSpecOps"/);
   assert.match(app, /"discardDrawingSpecTurn"/);
   assert.match(app, /origin: "dialogue", turn_id: res\.turn_id/);
   assert.match(app, /"stays on this drawing"/);
-  assert.match(app, /checked: o\.above_scope \? null : "checked"/, "an op past the marked callouts is offered unticked");
+  assert.match(app, /const initial = ops\.map\(\(o, i\) => \(applied \? !left\.has\(i\) : !o\.above_scope\)\);/, "an op past the marked callouts is offered unticked");
+  assert.match(app, /checked: initial\[i\] \? "checked" : null/);
   assert.match(app, /delete o\.above_scope/, "the flag never reaches the patch");
   // A card with no operations offers Discard alone (asked 2026-11-27: "why can't I press Apply?").
-  assert.match(app, /ops\.length \? \[apply, discard\] : \[discard\]/);
+  // The Request row (ASK_THREAD §5.4) holds the field, Apply and Discard; nothing to apply → Discard alone.
+  assert.match(app, /live \? el\("div", \{ class: "dr-row dr-request-row" \}, ops\.length \? \[request, apply, discard\] : \[discard\]\) : null/);
   assert.match(app, /const POS_FORM = \{ pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y" \}/);
   assert.match(app, /field\("From", from\)/);
   // The strip's words moved to the spec core in v478 (describeDiffHead): one implementation for the
@@ -219,7 +223,9 @@ test("the rail: scope row, Ask, the card, Promote wording, the From form, the sw
   assert.match(app, /core\.describeDiffHead\(core\.diffDimensionLists\(dims, candDims\)\)/);
   assert.match(app, /case "set_sheet_plan": return `sheets from the/);
   // The scope is a ceiling the engineer sets: the callout button is disabled with nothing marked.
-  assert.match(app, /if \(k === "callout"\) b\.disabled = !hasSel;/);
+  // In a thread the callout run continues while the newest answer was given under This callout.
+  assert.match(app, /const calloutOk = hasSel \|\| \(askOpen\(\) && ask\.newest\?\.scope === "callout"\);/);
+  assert.match(app, /if \(k === "callout"\) b\.disabled = inFlight \|\| !calloutOk;/);
   // A datum move prints under the other kind: the touched set keys by the swap pair, and is rebuilt
   // from the pending Patch lines after a reload (proved live 2026-11-27: 10 amber on both panes).
   assert.match(app, /const drTouchKey = \(r\) => `\$\{r\.sheet\}\|\$\{r\.feature\}\|\$\{String\(r\.kind\)\.replace\(\/\^pos_y_top\$\/, "pos_y"\)\.replace\(\/\^pos_x_far\$\/, "pos_x"\)\.replace\(\/\^pos_t_far\$\/, "pos_t"\)\}`/);

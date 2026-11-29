@@ -56,6 +56,7 @@ import {
   pickPreviewItem, previewFinishCheck, normalisePreviewArtifacts, previewSummary, previewCounts, coverageOf, coverageWords,
   previewedWords, saveConfirmReasons, confirmReasonWords, rulesTakingNothing, saveChecks, nextVersionNumber, baseRegistration,
   versionOriginWords, proofSummaryLine, orphanItemPatch, PREVIEW_ASK_ABOVE, PREVIEW_TITLE, PREVIEW_OLD_WORKER_ERROR, BASE_CLOSED_REASON, TYPE_CLOSED_REASON, registrationBaseGuard,
+  templateScopeGate,
 } from "../_shared/render-job-core.mjs";
 import {
   applyRuleOps, describeRuleOps, describeEdges, emptyRuleBody, normaliseRuleBody, DEFAULT_EDGES, RULE_ID,
@@ -69,6 +70,10 @@ import {
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys,
 } from "../_shared/drawing-spec-core.mjs";
+import {
+  ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
+  baseFacts, compareBase, threadStep, opsSubset, threadView,
+} from "../_shared/ask-thread-core.mjs";
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
@@ -1446,13 +1451,13 @@ async function resolveDrawingOn(tdb: any, drawing: any, patches: any[]): Promise
  *  left open on an earlier issue is not it (liveHead's accepted / since).
  *  `tail` is the highest seq of any status: seq numbering and the parent_seq
  *  guard read that. */
-async function resolveLiveHead(tdb: any, drawing: any, patches: any[]): Promise<{ head: any | null; tail: any | null; on: any | null; version: any | null }> {
+async function resolveLiveHead(tdb: any, drawing: any, patches: any[]): Promise<{ head: any | null; tail: any | null; on: any | null; version: any | null; revision: any | null }> {
   const { on, revision, accepted } = await resolveDrawingOn(tdb, drawing, patches);
   const head = liveHead(patches, { accepted, since: revision?.created_at ?? null });
   const tail = chainTail(patches);
   const vid = headVersionId({ head, on: on?.id ?? null });
   const version = !vid ? null : on && on.id === vid ? on : await loadSpecVersion(tdb, vid);
-  return { head, tail, on, version };
+  return { head, tail, on, version, revision };
 }
 
 /** The catalogue with each row's current version attached (version,
@@ -1521,6 +1526,173 @@ async function currentIssueRenderJob(tdb: any, drawing: any): Promise<any | null
   const { data: jobs } = await tdb("drawing_render_jobs").select("*").eq("drawing_id", drawing.id).eq("status", "done")
     .eq("mode", "issue").eq("issue", rev.revision).order("finished_at", { ascending: false }).limit(1);
   return (jobs || [])[0] || null;
+}
+
+// ---------------------------------------------------------------------------
+// The Ask thread (docs/ASK_THREAD.md §3.2, §3.3, §5.3): Apply, Promote and
+// Discard on a turn of a thread, and the reads the page paints a thread from.
+// The rules are in _shared/ask-thread-core.mjs, the same ones portal-ai's Send
+// reads; this section only loads and writes rows. A turn that is unknown, or
+// whose thread is `legacy` (a turn of the page of v479, or from before 0074),
+// is not a thread: its caller takes today's path unchanged.
+// ---------------------------------------------------------------------------
+
+type AskThread = { key: string; turn: any; first: any; turns: any[] };
+
+/** Every turn of a thread, thread_seq ascending. */
+async function loadAskTurns(tdb: any, first: any): Promise<any[]> {
+  const { data } = await tdb("drawing_spec_turns").select(TURN_FIELDS)
+    .eq("thread_id", first.id).eq("thread_key", first.thread_key).order("thread_seq", { ascending: true });
+  return (data || []) as any[];
+}
+
+/** The thread of a turn, read only; null when the turn is unknown or its thread is legacy.
+ *  `key` narrows the read to one drawing's threads when the caller knows the drawing. */
+async function loadAskThread(tdb: any, turnId: string, key: string | null): Promise<AskThread | null> {
+  let q = tdb("drawing_spec_turns").select(TURN_FIELDS).eq("id", turnId);
+  if (key) q = q.eq("thread_key", key);
+  const { data: turn } = await q.maybeSingle();
+  if (!turn || !turn.thread_id || !turn.thread_key) return null;
+  let first = turn;
+  if (turn.thread_id !== turn.id) {
+    const { data: f } = await tdb("drawing_spec_turns").select(TURN_FIELDS)
+      .eq("id", turn.thread_id).eq("thread_key", turn.thread_key).eq("thread_seq", 1).maybeSingle();
+    if (!f) return null;
+    first = f;
+  }
+  if (first.thread_closed_reason === "legacy") return null;
+  const turns = await loadAskTurns(tdb, first);
+  return { key: first.thread_key, turn: turns.find((t) => t.id === turn.id) ?? turn, first, turns };
+}
+
+/** Record "no answer" on the thread's pending turns past the 180 s rule (§3.6). */
+async function markAskDead(tdb: any, th: AskThread, nowMs: number): Promise<void> {
+  const dead = deadTurnIds(th.turns, nowMs);
+  if (!dead.length) return;
+  await tdb("drawing_spec_turns").update({ error: ASK_ERRORS.dead }).in("id", dead).is("answered_at", null).is("error", null);
+  th.turns = th.turns.map((t) => (dead.includes(t.id) ? { ...t, error: ASK_ERRORS.dead } : t));
+  th.turn = th.turns.find((t) => t.id === th.turn.id) ?? th.turn;
+}
+
+/** The sent operations that are not in the answer, in the shape of every other `rejected`: { index, op, reason }. */
+function notInAnswer(ops: any[], bad: number[]) {
+  return bad.map((i) => ({ index: i, op: ops[i] ?? null, reason: ASK_SENTENCES.not_in_answer }));
+}
+
+/** The checks every act on a thread makes first, in order: closed, pending, stale. A Response, or null.
+ *  turnId (Apply, Promote) and afterTurnId (when given) must each be the newest answered turn. */
+async function askThreadRefusal(tdb: any, th: AskThread, drawingId: string, nowMs: number, turnId: string | null, afterTurnId: string | null): Promise<Response | null> {
+  if (th.first.thread_closed_at) {
+    return json({ error: ASK_SENTENCES.closed, thread_closed: th.first.thread_closed_reason ?? null, moved: th.first.thread_moved ?? null }, 409);
+  }
+  const view = async () => threadView({ first: th.first, turns: th.turns, patches: await loadSpecPatches(tdb, drawingId), nowMs });
+  if (pendingTurn(th.turns, nowMs)) return json({ error: ASK_SENTENCES.pending, thread: await view() }, 409);
+  const newestId = newestAnswered(th.turns, nowMs)?.id ?? null;
+  if ((turnId != null && turnId !== newestId) || (afterTurnId != null && afterTurnId !== newestId)) {
+    return json({ error: ASK_SENTENCES.stale, thread: await view() }, 409);
+  }
+  return null;
+}
+
+/** The thread's turn ids (the first turn always among them). */
+function askTurnIds(first: any, turns: any[]): string[] {
+  const ids = (turns || []).map((t: any) => String(t.id));
+  if (first?.id && !ids.includes(String(first.id))) ids.push(String(first.id));
+  return ids;
+}
+
+/** The six facts now (§3.3), as portal-ai's Send reads them. */
+function askFactsNow(drawing: any, live: { head: any; tail: any; on: any; revision: any }) {
+  return baseFacts({
+    currentRevisionId: drawing.current_revision_id, revision: live.revision, head: live.head, tail: live.tail,
+    versionId: headVersionId({ head: live.head, on: live.on?.id ?? null }),
+  });
+}
+
+/** What of the state is the thread's own (§3.3, the own-step table). */
+function askOwn(turnIds: string[], live: { head: any; tail: any }, patches: any[]) {
+  return {
+    turnIds, headTurnId: live.head?.turn_id ?? null, tailTurnId: live.tail?.turn_id ?? null,
+    kept: (patches || []).some((p: any) => p.status === "accepted" && p.turn_id != null && turnIds.includes(String(p.turn_id))),
+  };
+}
+
+/** Close an open thread; a thread already closed is not touched. */
+async function closeAskThread(tdb: any, th: { first: any; key: string }, reason: string, words: string | null, extra: Record<string, unknown> = {}): Promise<void> {
+  await tdb("drawing_spec_turns").update({ thread_closed_at: new Date().toISOString(), thread_closed_reason: reason, thread_moved: words, ...extra })
+    .eq("id", th.first.id).eq("thread_key", th.key).is("thread_closed_at", null);
+}
+
+/** The state moved under the thread: it is closed with the reason and the words, and the act is refused (409). Else null. */
+async function askMovedRefusal(tdb: any, th: AskThread, drawing: any, live: any, patches: any[]): Promise<Response | null> {
+  const cmp: any = compareBase(th.first.thread_base, askFactsNow(drawing, live), askOwn(askTurnIds(th.first, th.turns), live, patches));
+  if (!cmp.moved) return null;
+  await closeAskThread(tdb, th, cmp.reason, cmp.words);
+  return json({ error: ASK_SENTENCES.moved, thread_closed: cmp.reason, moved: cmp.words }, 409);
+}
+
+/** Whether the thread's step has a render requested or running (stale jobs are timed out first, as Discard does). */
+async function askStepRendering(tdb: any, session: any, step: any): Promise<boolean> {
+  if (!step?.job_id) return false;
+  const busy = async () => {
+    const { data: job } = await tdb("drawing_render_jobs").select("id, status").eq("id", step.job_id).maybeSingle();
+    return !!job && (job.status === "requested" || job.status === "running");
+  };
+  if (!(await busy())) return false;
+  await expireDrawingRenderJobs(tdb, session);
+  return await busy();
+}
+
+/** The thread's step replaced (§3.2 step 8): its row discarded, guarded by status, and its candidate's files removed.
+ *  discardDrawingIteration's flip and removal, without its holder check: a kept step has closed the thread. → an error, or null. */
+async function discardThreadStep(tdb: any, step: any): Promise<string | null> {
+  const { data: moved, error } = await tdb("drawing_spec_patches").update({ status: "discarded" }).eq("id", step.id).in("status", ["proposed", "candidate", "failed"]).select("id");
+  if (error) return error.message;
+  if (!moved?.length) return ASK_SENTENCES.step_moved;
+  if (step.job_id) {
+    const { data: job } = await tdb("drawing_render_jobs").select("*").eq("id", step.job_id).maybeSingle();
+    if (job && job.mode === "iterate" && job.drawing_id) await removeRenderArtifacts(job);
+  }
+  return null;
+}
+
+/** The patch the thread's step is noted as, else its highest-seq step of any status; null when it made none. */
+function askStepSeq(first: any, turns: any[], patches: any[]): number | null {
+  const named = first?.thread_step_id ? (patches || []).find((p: any) => p.id === first.thread_step_id) : null;
+  if (named) return Number(named.seq);
+  const ids = new Set(askTurnIds(first, turns));
+  const mine = (patches || []).filter((p: any) => p.turn_id != null && ids.has(String(p.turn_id)));
+  return mine.length ? Math.max(...mine.map((p: any) => Number(p.seq))) : null;
+}
+
+/** The drawing's open thread as a read finds it (nothing written, §3.3 and §3.6): its view, or, when the
+ *  state has moved under it, no view and the closure the next act will write. */
+async function readOpenAskThread(tdb: any, drawing: any, patches: any[], live: { head: any; tail: any; on: any; revision: any }, nowMs: number) {
+  const key = threadKey(drawing.id);
+  const { data: first } = await tdb("drawing_spec_turns").select(TURN_FIELDS)
+    .eq("thread_key", key).eq("thread_seq", 1).is("thread_closed_at", null).maybeSingle();
+  if (!first || first.thread_closed_reason === "legacy") return null;
+  const turns = await loadAskTurns(tdb, first);
+  const cmp: any = compareBase(first.thread_base, askFactsNow(drawing, live), askOwn(askTurnIds(first, turns), live, patches));
+  return { first, turns, moved: cmp.moved ? cmp : null, view: cmp.moved ? null : threadView({ first, turns, patches, nowMs }) };
+}
+
+/** The closed threads of a drawing that are not legacy, newest first. */
+async function closedAskThreads(tdb: any, drawingId: string, limit: number): Promise<any[]> {
+  const { data } = await tdb("drawing_spec_turns").select(TURN_FIELDS)
+    .eq("thread_key", threadKey(drawingId)).eq("thread_seq", 1).not("thread_closed_at", "is", null).neq("thread_closed_reason", "legacy")
+    .order("created_at", { ascending: false }).limit(limit);
+  return (data || []) as any[];
+}
+
+/** One thread as the Threads list and thread_last show it; closed/moved override the stored ones. */
+function askThreadSummary(first: any, turns: any[], patches: any[], nowMs: number, closed?: string, moved?: string | null) {
+  const view = threadView({ first, turns, patches, nowMs, closed, moved });
+  return {
+    ...view, closed_at: closed !== undefined ? null : first.thread_closed_at ?? null,
+    first_words: String(first.prompt ?? "").replace(/\s+/g, " ").trim().slice(0, 80),
+    step_seq: askStepSeq(first, turns, patches),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -10416,6 +10588,32 @@ Deno.serve(async (req) => {
       patch_id: p.id, seq: p.seq, patch: p.patch, patch_sha256: p.patch_sha256, status: p.status, origin: p.origin, job_id: p.job_id,
       spec_version_id: p.spec_version_id,
     }) : null;
+    // Ask (ASK_THREAD §4.1 rule 6, §5.3): whether Template can execute, on the version the
+    // live head resolves to; the open thread as the comparison finds it; the last closed one.
+    // Read only: a thread found moved is reported closed, and nothing is written.
+    const headVid = headVersionId({ head, on: pinned?.id ?? null });
+    const headVersion = !headVid ? null : pinned?.id === headVid ? pinned : pendingVersion?.id === headVid ? pendingVersion : await loadSpecVersion(tdb, headVid);
+    let template_scope: any = templateScopeGate({ version: null });
+    if (headVersion) {
+      const [{ data: hvPin }, { data: hvCat }] = await Promise.all([
+        tdb("drawing_spec_versions").select("id, base_version_id").eq("id", headVersion.id).maybeSingle(),
+        tdb("drawing_render_specs").select("name, level, portal_owned").eq("name", headVersion.name).maybeSingle(),
+      ]);
+      template_scope = templateScopeGate({ version: { name: headVersion.name, kind: headVersion.kind, base_version_id: hvPin?.base_version_id ?? null }, catalogue: hvCat ?? null });
+    }
+    const askNow = Date.now();
+    const open = await readOpenAskThread(tdb, drawing, patches, { head, tail: latest, on: pinned, revision: onRevision }, askNow);
+    const lastClosed = (await closedAskThreads(tdb, drawing.id, 1))[0] ?? null;
+    let thread_last: any = null;
+    if (open?.moved) {
+      const m = askThreadSummary(open.first, open.turns, patches, askNow, open.moved.reason, open.moved.words);
+      thread_last = { id: m.id, closed: m.closed, moved: m.moved, closed_at: null, request: m.request, step_seq: m.step_seq };
+    } else if (lastClosed) {
+      const m = askThreadSummary(lastClosed, await loadAskTurns(tdb, lastClosed), patches, askNow);
+      thread_last = { id: m.id, closed: m.closed, moved: m.moved, closed_at: m.closed_at, request: m.request, step_seq: m.step_seq };
+    }
+    const { count: closedCount } = await tdb("drawing_spec_turns").select("id", { count: "exact", head: true })
+      .eq("thread_key", threadKey(drawing.id)).eq("thread_seq", 1).not("thread_closed_at", "is", null).neq("thread_closed_reason", "legacy");
     return json({
       drawing: { id: drawing.id, drawing_number: drawing.drawing_number, title: drawing.title, render_spec: drawing.render_spec ?? null },
       template,
@@ -10435,9 +10633,15 @@ Deno.serve(async (req) => {
       history: patches.map((p) => ({
         patch_id: p.id, seq: p.seq, origin: p.origin, status: p.status, operations: p.operations, patch_sha256: p.patch_sha256,
         spec_version_id: p.spec_version_id, created_by: p.created_by, created_at: p.created_at, job_id: p.job_id, turn_id: p.turn_id,
+        // A dialogue step's confirmed request: the History line's hover (ASK_THREAD §5.4).
+        prompt: p.origin === "dialogue" ? (p.prompt ?? null) : null,
       })),
       issue_job: issueJob ? { id: issueJob.id, issue: issueJob.issue, status: issueJob.status, result: issueJob.result ?? null } : null,
       artifacts: specArtifactUrls(issueJob?.result ? await signRenderArtifacts(issueJob.result) : null),
+      template_scope,
+      thread: open?.view ?? null,
+      thread_last,
+      threads_closed: (Number(closedCount) || 0) + (open?.moved ? 1 : 0),
     });
   }
 
@@ -10460,6 +10664,18 @@ Deno.serve(async (req) => {
     if (drawing.current_revision_id) {
       const { data: cur } = await tdb("drawing_revisions").select("id, revision, status").eq("id", drawing.current_revision_id).maybeSingle();
       if (cur && (cur.status || "draft") !== "draft") return json({ error: `Issue ${cur.revision} is ${cur.status}; render the next letter from CAD and edit that` }, 409);
+    }
+    // A turn of an Ask thread (ASK_THREAD §5.3): the confirmed request, the thread's
+    // checks, and the stored answer. No turn, an unknown one or a legacy one: today's path.
+    const th = turn_id ? await loadAskThread(tdb, turn_id, threadKey(drawing_id)) : null;
+    let request: string | null = null;
+    if (th) {
+      request = String(body.request ?? "").replace(/\s+/g, " ").trim();
+      if (!request || request.length > ASK_LIMITS.request_line) return json({ error: ASK_SENTENCES.request_required }, 400);
+      const nowMs = Date.now();
+      await markAskDead(tdb, th, nowMs);
+      const refused = await askThreadRefusal(tdb, th, drawing_id, nowMs, turn_id, body.after_turn_id != null && body.after_turn_id !== "" ? String(body.after_turn_id) : null);
+      if (refused) return refused;
     }
 
     // The validator admits; nothing outside the vocabulary gets a row.
@@ -10484,19 +10700,46 @@ Deno.serve(async (req) => {
     if (!Number.isInteger(parent_seq) || parent_seq !== latestSeq) {
       return json({ error: `parent_seq ${body.parent_seq} is not the latest (${latestSeq}); reload the drawing`, latest_seq: latestSeq }, 409);
     }
-    const { head, version } = await resolveLiveHead(tdb, drawing, patches);
+    const live = await resolveLiveHead(tdb, drawing, patches);
+    let { head, version } = live;
     if (!version) return json({ error: "The drawing has no governed spec yet; render an issue from a registered template first" }, 400);
+    // The thread: the state has not moved; only operations of the answer named; a
+    // Template answer's promotable operation is a Promote; the step is not rendering.
+    // Everything that can refuse comes before anything is discarded (§5.3).
+    let step: any = null;
+    if (th) {
+      const moved = await askMovedRefusal(tdb, th, drawing, live, patches);
+      if (moved) return moved;
+      const stored: any[] = Array.isArray(th.turn.proposal?.operations) ? th.turn.proposal.operations : [];
+      const sub: any = opsSubset(ops, stored);
+      if (!sub.ok) return json({ error: ASK_SENTENCES.not_in_answer, rejected: notInAnswer(ops, sub.bad) }, 400);
+      if (th.turn.scope === "template" && sub.positions.some((i: number) => stored[i]?.promotable === true)) return json({ error: ASK_SENTENCES.is_promote }, 400);
+      step = threadStep(th.first, th.turns, patches);
+      if (step && await askStepRendering(tdb, session, step)) return json({ error: ASK_SENTENCES.rendering }, 409);
+      // A new step replaces the thread's step: it stands on that step's parent, the base's live head.
+      if (step) {
+        head = patches.find((p) => p.id === step.parent_id) ?? null;
+        version = (await loadSpecVersion(tdb, headVersionId({ head, on: live.on?.id ?? null }))) ?? version;
+      }
+    }
     const basePatch = head ? head.patch : emptyPatch({ name: version.name, version: version.version });
     const applied = applySpecOps(basePatch, checked.ok);
     for (const r of applied.rejected || []) rejected.push(r);
+    // On a thread the record is exactly what the patch contains: a rejection writes nothing.
+    if (th && rejected.length) return json({ error: ASK_SENTENCES.rejected, rejected }, 400);
+    if (th && step) {
+      const gone = await discardThreadStep(tdb, step);
+      if (gone) return json({ error: gone }, 409);
+    }
     const patch = applied.patch;
     const patch_sha256 = await canonicalSha(patch);
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
       drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: version.id,
       patch, patch_sha256, operations: checked.ok, origin, turn_id,
-      prompt: body.prompt != null ? String(body.prompt).slice(0, 4000) : null,
-      selection: body.selection && typeof body.selection === "object" ? body.selection : null,
-      proposal: body.proposal && typeof body.proposal === "object" ? body.proposal : null,
+      // On a thread: the confirmed request, and the answer and marks as stored on the turn.
+      prompt: th ? request : body.prompt != null ? String(body.prompt).slice(0, 4000) : null,
+      selection: th ? th.turn.selection ?? null : body.selection && typeof body.selection === "object" ? body.selection : null,
+      proposal: th ? th.turn.proposal ?? null : body.proposal && typeof body.proposal === "object" ? body.proposal : null,
       status: "proposed", created_by: session.uid || null,
     }).select(SPEC_PATCH_FIELDS).maybeSingle();
     if (error) {
@@ -10505,12 +10748,17 @@ Deno.serve(async (req) => {
     }
     // A dialogue turn whose ops were applied is accepted (DRAWING_DIALOGUE §6).
     if (turn_id) await tdb("drawing_spec_turns").update({ accepted: true }).eq("id", turn_id).eq("drawing_id", drawing_id);
+    // The step noted on the thread; a missed note is adopted by the next comparison (§3.3).
+    if (th && row?.id) await tdb("drawing_spec_turns").update({ thread_step_id: row.id }).eq("id", th.first.id).eq("thread_key", th.key);
     // The blast radius before the 20 s job: the rows of the current issue's
     // dimension list these ops would change.
     const issueJob = await currentIssueRenderJob(tdb, drawing);
     const dims = issueJob?.result?.artifacts?.dimensions ? await loadJobDimensions(issueJob.result) : [];
     const touched = dims.length ? touchedEntities(checked.ok, dims) : [];
-    return json({ patch_id: row?.id, seq: row?.seq, patch, patch_sha256, rejected, touched, base: { name: version.name, version: version.version } });
+    return json({
+      patch_id: row?.id, seq: row?.seq, patch, patch_sha256, rejected, touched, base: { name: version.name, version: version.version },
+      ...(th ? { thread: { id: th.first.id, step: { patch_id: row?.id ?? null, seq: row?.seq ?? null } } } : {}),
+    });
   }
 
   // --- Promote: a template-scope turn writes a NEW template version and carries
@@ -10524,7 +10772,7 @@ Deno.serve(async (req) => {
     const drawing_id = String(body.drawing_id ?? "").trim();
     const ops = Array.isArray(body.ops) ? body.ops : null;
     const turn_id = String(body.turn_id ?? "").trim() || null;
-    const note = body.note != null ? String(body.note).slice(0, 400) : null;
+    let note = body.note != null ? String(body.note).slice(0, 400) : null;
     if (!drawing_id || !ops) return json({ error: "drawing_id and ops[] required" }, 400);
     if (!ops.length) return json({ error: "ops is empty" }, 400);
     if (ops.length > 200) return json({ error: "at most 200 ops per step" }, 400);
@@ -10534,6 +10782,18 @@ Deno.serve(async (req) => {
     if (drawing.current_revision_id) {
       const { data: rev } = await tdb("drawing_revisions").select("id, revision, status").eq("id", drawing.current_revision_id).maybeSingle();
       if (rev && (rev.status || "draft") !== "draft") return json({ error: `Issue ${rev.revision} is ${rev.status}; render the next letter before changing the template from it` }, 409);
+    }
+    // A turn of an Ask thread (ASK_THREAD §5.3): Apply's checks, and the turn must be Template's.
+    const th = turn_id ? await loadAskThread(tdb, turn_id, threadKey(drawing_id)) : null;
+    let request: string | null = null;
+    if (th) {
+      request = String(body.request ?? "").replace(/\s+/g, " ").trim();
+      if (!request || request.length > ASK_LIMITS.request_line) return json({ error: ASK_SENTENCES.request_required }, 400);
+      const nowMs = Date.now();
+      await markAskDead(tdb, th, nowMs);
+      const refused = await askThreadRefusal(tdb, th, drawing_id, nowMs, turn_id, body.after_turn_id != null && body.after_turn_id !== "" ? String(body.after_turn_id) : null);
+      if (refused) return refused;
+      note = request;
     }
     const patches = await loadSpecPatches(tdb, drawing_id);
     const tail = chainTail(patches);
@@ -10546,8 +10806,24 @@ Deno.serve(async (req) => {
       return json({ error: `parent_seq ${body.parent_seq} is not the latest (${latestSeq}); reload the drawing`, latest_seq: latestSeq }, 409);
     }
     // The version promoted from and the patch carried are the LIVE head's (§7).
-    const { head, version } = await resolveLiveHead(tdb, drawing, patches);
+    const live = await resolveLiveHead(tdb, drawing, patches);
+    let { head, version } = live;
     if (!version) return json({ error: "The drawing has no governed spec yet; render an issue from a registered template first" }, 400);
+    // The thread: not moved, a Template answer, only its operations. With a step, every
+    // refusal below is worked out on the step's parent and its version (§5.3).
+    let step: any = null;
+    if (th) {
+      const moved = await askMovedRefusal(tdb, th, drawing, live, patches);
+      if (moved) return moved;
+      if (th.turn.scope !== "template") return json({ error: ASK_SENTENCES.not_template }, 400);
+      const sub: any = opsSubset(ops, Array.isArray(th.turn.proposal?.operations) ? th.turn.proposal.operations : []);
+      if (!sub.ok) return json({ error: ASK_SENTENCES.not_in_answer, rejected: notInAnswer(ops, sub.bad) }, 400);
+      step = threadStep(th.first, th.turns, patches);
+      if (step) {
+        head = patches.find((p) => p.id === step.parent_id) ?? null;
+        version = (await loadSpecVersion(tdb, headVersionId({ head, on: live.on?.id ?? null }))) ?? version;
+      }
+    }
     if (version.kind !== "template") return json({ error: `${version.name} is a per-part spec, not a template; migrate the drawing to flat_panel first` }, 400);
     const pro = promoteTemplate(version.body, ops);
     const rejected: any[] = [...(pro.rejected || [])];
@@ -10558,12 +10834,16 @@ Deno.serve(async (req) => {
     // The same holds for a part type's rule set: its versions are made by Save,
     // after a preview, pinned to a Base version; never from a drawing. Neither
     // answer leans on the catalogue row being there.
+    // One gate with the Send and getDrawingSpec (render-job-core templateScopeGate, ASK_THREAD §4.1 rule 6).
     const { data: promoCat } = await tdb("drawing_render_specs").select("name, level, portal_owned").eq("name", version.name).maybeSingle();
     const { data: promoPin } = await tdb("drawing_spec_versions").select("id, base_version_id").eq("id", version.id).maybeSingle();
-    if (promoCat?.level === "type" || promoCat?.portal_owned === true || promoPin?.base_version_id) {
-      return json({ error: TYPE_CLOSED_REASON, page: "drawing_templates" }, 409);
+    const gate = templateScopeGate({ version: { name: version.name, kind: version.kind, base_version_id: promoPin?.base_version_id ?? null }, catalogue: promoCat ?? null });
+    if (!gate.open) return json({ error: gate.reason, page: "drawing_templates" }, gate.code === "per_part" ? 400 : 409);
+    if (th && step) {
+      if (await askStepRendering(tdb, session, step)) return json({ error: ASK_SENTENCES.rendering }, 409);
+      const gone = await discardThreadStep(tdb, step);
+      if (gone) return json({ error: gone }, 409);
     }
-    if (promoCat?.level === "base" || (!promoCat && version.name === BASE_SPEC_NAME)) return json({ error: BASE_CLOSED_REASON, page: "drawing_templates" }, 409);
     const body_sha256 = await canonicalSha(pro.body);
     // The same body under the same name is found again, newest first (two versions may hold one content since 0073).
     const knownVersion = async () => {
@@ -10600,9 +10880,9 @@ Deno.serve(async (req) => {
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
       drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: have.id,
       patch, patch_sha256, operations, origin: "carry", turn_id,
-      prompt: body.prompt != null ? String(body.prompt).slice(0, 4000) : note,
-      selection: body.selection && typeof body.selection === "object" ? body.selection : null,
-      proposal: body.proposal && typeof body.proposal === "object" ? body.proposal : null,
+      prompt: th ? request : body.prompt != null ? String(body.prompt).slice(0, 4000) : note,
+      selection: th ? th.turn.selection ?? null : body.selection && typeof body.selection === "object" ? body.selection : null,
+      proposal: th ? th.turn.proposal ?? null : body.proposal && typeof body.proposal === "object" ? body.proposal : null,
       status: "proposed", created_by: session.uid || null,
     }).select(SPEC_PATCH_FIELDS).maybeSingle();
     if (error) {
@@ -10610,6 +10890,8 @@ Deno.serve(async (req) => {
       return json({ error: error.message }, 400);
     }
     if (turn_id) await tdb("drawing_spec_turns").update({ accepted: true }).eq("id", turn_id).eq("drawing_id", drawing_id);
+    // A Promote that succeeds closes the thread as applied, on its carry row (§5.3).
+    if (th && row?.id) await closeAskThread(tdb, th, "applied", null, { thread_step_id: row.id });
     try {
       await db.from("platform_audit").insert({
         actor_user_id: session.uid ?? null, actor_email: session.email ?? null,
@@ -10625,6 +10907,7 @@ Deno.serve(async (req) => {
       previous_version: version.version,
       patch_id: row?.id, seq: row?.seq, patch, patch_sha256, promoted: pro.promoted, kept: pro.kept, rejected, touched,
       base: { name: version.name, version: have.version },
+      ...(th ? { thread: { id: th.first.id, step: { patch_id: row?.id ?? null, seq: row?.seq ?? null }, closed: "applied" } } : {}),
     });
   }
 
@@ -10686,6 +10969,32 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const turn_id = String(body.turn_id ?? "").trim();
     if (!turn_id) return json({ error: "turn_id required" }, 400);
+    // A turn of an Ask thread (ASK_THREAD §5.3): the card's Discard ends the conversation
+    // it is looking at. An unknown or a legacy turn takes today's path below.
+    const th = await loadAskThread(tdb, turn_id, null);
+    if (th) {
+      const drawing_id = String(body.drawing_id ?? "").trim();
+      if (!drawing_id) return json({ error: "drawing_id required" }, 400);
+      if (th.key !== threadKey(drawing_id)) return json({ error: ASK_SENTENCES.not_found }, 404);
+      const after = String(body.after_turn_id ?? "").trim();
+      if (!after) return json({ error: ASK_SENTENCES.after_required }, 400);
+      const nowMs = Date.now();
+      await markAskDead(tdb, th, nowMs);
+      const refused = await askThreadRefusal(tdb, th, drawing_id, nowMs, null, after);
+      if (refused) return refused;
+      const patches = await loadSpecPatches(tdb, drawing_id);
+      const step = threadStep(th.first, th.turns, patches);
+      if (step) {
+        if (await askStepRendering(tdb, session, step)) return json({ error: ASK_SENTENCES.rendering }, 409);
+        const gone = await discardThreadStep(tdb, step);
+        if (gone) return json({ error: gone }, 409);
+      }
+      // The answer standing on the card is declined; an applied turn keeps its true.
+      const newest = newestAnswered(th.turns, nowMs);
+      if (newest) await tdb("drawing_spec_turns").update({ accepted: false }).eq("id", newest.id).eq("thread_key", th.key).is("accepted", null);
+      await closeAskThread(tdb, th, "discarded", null);
+      return json({ ok: true, discarded: true, thread_closed: "discarded" });
+    }
     const { data, error } = await tdb("drawing_spec_turns").update({ accepted: false }).eq("id", turn_id).is("accepted", null).select("id");
     if (error) return json({ error: error.message }, 400);
     return json({ ok: true, discarded: !!(data && data.length) });
@@ -10737,6 +11046,15 @@ Deno.serve(async (req) => {
       return json({ error: r.error }, r.status);
     }
     await tdb("drawings").update({ spec_patch_id: pr.id }).eq("id", drawing.id);
+    // A step of an open Ask thread kept: the thread is closed as kept (ASK_THREAD §5.3). If
+    // this write is missed, the next comparison sees the render job changed and closes it so.
+    if (pr.turn_id) {
+      const { data: kt } = await tdb("drawing_spec_turns").select("id, thread_id").eq("id", pr.turn_id).maybeSingle();
+      if (kt?.thread_id) {
+        await tdb("drawing_spec_turns").update({ thread_closed_at: new Date().toISOString(), thread_closed_reason: "kept", thread_step_id: pr.id })
+          .eq("id", kt.thread_id).eq("thread_key", threadKey(drawing.id)).is("thread_closed_at", null);
+      }
+    }
     // The file the draft had before is orphaned now unless another issue still
     // names it (a hand upload reused) or it is the artefact of another job.
     let previous_file_removed = false;
@@ -10794,6 +11112,47 @@ Deno.serve(async (req) => {
     if (!job) return json({ error: "Render job not found" }, 404);
     const signed = await signRenderArtifacts(job.result);
     return json({ job_id: job.id, status: job.status, mode: job.mode, issue: job.issue, ...signed, paths: job.result?.artifacts ?? null });
+  }
+
+  // --- Ask: one turn's state, for the page that lost the stream (ASK_THREAD §3.8) ---
+  // One row, the 180 s rule applied, nothing written: what the page repeats every 3 s.
+  if (action === "getDrawingSpecTurnState") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const drawing_id = String(body.drawing_id ?? "").trim();
+    const turn_id = String(body.turn_id ?? "").trim();
+    if (!drawing_id || !turn_id) return json({ error: "drawing_id and turn_id required" }, 400);
+    const { data: turn } = await tdb("drawing_spec_turns").select("id, created_at, answered_at, error")
+      .eq("id", turn_id).eq("thread_key", threadKey(drawing_id)).maybeSingle();
+    if (!turn) return json({ error: ASK_SENTENCES.not_found }, 404);
+    return json({ turn_id: turn.id, state: turnState(turn, Date.now()) });
+  }
+
+  // --- Ask: the closed conversations of a drawing, for Threads (n) (ASK_THREAD §5.3) ---
+  // Newest first, at most 50, legacy turns left out; an open thread the state has moved
+  // under is listed as the next act will close it. Read only.
+  if (action === "listDrawingSpecThreads") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const drawing_id = String(body.drawing_id ?? "").trim();
+    if (!drawing_id) return json({ error: "drawing_id required" }, 400);
+    const { data: drawing } = await tdb("drawings").select("id, drawing_number, title, render_spec, current_revision_id, spec_patch_id")
+      .eq("id", drawing_id).maybeSingle();
+    if (!drawing) return json({ error: "Drawing not found" }, 404);
+    const patches = await loadSpecPatches(tdb, drawing_id);
+    const live = await resolveLiveHead(tdb, drawing, patches);
+    const nowMs = Date.now();
+    const open = await readOpenAskThread(tdb, drawing, patches, live, nowMs);
+    const firsts = await closedAskThreads(tdb, drawing_id, 50);
+    const ids = firsts.map((f) => f.id);
+    const byThread = new Map<string, any[]>();
+    for (let from = 0; ids.length; from += 1000) {
+      const { data: rows } = await tdb("drawing_spec_turns").select(TURN_FIELDS).eq("thread_key", threadKey(drawing_id)).in("thread_id", ids)
+        .order("thread_seq", { ascending: true }).range(from, from + 999);
+      for (const t of (rows || []) as any[]) byThread.set(t.thread_id, [...(byThread.get(t.thread_id) || []), t]);
+      if (!rows || rows.length < 1000) break;
+    }
+    const threads = firsts.map((f) => askThreadSummary(f, byThread.get(f.id) || [f], patches, nowMs));
+    if (open?.moved) threads.unshift(askThreadSummary(open.first, open.turns, patches, nowMs, open.moved.reason, open.moved.words));
+    return json({ threads: threads.slice(0, 50) });
   }
 
   // ==========================================================================

@@ -676,6 +676,72 @@ never succeed is not offered; changing the template's pairs goes through Ask at
 Template scope.
 
 
+### 13.12 The Ask thread — a conversation that ends in one proposal (built 2026-11-29, v480; not deployed; run under node and mini-dom only, never in a browser or against the deployed functions)
+
+Decided in `docs/ASK_THREAD.md` (the owner, 2026-11-29; decisions 1a–6a, **7b**, 8a,
+**9b**, 10a, 11a). Replaces the one-way Send of §13.9; everything §13.9 says about
+the card's lines, the level badge, Stays code and Questions stands. Same place in the
+rail (under the selection chips, above the Dimensions table), draft issue, Rushroom
+only. Server contract: `proposeDrawingSpecOps` (portal-ai; `threaded: true`, may
+answer as a stream), `applyDrawingSpecOps` / `promoteDrawingSpecOps` /
+`discardDrawingSpecTurn` with `turn_id`, `after_turn_id`, `request`, and the two new
+reads `getDrawingSpecTurnState` and `listDrawingSpecThreads` (portal-api); migration
+0074 (columns on `drawing_spec_turns`, no new table).
+
+```
+ Scope                                         [Open] Threads (2)
+ [This callout|This drawing|Template]
+ Ask
+ [                                    ] [Send]
+ ▓▓▓▓▓▓▓▓░░░░░░░ Asking 57%
+            tighten depth on these  [callout]
+ Both Ø8 depths now +0.3 -0.1.
+ Earlier (2)
+ ┌──────────────────────────────────────┐
+ │ Operations                  [callout] │
+ │ [x] depth on Ø8 (569, 811)  [new] … │
+ │ Dropped (1)                          │
+ │ Request                              │
+ │ [Tighten depth on t…] [Apply] [Disc] │
+ └──────────────────────────────────────┘
+```
+
+| Element | Contract |
+|---|---|
+| **Scope** | as §13.9, and never locked (decision 7b): it is what the NEXT Send carries. While no thread is open the page moves it as today (`syncScope`); in an open thread only the engineer's click moves it, and a thread painted from the server sets it to the newest answer's scope. *This callout* is enabled while something is marked **or** the newest answer was given under This callout. *Template* is enabled when `getDrawingSpec.template_scope.open`; otherwise disabled with `template_scope.reason` as its title. A function without `template_scope` (v479) → the button reads `spec.template` as before |
+| **The chip and Threads (n)** | at the right end of the Scope row: **Open**, or **Applied #n** while the thread has a step; from `thread_last`: **Kept #n**, or **Closed** with the cause as its title (the moved words, "discarded", "promoted"). **Threads (n)** is a link when `threads_closed > 0`; it opens a modal like History (Time · Request or the first words · chip), the list behind a loading bar; a thread opens to its exchanges and its last card, read-only |
+| **Ask** | a two-row field, placeholder **Ask…**, ≤ 2000 characters; Enter sends, Shift+Enter is a new line; **Send**. The bar is §13.11's, under the row, "Asking", τ 12 s, from Send until `answer` or `error` |
+| Send | `proposeDrawingSpecOps { drawing_id, prompt, scope, selection, parent_seq, threaded: true, thread_id, after_turn_id, unticked, stream }`. `unticked` = the 0-based positions unticked on the card, without the ops offered unticked as above scope. `stream` is the constant `DR_ASK_STREAM`; off → `API.post`, one JSON answer, painted once (decision 9a) |
+| **The conversation** | between the error line and the card. The newest exchange is shown; **Earlier (n)** opens the older ones in place in a `.dr-dims-wrap`, newest first. The engineer's line is a `.dr-card` at the right, at most 80 % wide, with the scope badge (`.dr-level`) and, on a failed turn, the chip **Failed** (the error as its title). The reply is plain text at the `.dr-card-summary` size at the left, never markup |
+| **While a Send is in flight** | the words stand at once; the scope buttons, the Ask field, Send and the card's Apply / Discard / Request are disabled. On `reply` the reply's text is set to the text so far (≤ 600 characters). On `answer` the exchange and the card are painted from the answer object, with no surface reload. On `error` the reply is removed, the exchange reads Failed, the words go back in the field and the error stands in red |
+| **A lost answer** | a stream that ends with neither `answer` nor `error`, or a thread painted with a pending turn (a reload, a second tab): the words and the bar; `getDrawingSpecTurnState` every 3 s for at most 180 s; then one `reload()`. It stops when the surface is left. Nothing streams after a recovery |
+| **The card** | one card: the standing proposal. The scope it was given under is a badge at the right of its first heading; Apply or **Promote to … vN** is read from the answer's scope, never from the control. An op new or changed since the previous answer carries **new** / **changed** (`.dr-level`); ops the new answer dropped are **Dropped (n)** (`.dr-refused`, the ops as its title); each op's full address is its title. After an Apply of part of the proposal the ops the step left out are painted unticked |
+| **Request** | label outside, then one row that never wraps (`.dr-row.dr-request-row`, `flex-wrap: nowrap`): the field (`flex: 1; min-width: 0`, the whole line as its title, ≤ 200 characters), **Apply**, **Discard**. Prefilled with the answer's `summary`, which is also its placeholder; a ticked set that differs from the one offered empties it, and Apply waits for his own line. Apply is disabled while the field is empty, nothing is ticked, or (after an Apply) the ticks are as applied. A card with nothing to apply offers Discard alone. No dialog: the field and the button are the confirmation |
+| Apply | `applyDrawingSpecOps { …ops, origin: "dialogue", turn_id, after_turn_id, request, prompt: request, selection, proposal }` through `postOps` (its bar, its 409 repaint); then `reload()` |
+| Promote | `promoteDrawingSpecOps { drawing_id, ops, parent_seq, turn_id, after_turn_id, request, note: request, prompt: request, selection, proposal }`; a 409 with `page: "drawing_templates"` stays in red on the card; any other 409 repaints |
+| Discard | `discardDrawingSpecTurn { drawing_id, turn_id, after_turn_id }`; then `reload()` (the thread closes as discarded) |
+| **409 from Send** | `thread_full`: the sentence in red, Send disabled with it as its title, no reload. Any other: the surface repaints (`_drSurfaceReopen` with `ask`), the words back in the field and the sentence in red under it |
+| **Closed** | a thread that closes while on screen (an answer whose `thread.closed` is set) stays as it was with the chip **Closed** or **Kept #n**; the card loses Apply and the Request row; the next Send opens a new thread and the closed one goes to Threads (n). After a reload a closed thread is not in the rail |
+| **An issue that takes no edit** | released, or no dimension list: Scope, Ask, Send and the card are not painted; the chip and Threads (n) are, so the conversations behind a released issue can be read |
+| **History** | a dialogue step carries its confirmed request (`prompt`, sent by `getDrawingSpec.history`) as its hover, in the Spec section and in the History modal, and a **Thread** link that opens Threads (n) on its thread; none when that thread is the one on the rail |
+
+CSS: placement only (`.dr-ask*`, `.dr-ask-chips`, `.dr-card-h-scope`,
+`.dr-request-row`, the textarea's `resize: none`); no new colour, border or type size.
+`api.js` gains `callStream` / `API.postStream` beside `call()` (untouched): a refusal,
+or a function that answers JSON, is read as `call()` reads it; a stream is decoded
+across pieces (Ø is two bytes), cut at blank lines (LF or CRLF), comments dropped;
+it resolves with `answer`, rejects with `error` (code `stream`) or, with neither,
+code `dropped`. A connection that fails before the headers, and a 5xx that is not the
+function's JSON, are `dropped` too: the page reads the thread once, and gives the words
+back only when the thread does not hold the Send.
+
+**Vocabulary added:** **thread** (one conversation on one drawing, open until Apply's
+Keep, Promote, Discard or a move of the drawing's state); **standing proposal** (the
+newest answer's whole proposal: the one card); **reply** (the model's words above
+the card); **Request** (the line stored as the step's prompt); **Earlier (n)**;
+**Threads (n)**; **Dropped (n)**; **Open**, **Applied #n**, **Closed**, **Kept #n**,
+**Failed** (chips); the scope badge on each exchange and on the card.
+
 ## 14 Drawing Templates, phase 1 — the sub-tab, the register, the pages, part type on parts (contract, 2026-11-28, v476)
 
 Design: `docs/DRAWING_TEMPLATES.md` §4, §6, §12 row 1. Phase 1 builds the part

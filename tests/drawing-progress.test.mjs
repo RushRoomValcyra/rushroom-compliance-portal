@@ -71,8 +71,10 @@ test("short actions: every one carries the bar at its control", () => {
   assert.match(app, /\{ slot: sendBar, ms: 12000, label: "Asking" \}/);
   assert.match(app, /sendBtn,\n\s*\]\),\n\s*sendBar,/);
   // Promote, Discard (the turn), Rebase, Keep / Discard (the candidate), Release, Delete.
-  assert.match(app, /await drBusy\(apply, async \(\) => \{\n\s*try \{\n\s*const r = await API\.post\(token, "promoteDrawingSpecOps"/);
-  assert.match(app, /await drBusy\(discard, async \(\) => \{\n\s*try \{ if \(res\.turn_id\) await API\.post\(token, "discardDrawingSpecTurn"/);
+  assert.match(app, /await drBusy\(apply, async \(\) => \{\n\s*try \{\n\s*const r = await API\.post\(token, "promoteDrawingSpecOps", \{ drawing_id: drawing\.id, ops: chosen, parent_seq: parentSeq\(\), turn_id: res\.turn_id, after_turn_id: res\.turn_id, request: line, note: line, prompt: line, selection, proposal: pr \}\)/);
+  assert.match(app, /await drBusy\(discard, async \(\) => \{\n\s*try \{ if \(res\.turn_id\) await API\.post\(token, "discardDrawingSpecTurn", \{ drawing_id: drawing\.id, turn_id: res\.turn_id, after_turn_id: res\.turn_id \}\)/);
+  // A Send whose answer the page lost waits for the turn under the same bar (ASK_THREAD §3.8).
+  assert.match(app, /drBusy\(sendBtn, \(\) => recoverTurn\(last\.id\), \{ slot: sendBar, ms: 12000, label: "Asking" \}\)/);
   assert.match(app, /await drBusy\(b, async \(\) => \{\n\s*try \{\n\s*await API\.post\(token, "rebaseDrawingSpec"/);
   assert.match(app, /await drBusy\(btn, async \(\) => \{\n\s*try \{\n\s*await API\.post\(token, action, \{ job_id: job\.id \}\);/);
   assert.match(app, /onclick: \(e\) => finish\("acceptDrawingIteration", buttons, e\.currentTarget\)/);
@@ -116,11 +118,15 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v479 on both shells and in CLAUDE.md", () => {
+test("cache v480 on both shells (api.js 433); CLAUDE.md at 480", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "479", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "480", `${f}: ${a}`);
+    assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
+  // The cores are unchanged by the Ask thread: their tag stays.
   assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=479/);
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=479/);
+  assert.match(read("index.html"), /template-rules-core\.mjs\?v=479/);
+  // CLAUDE.md moved to 480 with this build (owner: "Deploy and push", 2026-11-29).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=480/);
 });

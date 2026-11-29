@@ -25,12 +25,22 @@ export function makeDb({ cap = null } = {}) {
     drawing_spec_versions: () => ({ created_at: now(), origin: "mac" }),
     drawing_render_specs: () => ({ updated_at: now(), level: "legacy", portal_owned: false, template: false }),
     platform_audit: () => ({ created_at: now() }),
+    // The Ask thread (0074): real time, so the 180 s rule reads a fresh turn as pending.
+    drawing_spec_turns: () => ({ created_at: new Date().toISOString(), accepted: null, answered_at: null, error: null, thread_closed_at: null, thread_closed_reason: null, thread_step_id: null, thread_moved: null }),
   };
   const unique = (table, row, self) => {
     if (table === "drawing_template_changes" && row.state === "put_forward") {
       const clash = T(table).find((r) => r !== self && r.state === "put_forward" && r.organization_id === row.organization_id
         && (row.level === "base" ? r.level === "base" : r.level !== "base" && r.part_type_id === row.part_type_id));
       if (clash) return 'duplicate key value violates unique constraint "idx_drawing_template_changes_one_put_forward"';
+    }
+    if (table === "drawing_spec_turns" && row.thread_id != null) {
+      const place = T(table).find((r) => r !== self && r.organization_id === row.organization_id && r.thread_id === row.thread_id && Number(r.thread_seq) === Number(row.thread_seq));
+      if (place) return 'duplicate key value violates unique constraint "idx_drawing_spec_turns_place"';
+      const open = (r) => r.thread_key != null && Number(r.thread_seq) === 1 && (r.thread_closed_at ?? null) === null;
+      if (open(row) && T(table).find((r) => r !== self && r.organization_id === row.organization_id && r.thread_key === row.thread_key && open(r))) {
+        return 'duplicate key value violates unique constraint "idx_drawing_spec_turns_one_open"';
+      }
     }
     if (table === "drawing_spec_versions") {
       const clash = T(table).find((r) => r !== self && r.organization_id === row.organization_id && r.name === row.name && Number(r.version) === Number(row.version));
@@ -52,6 +62,8 @@ export function makeDb({ cap = null } = {}) {
     is(c, v) { this.filters.push((r) => (r[c] ?? null) === v); return this; }
     lt(c, v) { this.filters.push((r) => r[c] != null && r[c] < v); return this; }
     gte(c, v) { this.filters.push((r) => r[c] != null && r[c] >= v); return this; }
+    gt(c, v) { this.filters.push((r) => r[c] != null && r[c] > v); return this; }
+    lte(c, v) { this.filters.push((r) => r[c] != null && r[c] <= v); return this; }
     not(c, op, v) {
       if (op === "is") this.filters.push((r) => (r[c] ?? null) !== v);
       else if (op === "in") { const set = String(v).replace(/^\(|\)$/g, "").split(",").map((x) => x.replace(/^"|"$/g, "")); this.filters.push((r) => !set.includes(r[c])); }

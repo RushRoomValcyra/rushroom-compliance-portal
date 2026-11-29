@@ -6,8 +6,8 @@ of them, 7 (scope can be changed at any Send) and 9 (the reply is shown as it is
 went against the recommendation; both change the design at the root, and §3.8, §4.1 and
 everything that leaned on a locked scope or on a whole answer behind a bar were rewritten
 for them. It was revised once more the same day after a second review against the code;
-what that changed is listed in the last appendix. **Decided, not built: no code, no
-migration and no test exists for anything below.** **Phase 0 was run by the owner on
+what that changed is listed in the last appendix. **Built 2026-11-29 (phases 1-4);
+see the status block below for what is deployed and what was exercised.** **Phase 0 was run by the owner on
 2026-11-29 and passed on every point it was meant to settle (§11.3);** the build may start. Refines `docs/DRAWING_DIALOGUE.md` §6 (the prompt row) and
 `docs/DYNAMIC_DRAWINGS.md` §4.2 / §5.2 / §6, and changes what Phase 7 of
 `docs/DRAWING_TEMPLATES.md` builds on. What it rests on in the code was read at HEAD
@@ -16,6 +16,39 @@ said where it matters, and collected in §12. Two things had to be shown by real
 model's side before the build starts (§11, Phase 0), **shown 2026-11-29 (§11.3)**; and the
 edge function's side, which no local script can show, still to be shown as the first live
 proof before the page is merged (§11.1, proof 14).
+
+> **Status: built, not deployed (2026-11-29): phases 1-4.** Nothing is committed,
+> pushed or deployed; 0074 has not been applied; no model was called (every test stubs
+> `fetch`). Built in the working tree on `main` (33d8a1f): migration 0074,
+> `_shared/ask-thread-core.mjs`, `sse()` / `isEventStream` in `_shared/http.ts`, the
+> envelope line in `_shared/handler.ts`, `templateScopeGate` in
+> `_shared/render-job-core.mjs`, portal-ai's `proposeDrawingSpecOps` on the thread
+> (`handlers/ask-thread.ts`, prompt V2), portal-api's thread paths and the two new
+> reads, and the page (v480: `callStream` in `assets/api.js`, the Ask slot in
+> `assets/app.js`, placement CSS; DRAWINGS_TAB_UX §13.12). **Exercised, offline only:**
+> the cores and the gate under node; the portal-ai handler under node against the
+> in-memory database with a recorded model stream (`tests/ask-thread-handler.test.mjs`);
+> portal-api's thread paths under node against the same in-memory database, some with
+> the turns stored by the handler itself (`tests/ask-thread-api.test.mjs`); the
+> page's Ask slot **run** under `tests/helpers/mini-dom.mjs` with the real `api.js`
+> reading a stream cut inside an event and inside Ø (`tests/ask-thread-page.test.mjs`).
+> **Not exercised:** 0074 against Postgres (parsed only); `sse()` under Deno / the Edge
+> Runtime and `EdgeRuntime.waitUntil`; the real Messages API stream; the V2 prompt sent
+> to the model; any browser (layout, a real `fetch` body); proof 14 (events arriving as
+> written through the deployed function) and every other live proof of §11.1. Phase 5
+> (deploy and the live proofs) is the owner's, in the order of ROADMAP.
+> **Review fixes (2026-11-29, offline):** a Send re-reads its thread after its insert and
+> after the model (a Discard between its checks and its insert is 409 closed, the turn
+> failed and uncounted); a thread spent with nothing answered is closed as discarded by
+> the next Send (§3.7, Sends per thread); a carry row's `promoted_to` is not part of an
+> op's identity; `getDrawingSpec.history` sends a dialogue step's `prompt`, and the
+> History line links to its thread; Apply's `not_in_answer` lists `{ index, op, reason }`;
+> `callStream` reads a failure before the headers, and a 5xx that is not JSON, as
+> `dropped`; the Ask slot is mounted without a dimension list; the chips repaint when a
+> new thread starts; Earlier (n) is newest first. Suite after them: `node --test
+> tests/*.test.mjs` 1109 tests, 1068 pass, 0 fail, 41 skipped. One review script that did
+> not stub `fetch` sent one request with a dummy key to api.anthropic.com; it was refused
+> as an invalid key, so no model ran.
 
 Abbreviations: DD = DYNAMIC_DRAWINGS.md · DLG = DRAWING_DIALOGUE.md · DT =
 DRAWING_TEMPLATES.md · UX = DRAWINGS_TAB_UX.md · AI = `supabase/functions/portal-ai/handlers/drawing-spec.ts`
@@ -509,7 +542,7 @@ whichever finished last would become the standing proposal. So:
 
 | limit | value | why |
 |---|---|---|
-| Sends per thread | **24** (decision 5) | a guard against a thread that never ends, not a budget: a thread run to 24 Sends as a conversation is three to four dollars, and one that hit the size limit and the token ceiling on every Send, which no conversation does, would be under $24 (§8.2). Counted on turns that reached the model, because those are what was paid for; a turn that failed before the model was called does not count. At the limit Send is refused with the reason as the Send button's title. **The thread stays open; Apply and Discard work.** Reaching a limit never closes a thread |
+| Sends per thread | **24** (decision 5) | a guard against a thread that never ends, not a budget: a thread run to 24 Sends as a conversation is three to four dollars, and one that hit the size limit and the token ceiling on every Send, which no conversation does, would be under $24 (§8.2). Counted on turns that reached the model, because those are what was paid for; a turn that failed before the model was called does not count. At the limit Send is refused with the reason as the Send button's title. **The thread stays open; Apply and Discard work.** Reaching a limit never closes a thread, with one exception found in review (2026-11-29): a thread whose Sends are spent with no answered turn has no card, so nothing can be applied or discarded; the next Send, in it or not, closes it as `discarded` (a Send in it is answered 409 "The conversation is closed") |
 | size of one request | 400,000 characters of system, context and thread together | bounds what one Send can cost whatever is marked (§8). Past it Send is refused in the same way as at the Send limit |
 | characters per Send | 2000 | as today (AI:39) |
 | marks per Send | 200, each cut to the nine fields the page sends and the prompt prints (`selectionPayload`, app.js:18420-18423; `rowWords`, AI:156-159): `sheet` an integer, `feature` 80 characters, `kind` 40, `value` a number, `text` 120, `tol` 40, `view` 80, `at` an object of at most 400 characters when serialised, `relation` true or false. `sheet`, `feature` and `kind` together are the row's identity everywhere else (`drDimKey`, app.js:17706) and are what `calloutCeiling` matches on; `value` and `tol` are what the model must see to tighten a tolerance. Beside the marks, the selection keeps its own `sheet` (the sheet in view, an integer) and `region_model`, cut to `face` 20 characters, `view` 80, and `x` and `y` as two numbers each. Every other key is dropped | 200 as today (AI:257); the field limits are new (today none, and `rowWords` prints the fields into the prompt, `tol` and `text` among them as free strings) |

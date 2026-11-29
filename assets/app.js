@@ -18128,8 +18128,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           await reload();
           return false;
         }
-        const rejected = Array.isArray(ex.body?.rejected) ? ex.body.rejected : [];
-        if (rejected.length) setMsg(msg, rejected.map((r) => r.reason).join(" · "), "refused");
+        // Reasons when the server gave them, its sentence otherwise: a refusal is never silent.
+        const reasons = (Array.isArray(ex.body?.rejected) ? ex.body.rejected : []).map((r) => (r && r.reason) || "").filter(Boolean);
+        if (reasons.length) setMsg(msg, reasons.join(" · "), "refused");
         else setMsg(msg, ex.message, "error");
         return false;
       }
@@ -18295,7 +18296,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       from.focus();
     }
     const dimsNodes = [el("h4", { class: "drawing-rail-h" }, `Dimensions (${dims.length})`)];
-    if (!dims.length) dimsNodes.push(el("div", { class: "muted t-sm" }, "No dimensions."));
+    // Without a dimension list the Ask slot still carries the chip and Threads (n) (§5.4).
+    if (!dims.length) dimsNodes.push(promptSlot, el("div", { class: "muted t-sm" }, "No dimensions."));
     if (dims.length) {
       const td = (v, cls) => el("td", { class: cls || null }, v == null ? "" : String(v));
       for (const r of dims) {
@@ -18393,26 +18395,63 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!ids.length && !region) { if (!add) clearSelection(); return; }
       selectRows(keys, { add, region, openOne: ids.length === 1 && !add && !region });
     };
-    // ---- The dialogue (DRAWING_DIALOGUE §3, §6): Scope · Ask… · Send; the
-    // proposal card with Operations · Stays code · Questions; Apply posts the
-    // checked ops through applyDrawingSpecOps (origin dialogue) or, under
-    // Template scope, promoteDrawingSpecOps. The scope is the engineer's,
-    // never the model's; the level of an op is a constant of the core.
+    // ---- The dialogue (DRAWING_DIALOGUE §3, §6; the Ask thread, ASK_THREAD.md
+    // §5.4, DRAWINGS_TAB_UX §13.12): Scope · Ask… · Send; the conversation
+    // (the newest exchange, Earlier (n)); the proposal card with Operations ·
+    // Dropped · Stays code · Questions and the Request row. Apply posts the
+    // ticked ops through applyDrawingSpecOps (origin dialogue) or, when the
+    // ANSWER was given under Template, promoteDrawingSpecOps. The scope is the
+    // engineer's, never the model's; the level of an op is a constant of the
+    // core. The thread is painted from getDrawingSpec on every repaint, never
+    // from memory in the page.
+    // ---- begin: the Ask thread
+    // The reply as it is written (decision 9 b). Off: one JSON answer, painted once (9 a).
+    const DR_ASK_STREAM = true;
+    // The recovery poll: every 3 s for at most 180 s (ASK_THREAD §3.6, §3.8).
+    const DR_ASK_POLL_MS = 3000, DR_ASK_POLLS = 60, DR_ASK_REPLY_CHARS = 600;
     const tmpl = spec?.template || null;
-    const templateOk = !!tmpl && tmpl.kind === "template";
+    // The gate on the head's version (getDrawingSpec.template_scope); an older
+    // function has none, and then the button reads spec.template as in v479.
+    const tScope = spec && "template_scope" in spec ? spec.template_scope : undefined;
+    const templateOk = tScope !== undefined ? !!(tScope && tScope.open) : (!!tmpl && tmpl.kind === "template");
+    const templateTitle = templateOk ? null
+      : (tScope && tScope.reason) ? tScope.reason
+      : (tmpl ? `${tmpl.name} is a per-part spec: migrate to flat_panel first` : "no template");
+    const openThread = spec?.thread && !spec.thread.closed ? spec.thread : null;
+    const ask = {
+      thread: openThread,                                   // the open thread (threadView), or null
+      turns: openThread && Array.isArray(openThread.turns) ? openThread.turns.map((t) => ({ ...t })) : [],
+      newest: openThread?.newest ? { ...openThread.newest, selection: (openThread.turns || []).find((t) => t.id === openThread.newest.turn_id)?.selection ?? null } : null, // { turn_id, scope, proposal, applied }
+      request: openThread?.request || null,                 // the confirmed request of the thread's step
+      closed: null,                                         // { reason, moved }: closed while on screen
+      last: spec?.thread_last || null,
+      closedCount: Number(spec?.threads_closed) || 0,
+      busy: false, earlier: false, full: null, checks: [], ctl: [], syncCard: null,
+    };
+    const askOpen = () => !!ask.thread && !ask.closed;
     const scopeBtns = {};
-    let promptInput = null, sendBtn = null, sendBar = null, cardSlot = null;
+    let promptInput = null, sendBtn = null, sendBar = null, cardSlot = null, convSlot = null, chipSlot = null;
     const promptMsg = el("div", { class: "dr-error", style: "display:none" });
     function syncScope() {
       const hasSel = state.sel.size > 0;
-      if (!state.scope) state.scope = hasSel ? "callout" : "drawing";
-      if (state.scope === "callout" && !hasSel) { state.scope = "drawing"; state.scopeChosen = false; }
-      else if (hasSel && state.scope === "drawing" && !state.scopeChosen) state.scope = "callout";
+      const inFlight = ask.busy;
+      if (askOpen()) {
+        // In an open thread the control moves only by the engineer's click (§4.1 rule 4).
+        if (!state.scope) state.scope = ask.newest?.scope || (hasSel ? "callout" : "drawing");
+      } else {
+        if (!state.scope) state.scope = hasSel ? "callout" : "drawing";
+        if (state.scope === "callout" && !hasSel) { state.scope = "drawing"; state.scopeChosen = false; }
+        else if (hasSel && state.scope === "drawing" && !state.scopeChosen) state.scope = "callout";
+      }
+      // This callout stays offered while something is marked or the run continues.
+      const calloutOk = hasSel || (askOpen() && ask.newest?.scope === "callout");
       if (state.scope === "template" && !templateOk) state.scope = hasSel ? "callout" : "drawing";
       for (const [k, b] of Object.entries(scopeBtns)) {
         b.classList.toggle("is-active", state.scope === k);
         b.setAttribute("aria-pressed", state.scope === k ? "true" : "false");
-        if (k === "callout") b.disabled = !hasSel;
+        if (k === "callout") b.disabled = inFlight || !calloutOk;
+        else if (k === "template") b.disabled = inFlight || !templateOk;
+        else b.disabled = inFlight;
       }
       if (promptInput) promptInput.placeholder = "Ask…";
     }
@@ -18424,29 +18463,126 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       })),
       region_model: state.region ? { face: state.region.face || "", view: state.region.view || "", x: state.region.x, y: state.region.y } : null,
     });
-    const stripUi = (op) => { const o = { ...op }; delete o.level; delete o.promotable; delete o.stays_on_drawing; delete o.above_scope; delete o.targets; return o; };
-    function paintCard(res, prompt, selection) {
+    const stripUi = (op) => { const o = { ...op }; delete o.level; delete o.promotable; delete o.stays_on_drawing; delete o.above_scope; delete o.targets; delete o.change; return o; };
+    /** A chip in the patch-status look, with the words given and the cause as its title. */
+    const askChip = (text, tone, title) => { const c = drPatchStatusChip(tone); c.textContent = text; if (title) c.setAttribute("title", title); return c; };
+    const closedCause = (reason, moved) => (reason === "moved" ? (moved || "moved") : reason === "applied" ? "promoted" : reason === "discarded" ? "discarded" : (moved || reason || ""));
+    /** The chip of a thread that is over: Kept #n, or Closed with the cause as its title. */
+    const closedChip = (reason, moved, stepSeq) => (reason === "kept"
+      ? askChip(stepSeq != null ? `Kept #${stepSeq}` : "Kept", "accepted", null)
+      : askChip("Closed", "discarded", closedCause(reason, moved)));
+    const opTitle = (o) => { const s = stripUi(o); delete s.reason; return JSON.stringify(s); };
+
+    // ---- the Scope row's right end: the thread's chip and Threads (n) -------
+    function paintChips() {
+      if (!chipSlot) return;
+      let chip = null;
+      if (ask.closed) chip = closedChip(ask.closed.reason, ask.closed.moved, ask.thread?.step?.seq ?? null);
+      else if (askOpen()) chip = ask.thread.step ? askChip(`Applied #${ask.thread.step.seq}`, "candidate", null) : askChip("Open", "proposed", null);
+      else if (ask.last) chip = closedChip(ask.last.closed, ask.last.moved, ask.last.step_seq ?? null);
+      setChildren(chipSlot,
+        chip,
+        ask.closedCount > 0 ? el("button", { class: "dr-link", type: "button", onclick: () => openThreads(null) }, `Threads (${ask.closedCount})`) : null);
+    }
+
+    // ---- the conversation: the newest exchange, the older ones behind Earlier (n)
+    function exchangeNode(x) {
+      const reply = el("div", { class: "dr-card-summary dr-ask-reply" }, x.reply ? String(x.reply).slice(0, DR_ASK_REPLY_CHARS) : "");
+      reply.style.display = x.reply ? "" : "none";
+      x.replyEl = reply;
+      return el("div", { class: "dr-ask-x" }, [
+        el("div", { class: "dr-card dr-ask-me" }, [
+          el("span", {}, x.prompt || ""),
+          el("span", { class: "dr-level" }, x.scope || ""),
+          x.state === "failed" ? askChip("Failed", "failed", x.error || null) : null,
+        ].filter(Boolean)),
+        reply,
+      ]);
+    }
+    function paintConversation() {
+      if (!convSlot) return;
+      const xs = ask.turns;
+      if (!xs.length) { setChildren(convSlot); return; }
+      const older = xs.slice(0, -1);
+      setChildren(convSlot, el("div", { class: "dr-ask" }, [
+        exchangeNode(xs[xs.length - 1]),
+        older.length ? el("button", { class: "dr-link", type: "button", "aria-expanded": ask.earlier ? "true" : "false",
+          onclick: () => { ask.earlier = !ask.earlier; paintConversation(); } }, `Earlier (${older.length})`) : null,
+        // Newest first here too: the one before the newest sits right under it (§5.4).
+        older.length && ask.earlier ? el("div", { class: "dr-dims-wrap dr-ask-earlier" }, older.slice().reverse().map(exchangeNode)) : null,
+      ].filter(Boolean)));
+    }
+    /** The reply so far, as plain text, at most 600 characters; nothing until there is text. */
+    function setReply(x, text) {
+      x.reply = text || null;
+      if (!x.replyEl) return;
+      x.replyEl.textContent = text ? String(text).slice(0, DR_ASK_REPLY_CHARS) : "";
+      x.replyEl.style.display = text ? "" : "none";
+    }
+
+    // ---- while a Send is in flight nothing else in the Ask slot can be pressed
+    function setBusy(on) {
+      ask.busy = !!on;
+      syncScope();
+      if (promptInput) promptInput.disabled = ask.busy;
+      if (sendBtn && !sendBtn.__drBusy) sendBtn.disabled = ask.busy || !!ask.full;
+      if (ask.syncCard) ask.syncCard();
+    }
+
+    // ---- the card: the standing proposal (one card; it is what Apply acts on)
+    // res = { turn_id, scope, proposal, applied?, selection? }. opts.readOnly:
+    // a closed thread's card (no ticks to change, no Request row, no Apply).
+    function cardNode(res, opts = {}) {
       const pr = res.proposal || {};
       const ops = Array.isArray(pr.operations) ? pr.operations : [];
+      const dropped = Array.isArray(pr.dropped) ? pr.dropped : [];
       const refusals = Array.isArray(pr.refusals) ? pr.refusals : [];
       const questions = Array.isArray(pr.questions) ? pr.questions : [];
+      const readOnly = !!opts.readOnly;
+      const applied = res.applied && Array.isArray(res.applied.left) ? res.applied : null;
+      const left = new Set(applied ? applied.left.map(Number) : []);
+      // What the card offers ticked: an op past the marked callouts is offered
+      // unticked (ticking it is the widening); after an Apply of part of the
+      // proposal, the ops the step left out are painted unticked (§4.4).
+      const initial = ops.map((o, i) => (applied ? !left.has(i) : !o.above_scope));
       const checks = [];
       const msg = el("div", { class: "dr-error", style: "display:none" });
-      const promote = state.scope === "template" && ops.some((o) => o.promotable);
+      const promote = res.scope === "template" && ops.some((o) => o.promotable) && !!tmpl;
       const applyText = promote ? `Promote to ${tmpl.name} v${Number(tmpl.current_version || tmpl.version) + 1}` : "Apply";
-      const apply = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: !ops.some((o) => !o.above_scope) }, applyText);
+      const summary = String(pr.summary || "");
+      const firstLine = applied && ask.request ? ask.request : summary;
+      const request = el("input", { class: "up-text", type: "text", maxlength: "200", "aria-label": "Request", placeholder: summary || null, title: firstLine || null });
+      request.value = firstLine;
+      const apply = el("button", { class: "btn btn-xs btn-primary", type: "button" }, applyText);
       const discard = el("button", { class: "btn btn-xs", type: "button" }, "Discard");
-      const closeCard = () => setChildren(cardSlot);
-      const syncApply = () => { apply.disabled = !checks.some((c) => c.cb.checked); };
+      const ticked = () => checks.map((c) => !!c.cb.checked);
+      const asOffered = () => ticked().every((t, i) => t === initial[i]);
+      let wasOffered = true;
+      const syncApply = () => {
+        const off = ask.busy || readOnly || !!ask.closed;
+        const same = asOffered();
+        // The line is drafted for the whole proposal: a different ticked set empties it (§4.4).
+        if (wasOffered && !same) request.value = "";
+        else if (!wasOffered && same && !request.value.trim()) request.value = firstLine;
+        wasOffered = same;
+        request.setAttribute("title", request.value || summary || "");
+        apply.disabled = off || !request.value.trim() || !checks.some((c) => c.cb.checked) || (!!applied && same);
+        discard.disabled = off;
+        request.disabled = off;
+        for (const c of checks) c.cb.disabled = off;
+      };
+      request.oninput = syncApply;
       apply.onclick = async () => {
         const chosen = checks.filter((c) => c.cb.checked).map((c) => stripUi(c.op));
-        if (!chosen.length || apply.__drBusy) return;
+        const line = request.value.trim();
+        if (!chosen.length || !line || apply.__drBusy) return;
         discard.disabled = true; setMsg(msg, "");
-        const extra = { origin: "dialogue", turn_id: res.turn_id, prompt, selection, proposal: pr };
+        const selection = res.selection ?? null;
+        const extra = { origin: "dialogue", turn_id: res.turn_id, after_turn_id: res.turn_id, request: line, prompt: line, selection, proposal: pr };
         if (promote && chosen.some((o) => core.levelOf && core.levelOf(o) === "template")) {
           await drBusy(apply, async () => {
             try {
-              const r = await API.post(token, "promoteDrawingSpecOps", { drawing_id: drawing.id, ops: chosen, parent_seq: parentSeq(), turn_id: res.turn_id, note: prompt, prompt, selection, proposal: pr });
+              const r = await API.post(token, "promoteDrawingSpecOps", { drawing_id: drawing.id, ops: chosen, parent_seq: parentSeq(), turn_id: res.turn_id, after_turn_id: res.turn_id, request: line, note: line, prompt: line, selection, proposal: pr });
               for (const t of Array.isArray(r.touched) ? r.touched : []) state.touched.add(drTouchKey(t));
               // The template moved: the whole surface repaints on the new version.
               await reload();
@@ -18455,86 +18591,236 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
               if (ex.status === 409 && ex.body?.page === "drawing_templates") { setMsg(msg, ex.message, "error"); apply.disabled = false; discard.disabled = false; return false; }
               if (ex.status === 409) { await reload(); return false; }
               const rejected = Array.isArray(ex.body?.rejected) ? ex.body.rejected : [];
-              setMsg(msg, rejected.length ? rejected.map((x) => x.reason).join(" · ") : ex.message, "error");
-              apply.disabled = false; discard.disabled = false;
+              setMsg(msg, rejected.length && rejected[0] && rejected[0].reason ? rejected.map((x) => x.reason).join(" · ") : ex.message, "error");
+              syncApply();
               return false;
             }
           });
           return;
         }
-        if (await drBusy(apply, () => postOps(chosen, msg, null, extra))) closeCard(); else { apply.disabled = false; discard.disabled = false; }
+        if (await drBusy(apply, () => postOps(chosen, msg, null, extra))) await reload(); else syncApply();
       };
       discard.onclick = async () => {
         apply.disabled = true;
         await drBusy(discard, async () => {
-          try { if (res.turn_id) await API.post(token, "discardDrawingSpecTurn", { turn_id: res.turn_id }); } catch { /* the card closes either way */ }
+          try { if (res.turn_id) await API.post(token, "discardDrawingSpecTurn", { drawing_id: drawing.id, turn_id: res.turn_id, after_turn_id: res.turn_id }); } catch (ex) {
+            if (ex.status === 409) _drSurfaceReopen.set(drawing.id, { error: ex.message, form: null, ask: null });
+          }
         });
-        closeCard();
+        // The thread closed as discarded (or a 409 said why not): repaint what is true now.
+        await reload();
       };
-      const opLine = (o) => {
-        // An op past the marked callouts is offered unticked: ticking it is the widening.
-        const cb = el("input", { type: "checkbox", checked: o.above_scope ? null : "checked", onchange: syncApply });
+      const opLine = (o, i) => {
+        const cb = el("input", { type: "checkbox", checked: initial[i] ? "checked" : null, onchange: syncApply });
         checks.push({ cb, op: o });
-        return el("label", { class: "dr-card-op" }, [
+        return el("label", { class: "dr-card-op", title: opTitle(o) }, [
           cb,
           el("span", {}, drOpWords(o)),
           o.reason ? el("span", { class: "muted" }, o.reason) : null,
+          o.change ? el("span", { class: "dr-level" }, o.change) : null,
           el("span", { class: "dr-level" }, o.level || ""),
           o.stays_on_drawing ? el("span", { class: "muted" }, "stays on this drawing") : null,
         ].filter(Boolean));
       };
-      setChildren(cardSlot, el("div", { class: "dr-card" }, [
-        pr.summary ? el("div", { class: "dr-card-summary" }, pr.summary) : null,
-        ops.length ? el("div", { class: "dr-card-h" }, "Operations") : null,
+      // The scope the answer was given under, at the right of the card's first heading.
+      const badge = el("span", { class: "dr-level dr-card-scope" }, res.scope || "");
+      const heads = [ops.length && "Operations", refusals.length && "Stays code", questions.length && "Questions"].filter(Boolean);
+      const firstHead = heads[0] || "Operations";
+      const head = (text) => (text === firstHead
+        ? el("div", { class: "dr-card-h dr-card-h-scope" }, [el("span", {}, text), badge])
+        : el("div", { class: "dr-card-h" }, text));
+      const live = !readOnly && !ask.closed;
+      const node = el("div", { class: "dr-card" }, [
+        heads.length ? null : head(firstHead),
+        ops.length ? head("Operations") : null,
         ops.length ? el("div", { class: "dr-card-ops" }, ops.map(opLine)) : null,
-        refusals.length ? el("div", { class: "dr-card-h" }, "Stays code") : null,
+        dropped.length ? el("div", { class: "dr-refused", title: dropped.map(drOpWords).join(" · ") }, `Dropped (${dropped.length})`) : null,
+        refusals.length ? head("Stays code") : null,
         ...refusals.map((r) => el("div", { class: "dr-refused" }, `${r.request} — ${r.category} · ${r.lives_in}${r.detail ? `: ${r.detail}` : ""}`)),
-        questions.length ? el("div", { class: "dr-card-h" }, "Questions") : null,
+        questions.length ? head("Questions") : null,
         ...questions.map((q) => el("div", { class: "dr-card-q" }, q)),
-        // A proposal with nothing to apply (refusals and questions only) offers
-        // Discard alone: a greyed Apply reads as a fault, not as "nothing here".
-        el("div", { class: "dr-card-actions" }, ops.length ? [apply, discard] : [discard]),
+        // The Request row: one row that never wraps, the field, Apply, Discard.
+        // A proposal with nothing to apply offers Discard alone.
+        live && ops.length ? el("span", { class: "form-label" }, "Request") : null,
+        live ? el("div", { class: "dr-row dr-request-row" }, ops.length ? [request, apply, discard] : [discard]) : null,
         msg,
-      ].filter(Boolean)));
+      ].filter(Boolean));
+      if (readOnly) for (const c of checks) c.cb.disabled = true;
+      return { node, checks, syncApply };
     }
+    function paintCard() {
+      if (!cardSlot) return;
+      if (!ask.newest) { ask.checks = []; ask.syncCard = null; setChildren(cardSlot); return; }
+      const card = cardNode(ask.newest, { readOnly: !!ask.closed });
+      ask.checks = card.checks; ask.syncCard = card.syncApply;
+      setChildren(cardSlot, card.node);
+      card.syncApply();
+    }
+
+    // ---- Threads (n): the closed threads, in the manner of the patch History
+    async function openThreads(turnId) {
+      const body = el("div", { style: "min-width:min(720px,88vw)" }, drLoading("Loading threads…"));
+      openModal("Threads", body);
+      let list = [];
+      try {
+        const r = await API.post(token, "listDrawingSpecThreads", { drawing_id: drawing.id });
+        list = Array.isArray(r?.threads) ? r.threads : [];
+      } catch (ex) { setChildren(body, el("div", { class: "dr-error" }, ex.message)); return; }
+      const detail = el("div", { class: "dr-ask" });
+      const show = (t) => {
+        const xs = (Array.isArray(t.turns) ? t.turns : []).map((x) => ({ ...x }));
+        const card = t.newest ? cardNode({ ...t.newest, scope: t.newest.scope }, { readOnly: true }) : null;
+        setChildren(detail, ...xs.map(exchangeNode), card ? card.node : null);
+      };
+      const table = el("table", { class: "dr-dims dr-history-table" }, [
+        el("thead", {}, el("tr", {}, ["Time", "Request", ""].map((h) => el("th", {}, h)))),
+        el("tbody", {}, list.map((t) => el("tr", {}, [
+          el("td", {}, drWhen(t.closed_at || t.created_at)),
+          el("td", { class: "wrap" }, el("button", { class: "dr-link", type: "button", onclick: () => show(t) }, t.request || t.first_words || "—")),
+          el("td", {}, closedChip(t.closed, t.moved, t.step_seq ?? null)),
+        ]))),
+      ]);
+      setChildren(body, el("div", { class: "dr-dims-wrap dr-history-wrap" }, table), detail);
+      // From a History line: the thread the step came from, opened.
+      const hit = turnId ? list.find((t) => (Array.isArray(t.turns) ? t.turns : []).some((x) => x.id === turnId)) : null;
+      if (hit) show(hit);
+    }
+    /** A dialogue step's link to its thread, unless that thread is the one on the rail. */
+    const threadLink = (h) => (h.origin === "dialogue" && h.turn_id && !ask.turns.some((x) => x.id === h.turn_id)
+      ? el("button", { class: "dr-link", type: "button", onclick: (e) => { e.stopPropagation(); openThreads(h.turn_id); } }, "Thread")
+      : null);
+
+    // ---- a Send whose answer the page lost: ask for the turn's state every 3 s
+    // until it is answered or failed (or 180 s), then read the thread once.
+    // Stops when the surface is left.
+    async function recoverTurn(turnId) {
+      for (let i = 0; i < DR_ASK_POLLS; i++) {
+        await new Promise((r) => setTimeout(r, DR_ASK_POLL_MS));
+        if (!promptSlot.isConnected) return false;
+        if (!turnId) break;
+        try {
+          const r = await API.post(token, "getDrawingSpecTurnState", { drawing_id: drawing.id, turn_id: turnId });
+          if (r && r.state && r.state !== "pending") break;
+        } catch (ex) { if (ex.status === 404 || ex.status === 403) break; }
+      }
+      if (!promptSlot.isConnected) return false;
+      await reload();
+      return true;
+    }
+
     // The model takes 10–40 s: the bar spans the row under Ask from the click
     // to the card (τ 12 s ≈ 57% at 10 s, 87% at 25 s), and Enter cannot send twice.
     async function send() {
       const prompt = promptInput.value.trim();
       if (!prompt || sendBtn.__drBusy) return;
       setMsg(promptMsg, "");
-      promptInput.disabled = true;
       const selection = selectionPayload();
+      const thread = askOpen() ? ask.thread : null;
+      const newest = thread ? ask.newest : null;
+      // Unticked on the card, by position; an op offered unticked as above scope is not his untick.
+      const unticked = newest ? ask.checks.map((c, i) => (!c.cb.checked && !c.op.above_scope ? i : null)).filter((i) => i != null) : [];
+      if (!thread && (ask.closed || ask.turns.length)) {
+        // A new thread: the closed one leaves the rail (it is in Threads (n)).
+        if (ask.closed) ask.closedCount += 1;
+        ask.thread = null; ask.turns = []; ask.newest = null; ask.closed = null; ask.request = null; ask.earlier = false;
+        paintCard(); paintChips();
+      }
+      const mine = { id: null, seq: null, scope: state.scope, prompt, selection, reply: null, state: "pending", error: null };
+      ask.turns.push(mine);
+      paintConversation();
+      promptInput.value = "";
+      setBusy(true);
+      let turnSeen = false;
+      const back = () => { if (!promptInput.value.trim()) promptInput.value = prompt; };
+      const onEvent = (name, data) => {
+        if (name === "turn") {
+          turnSeen = true; mine.id = data?.turn_id ?? null; mine.seq = data?.seq ?? null; if (data?.scope) mine.scope = data.scope;
+          // The Send is stored: from here the thread exists, answered or not.
+          if (!ask.thread && data?.thread_id) { ask.thread = { id: data.thread_id, step: null }; paintChips(); }
+        }
+        else if (name === "reply") setReply(mine, data?.text || "");
+      };
+      const body = { drawing_id: drawing.id, prompt, scope: state.scope, selection, parent_seq: parentSeq(), threaded: true, thread_id: thread?.id ?? null, after_turn_id: newest?.turn_id ?? null, unticked, stream: DR_ASK_STREAM };
       await drBusy(sendBtn, async () => {
         try {
-          const res = await API.post(token, "proposeDrawingSpecOps", { drawing_id: drawing.id, prompt, scope: state.scope, selection, parent_seq: parentSeq() });
-          paintCard(res, prompt, selection);
-          promptInput.value = "";
+          const res = DR_ASK_STREAM
+            ? await API.postStream(token, "proposeDrawingSpecOps", body, onEvent)
+            : await API.post(token, "proposeDrawingSpecOps", body);
+          paintAnswer(mine, res, selection);
         } catch (ex) {
+          if (ex.code === "dropped") {
+            // The connection broke, before the headers or inside the stream: the
+            // thread says whether the Send was stored (§3.8). Without its id the
+            // thread is read once; the words come back if it holds no such turn.
+            if (!mine.id) _drSurfaceReopen.set(drawing.id, { error: ex.message, form: null, ask: prompt, lost: true });
+            await recoverTurn(mine.id);
+            return;
+          }
+          if (ex.code === "stream" || turnSeen) {
+            // Stored as failed: the words stay with a Failed chip, the reply goes.
+            setReply(mine, null); mine.state = "failed"; mine.error = ex.message;
+          } else ask.turns = ask.turns.filter((x) => x !== mine);
+          back();
+          if (ex.status === 409 && ex.body?.thread_full) {
+            ask.full = ex.message;
+            sendBtn.setAttribute("title", ex.message);
+            setMsg(promptMsg, ex.message, "error");
+            paintConversation();
+            return false;
+          }
+          if (ex.status === 409) {
+            _drSurfaceReopen.set(drawing.id, { error: ex.message, form: null, ask: prompt });
+            await reload();
+            return false;
+          }
           setMsg(promptMsg, ex.message, "error");
+          paintConversation();
           return false;
         }
       }, { slot: sendBar, ms: 12000, label: "Asking" });
-      promptInput.disabled = false; sendBtn.disabled = false;
+      setBusy(false);
+    }
+    /** The answer: the exchange and the card from the answer object, no surface reload. */
+    function paintAnswer(mine, res, selection) {
+      if (!res || typeof res !== "object") return;
+      const t = res.thread || null;
+      mine.id = res.turn_id ?? mine.id; mine.state = "answered"; mine.scope = res.scope || mine.scope;
+      setReply(mine, res.reply || null);
+      ask.newest = { turn_id: res.turn_id, scope: res.scope, proposal: res.proposal || {}, applied: null, selection };
+      if (t) {
+        ask.thread = { ...(ask.thread || {}), id: t.id, step: t.step ?? null, sends_left: t.sends_left };
+        if (t.closed) ask.closed = { reason: t.closed, moved: t.moved ?? null };
+      }
+      paintConversation(); paintCard(); paintChips();
     }
     function paintPrompt() {
-      if (!editable || !dims.length) { setChildren(promptSlot); return; }
+      chipSlot = el("span", { class: "dr-ask-chips" });
+      if (!editable || !dims.length) {
+        // An issue that takes no edit: the conversations behind it can still be read.
+        cardSlot = null; convSlot = null;
+        if (!ask.last && !ask.closedCount) { setChildren(promptSlot); return; }
+        setChildren(promptSlot, el("div", { class: "dr-prompt" }, el("div", { class: "dr-row" }, chipSlot)));
+        paintChips();
+        return;
+      }
       const scopeBtn = (k, text, title) => {
         const b = el("button", { class: "dr-scope-btn", type: "button", title: title || null, onclick: () => chooseScope(k) }, text);
         scopeBtns[k] = b;
         return b;
       };
-      const tBtn = scopeBtn("template", templateOk ? `Template ${tmpl.name} v${tmpl.version}` : "Template",
-        templateOk ? null : (tmpl ? `${tmpl.name} is a per-part spec: migrate to flat_panel first` : "no template"));
+      const tBtn = scopeBtn("template", templateOk && tmpl ? `Template ${tmpl.name} v${tmpl.version}` : "Template", templateTitle);
       tBtn.disabled = !templateOk;
-      promptInput = el("input", { class: "up-text", type: "text", placeholder: "Ask…", maxlength: "2000", "aria-label": "Ask", onkeydown: (e) => { if (e.key === "Enter") send(); } });
+      promptInput = el("textarea", { class: "up-text", rows: "2", placeholder: "Ask…", maxlength: "2000", "aria-label": "Ask",
+        onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } } });
       sendBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", onclick: send }, "Send");
       sendBar = el("div", {});
       cardSlot = el("div", {});
+      convSlot = el("div", {});
       setChildren(promptSlot, el("div", { class: "dr-prompt" }, [
         el("div", { class: "dr-row" }, [
           el("label", { class: "form-row" }, [el("span", { class: "form-label" }, "Scope"),
             el("div", { class: "dr-scope", role: "group", "aria-label": "Scope" }, [scopeBtn("callout", "This callout"), scopeBtn("drawing", "This drawing"), tBtn])]),
+          chipSlot,
         ]),
         el("div", { class: "dr-row" }, [
           el("label", { class: "form-row dr-prompt-field" }, [el("span", { class: "form-label" }, "Ask"), promptInput]),
@@ -18542,10 +18828,21 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         ]),
         sendBar,
         promptMsg,
+        convSlot,
         cardSlot,
       ]));
+      // An open thread painted from the server: the control shows the newest answer's scope.
+      if (askOpen() && ask.newest?.scope) { state.scope = ask.newest.scope; state.scopeChosen = true; }
       syncScope();
+      paintChips(); paintConversation(); paintCard();
+      // A pending turn (a reload during a Send, a second tab): its words, the bar, the poll.
+      const last = ask.turns[ask.turns.length - 1];
+      if (askOpen() && last && last.state === "pending") {
+        setBusy(true);
+        drBusy(sendBtn, () => recoverTurn(last.id), { slot: sendBar, ms: 12000, label: "Asking" }).then(() => setBusy(false));
+      }
     }
+    // ---- end: the Ask thread
     const sheetsAvailable = fromJob && pngs.length > 0 && !!ents;
     // The file pane for one issue: the sheets for the current issue made by a
     // render job (unless the user chose Plain PDF), the PDF otherwise.
@@ -18646,10 +18943,12 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // ---- Spec (DRAWINGS_TAB_UX §13.5): Template · Patch · History, labels outside
     const specSlot = el("div", {});
     const dot = () => el("span", { class: "muted" }, "·");
-    const historyLine = (h) => el("div", { class: "dr-history-line" }, [
+    // A dialogue step carries its confirmed request as its hover (ASK_THREAD §6).
+    const historyLine = (h) => el("div", { class: "dr-history-line", title: h.origin === "dialogue" && h.prompt ? h.prompt : null }, [
       el("span", {}, [`#${h.seq}`, h.origin || "", drHistoryWords(h), drWhen(h.created_at)].filter(Boolean).join(" · ")),
       drPatchStatusChip(h.status),
-    ]);
+      threadLink(h),
+    ].filter(Boolean));
     function paintSpec() {
       if (!dims.length) { setChildren(specSlot); return; }
       const t = spec?.template || null;
@@ -18736,8 +19035,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           const opsWords = (Array.isArray(h.operations) ? h.operations : []).map(drOpWords).filter(Boolean);
           return el("tr", {}, [
             el("td", { class: "num" }, `#${seq}`), el("td", {}, h.origin || ""), el("td", {}, drPatchStatusChip(h.status)),
-            el("td", { class: "wrap" }, opsWords.length ? opsWords.join(" · ") : el("span", { class: "muted" }, "—")),
-            el("td", {}, drWhen(h.created_at)), el("td", {}, action),
+            el("td", { class: "wrap", title: h.origin === "dialogue" && h.prompt ? h.prompt : null }, opsWords.length ? opsWords.join(" · ") : el("span", { class: "muted" }, "—")),
+            el("td", {}, drWhen(h.created_at)), el("td", {}, [threadLink(h), action].filter(Boolean)),
           ]);
         })),
       ]);
@@ -18852,9 +19151,18 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     const again = _drSurfaceReopen.get(drawing.id);
     if (again) {
       _drSurfaceReopen.delete(drawing.id);
-      const tr = again.form ? rowEls.find((x) => drDimKey(x.__row) === again.form.key) : null;
+      // A 409 from the Ask slot (Send, Promote, Discard): the words back in the
+      // field and the text in red under it.
+      // A Send whose connection broke before it was named: when the thread holds
+      // it, its words are in the conversation already and nothing is said.
+      const held = !!again.lost && ask.turns.length > 0 && ask.turns[ask.turns.length - 1].prompt === again.ask;
+      if ("ask" in again && !held) {
+        if (again.ask && promptInput) promptInput.value = again.ask;
+        setMsg(promptInput ? promptMsg : patchErr, again.error, "error");
+      }
+      const tr = "ask" in again ? null : again.form ? rowEls.find((x) => drDimKey(x.__row) === again.form.key) : null;
       if (tr && canOpen(tr.__row)) openForm(tr, tr.__row, { tol: again.form.tol, name: again.form.name, from: again.form.from, error: again.error });
-      else setMsg(patchErr, again.error, "error");
+      else if (!("ask" in again)) setMsg(patchErr, again.error, "error");
     }
     return {
       nodes: [...dimsNodes, unmatchedSlot, patchSlot, specSlot],

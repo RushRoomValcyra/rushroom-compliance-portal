@@ -1106,6 +1106,24 @@ export function baseRegistration({ level, hasVersions } = {}) {
 export const BASE_CLOSED_REASON = "Change the Base on Drawing Templates";
 /** The same door for a part type's rule set: no version of it is made from a drawing. */
 export const TYPE_CLOSED_REASON = "Change the part type on Drawing Templates";
+/** The Base's catalogue name. portal-api keeps its own literal (pinned by a test);
+ *  tests/ask-thread-gate.test.mjs holds the two equal. */
+export const BASE_SPEC_NAME = "flat_panel";
+/** Can Template scope execute from a drawing (docs/ASK_THREAD.md §4.1 rule 6)?
+ *  One test for Promote, getDrawingSpec and every Send naming Template; each
+ *  caller makes the two reads and picks its own status.
+ *  version: { name, kind, base_version_id } | null (the live head's version);
+ *  catalogue: { level, portal_owned } | null (drawing_render_specs by that name).
+ *  → { open, code: null | "none" | "per_part" | "type" | "base", reason }. */
+export function templateScopeGate({ version, catalogue } = {}) {
+  if (!version) return { open: false, code: "none", reason: "The drawing has no governed spec yet; render an issue from a registered template first" };
+  const name = String(version.name ?? "");
+  if (version.kind !== "template") return { open: false, code: "per_part", reason: `${name} is a per-part spec, not a template; migrate the drawing to flat_panel first` };
+  const cat = catalogue || null;
+  if (cat?.level === "type" || cat?.portal_owned === true || version.base_version_id) return { open: false, code: "type", reason: TYPE_CLOSED_REASON };
+  if (cat?.level === "base" || (!cat && name === BASE_SPEC_NAME)) return { open: false, code: "base", reason: BASE_CLOSED_REASON };
+  return { open: true, code: null, reason: null };
+}
 
 /** What a worker's registration must leave alone and put back (§5.5). Once the
  *  Base has a version its catalogue row is the portal's: a registration that

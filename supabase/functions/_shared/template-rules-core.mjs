@@ -37,7 +37,9 @@ export const DEFAULT_EDGES = Object.freeze({
 /** "Drilled in" (§3.2): from the opening after two-sided holes are merged, never the engine's face field. */
 /** "face" = any hole in a face, whichever way it opens (Top fixing, §3.7 rule 5: the buried Ø2 opens on neither). */
 export const DRILLED = Object.freeze(["face", "inside", "outside", "both", "through", "neither", "edge"]);
-export const TERM_KINDS = Object.freeze(["dia", "drilled", "through", "place", "column", "row", "spacing", "near"]);
+export const TERM_KINDS = Object.freeze(["dia", "drilled", "through", "place", "column", "row", "spacing", "near", "feature"]);
+/** The feature kinds a feature term names (GROOVES contract A1). "pocket" is reserved and refused. */
+export const FEATURE_KINDS = Object.freeze(["groove"]);
 export const PLACE_OPS = Object.freeze(["at", "within", "between"]);
 /** A place "at" a distance matches within this (mm): a system line, not a range. */
 export const PLACE_AT_TOL = 0.05;
@@ -45,6 +47,10 @@ export const CC_DIRS = Object.freeze(["up", "along", "thickness"]);
 export const CC_MUST = Object.freeze(["can", "shall"]);
 export const SPACING_DIRS = Object.freeze(["up", "across"]);
 export const TOL_KEYS = Object.freeze(["pos", "cc", "dia", "depth"]);
+/** The tolerances a groove rule takes (§3.3): depth here is the groove's depth, not a hole's. */
+export const GROOVE_TOL_KEYS = Object.freeze(["width", "depth", "offset"]);
+/** The measure keys that belong to holes only: refused on a groove rule. */
+const HOLE_ONLY_MEASURE = ["across", "up", "cc", "callout", "relation"];
 /** A relation to another group (§3.3, today's CTQ) is a difference in ONE named direction, never a distance in the plane. */
 export const RELATION_DIRS = Object.freeze(["up", "across"]);
 export const RELATION_LABEL = "CTQ";
@@ -172,8 +178,17 @@ export function checkTerm(t) {
       if (!isPos(t.D)) e.push("near: D must be a diameter above 0");
       if (!isPos(t.within)) e.push("near: within must be a distance above 0");
       only(["D", "within"]); break;
+    case "feature":
+      if (!FEATURE_KINDS.includes(t.v)) e.push("feature: v must be groove");
+      if (!EDGE_WORDS.includes(t.edge)) e.push(`feature: the groove names its edge: ${EDGE_WORDS.join(", ")}`);
+      only(["v", "edge"]); break;
   }
   return e;
+}
+
+/** A groove rule: its select holds a feature term (GROOVES contract A2). */
+export function isGrooveRule(rule) {
+  return isObj(rule) && Array.isArray(rule.select) && rule.select.some((t) => isObj(t) && t.t === "feature");
 }
 
 /** One term in words: "Ø5", "37 from the front edge", "in the inside face" … */
@@ -196,6 +211,7 @@ export function describeTerm(t) {
     case "row": return t.rank === 1 ? `in the row nearest the ${t.edge} edge` : `in the ${ordinal(t.rank)} row from the ${t.edge} edge`;
     case "spacing": return `spaced ${mm(t.pitch)} apart, ${t.dir}`;
     case "near": return `within ${mm(t.within)} of a Ø${mm(t.D)}`;
+    case "feature": return `the groove in the ${t.edge} edge`;
     default: return "?";
   }
 }
@@ -226,13 +242,17 @@ export function checkRule(rule, edges) {
     rule.select.forEach((t, i) => { for (const x of checkTerm(t)) e.push(`term ${i + 1}: ${x}`); });
     const kinds = rule.select.map((t) => t && t.t);
     for (const k of ["dia", "drilled", "through"]) if (kinds.filter((x) => x === k).length > 1) e.push(`one ${k} term at most`);
+    if (kinds.includes("feature") && rule.select.length > 1) e.push("a groove rule takes one term: the groove and its edge");
   }
+  const groove = isGrooveRule(rule);
+  const tolKeys = groove ? GROOVE_TOL_KEYS : TOL_KEYS;
   if (rule.at_least !== undefined && (!isInt(rule.at_least) || rule.at_least < 0 || rule.at_least > 999)) e.push("at least: a whole number 0 to 999");
   const m = rule.measure;
   if (m !== undefined && !isObj(m)) e.push("measure must be an object");
   if (isObj(m)) {
     const extra = Object.keys(m).filter((k) => !["across", "up", "thickness", "cc", "tol", "callout", "relation"].includes(k));
     if (extra.length) e.push(`measure: unknown keys ${extra.join(", ")}`);
+    if (groove) for (const k of HOLE_ONLY_MEASURE) if (m[k] !== undefined) e.push(`groove rule: ${k} is for holes`);
     if (m.across !== undefined && !ACROSS_EDGES.includes(m.across)) e.push("across from the front or the rear edge");
     if (m.up !== undefined && !UP_EDGES.includes(m.up)) e.push("up from the bottom or the top edge");
     if (m.thickness !== undefined && !FACE_WORDS.includes(m.thickness)) e.push("thickness from the inside or the outside face");
@@ -262,6 +282,7 @@ export function checkRule(rule, edges) {
         else {
           if (r.to.length > MAX_TERMS) e.push(`relation: at most ${MAX_TERMS} terms`);
           r.to.forEach((t, i) => { for (const x of checkTerm(t)) e.push(`relation term ${i + 1}: ${x}`); });
+          if (r.to.some((t) => isObj(t) && t.t === "feature")) e.push("relation: to takes holes, not a groove");
         }
         if (!isPos(r.within)) e.push("relation: within must be a distance above 0");
         if (!RELATION_DIRS.includes(r.dir)) e.push("relation: dir up (in height) or across");
@@ -273,7 +294,10 @@ export function checkRule(rule, edges) {
     if (m.tol !== undefined) {
       if (!isObj(m.tol)) e.push("tolerances must be an object");
       else for (const [k, v] of Object.entries(m.tol)) {
-        if (!TOL_KEYS.includes(k)) { e.push(`tolerance "${k}": ${TOL_KEYS.join(", ")}`); continue; }
+        if (!tolKeys.includes(k)) {
+          e.push(groove ? `tolerance "${k}" on a groove: ${GROOVE_TOL_KEYS.join(", ")}` : `tolerance "${k}": ${TOL_KEYS.join(", ")}`);
+          continue;
+        }
         const p = parseTolerance(v);
         if (!p.ok) e.push(`${k} tolerance: ${p.reason}`);
       }
@@ -304,6 +328,10 @@ export function normaliseRule(rule) {
 }
 
 const TOL_WORDS = { pos: "position", cc: "c/c", dia: "diameter", depth: "depth" };
+const GROOVE_TOL_WORDS = { width: "width", depth: "depth", offset: "offset" };
+/** Every tolerance key a rule may carry (hole and groove), in the order diffs list them. */
+const ALL_TOL_KEYS = [...TOL_KEYS, ...GROOVE_TOL_KEYS.filter((k) => !TOL_KEYS.includes(k))];
+const ALL_TOL_WORDS = { ...TOL_WORDS, ...GROOVE_TOL_WORDS };
 
 /** { name, takes, measured, specifics } — a rule in words, the same on every page (§4.3). */
 export function describeRule(rule) {
@@ -318,7 +346,10 @@ export function describeRule(rule) {
     const pitch = isNum(m.cc.pitch) ? ` ${mm(m.cc.pitch)}` : " as modelled";
     parts.push(`c/c${pitch} ${m.cc.dir}, pairs, ${m.cc.must === "shall" ? "shall be" : "can be"}`);
   }
-  if (isObj(m.tol)) for (const k of TOL_KEYS) if (m.tol[k]) parts.push(`${TOL_WORDS[k]} ${m.tol[k]}`);
+  if (isGrooveRule(r)) {
+    // Thickness, then width, depth, offset (GROOVES contract B).
+    if (isObj(m.tol)) for (const k of GROOVE_TOL_KEYS) if (m.tol[k]) parts.push(`${GROOVE_TOL_WORDS[k]} ${m.tol[k]}`);
+  } else if (isObj(m.tol)) for (const k of TOL_KEYS) if (m.tol[k]) parts.push(`${TOL_WORDS[k]} ${m.tol[k]}`);
   if (m.callout) parts.push(`name "${m.callout}"`);
   if (isObj(m.relation)) {
     const dir = m.relation.dir === "across" ? "across" : "in height";
@@ -346,6 +377,18 @@ export function describeHole(hole) {
   const u = pick("bottom", "top");
   if (u) out.push(u === "bottom" ? `${mm(f[u])} up` : `${mm(f[u])} from the top edge`);
   if (hole.drilled === "neither") out.push("opening on neither face");
+  return out.join(" · ");
+}
+
+/** A groove from the engine's catch output in words (GROOVES contract B):
+ *  "groove in the rear edge · width 6 · depth 6 · 6 from the inside face". */
+export function describeFeature(rec) {
+  if (!isObj(rec)) return "?";
+  const out = [`${rec.kind || "groove"} in the ${rec.edge || "?"} edge`];
+  if (isNum(rec.width)) out.push(`width ${mm(rec.width)}`);
+  if (isNum(rec.depth)) out.push(`depth ${mm(rec.depth)}`);
+  const off = isObj(rec.offset) ? rec.offset : {};
+  if (isNum(off.inside)) out.push(`${mm(off.inside)} from the inside face`);
   return out.join(" · ");
 }
 
@@ -574,17 +617,22 @@ export function overlapLines(part, rules) {
   if (!isObj(part) || !Array.isArray(part.overlaps)) return out;
   const order = (Array.isArray(rules) ? rules : []).map((r) => r.id);
   const nameOf = (id) => ((Array.isArray(rules) ? rules : []).find((r) => r.id === id) || {}).name || id;
-  const tally = {};
+  // Holes and grooves are tallied apart: a groove overlap is {feature, rules} (GROOVES contract A4).
+  const tally = { hole: {}, groove: {} };
   for (const o of part.overlaps) {
+    if (!isObj(o)) continue;
+    const t = tally[o.feature !== undefined ? "groove" : "hole"];
     const ids = (o.rules || []).slice().sort((a, b) => order.indexOf(a) - order.indexOf(b));
     const winner = ids[ids.length - 1];
     for (const loser of ids.slice(0, -1)) {
-      tally[loser] = tally[loser] || {};
-      tally[loser][winner] = (tally[loser][winner] || 0) + 1;
+      t[loser] = t[loser] || {};
+      t[loser][winner] = (t[loser][winner] || 0) + 1;
     }
   }
-  for (const [loser, by] of Object.entries(tally)) {
-    out[loser] = Object.entries(by).map(([w, n]) => `loses ${n} ${n === 1 ? "hole" : "holes"} to ${nameOf(w)}`);
+  for (const [what, plural] of [["hole", "holes"], ["groove", "grooves"]]) {
+    for (const [loser, by] of Object.entries(tally[what])) {
+      (out[loser] = out[loser] || []).push(...Object.entries(by).map(([w, n]) => `loses ${n} ${n === 1 ? what : plural} to ${nameOf(w)}`));
+    }
   }
   return out;
 }
@@ -850,8 +898,8 @@ export function diffRuleBodies(from, to) {
       const noTol = (m) => { const o = { ...m }; delete o.tol; return o; };
       if (stableJson(noTol(ma)) !== stableJson(noTol(mb))) line(`measured ${measureWords(ra)} → ${measureWords(rb)}`);
       const ta = isObj(ma.tol) ? ma.tol : {}, tb = isObj(mb.tol) ? mb.tol : {};
-      for (const k of TOL_KEYS) {
-        if ((ta[k] ?? null) !== (tb[k] ?? null)) line(`${TOL_WORDS[k]} ${ta[k] || "—"} → ${tb[k] || "—"}`);
+      for (const k of ALL_TOL_KEYS) {
+        if ((ta[k] ?? null) !== (tb[k] ?? null)) line(`${ALL_TOL_WORDS[k]} ${ta[k] || "—"} → ${tb[k] || "—"}`);
       }
       if (str(ra.specifics) !== str(rb.specifics)) line("specifics changed");
       let other = 0;
@@ -860,7 +908,7 @@ export function diffRuleBodies(from, to) {
         if (stableJson(ra[k]) !== stableJson(rb[k])) other++;
       }
       for (const k of new Set([...Object.keys(ta), ...Object.keys(tb)])) {
-        if (!TOL_KEYS.includes(k) && stableJson(ta[k]) !== stableJson(tb[k])) other++;
+        if (!ALL_TOL_KEYS.includes(k) && stableJson(ta[k]) !== stableJson(tb[k])) other++;
       }
       if (other) out.push({ text: `${name}: ${other} other ${other === 1 ? "setting" : "settings"} changed`, kind: "changed" });
     }
@@ -1003,10 +1051,19 @@ export function ruleEffects(beforeRows, afterRows, rules) {
   });
 }
 
-/** The row kinds a rule's measure sets on the holes it takes. */
-function kindsARuleSets(measure) {
+/** The row kinds a rule's measure sets on the features it takes. A groove rule
+ *  (GROOVES contract A2) sets the groove section's rows: thickness and the
+ *  offset tolerance the offset, width and depth their own. */
+function kindsARuleSets(measure, groove = false) {
   const m = isObj(measure) ? measure : {};
   const kinds = new Set();
+  if (groove) {
+    const t = isObj(m.tol) ? m.tol : {};
+    if (m.thickness || t.offset) kinds.add("groove_offset");
+    if (t.width) kinds.add("groove_width");
+    if (t.depth) kinds.add("groove_depth");
+    return kinds;
+  }
   if (m.across) for (const k of POS_SWAP.pos_x) kinds.add(k);
   if (m.up) for (const k of POS_SWAP.pos_y) kinds.add(k);
   if (m.thickness) for (const k of POS_SWAP.pos_t) kinds.add(k);
@@ -1019,7 +1076,8 @@ function kindsARuleSets(measure) {
 /** shadowedBy(afterRows, rules) → [{ rule_id, rule, at, kind, text }]: what the
  *  drawing keeps (§5.1 "kept by this drawing"). A row the drawing's own override
  *  set (level "drawing") on a hole a rule takes, of a kind that rule sets: the
- *  rule has no effect there. `rules` [{ id, name, taken: hole ids, measure }]. */
+ *  rule has no effect there. `rules` [{ id, name, taken: feature ids, measure,
+ *  feature? ("groove": the engine's word for a groove rule) }]. */
 export function shadowedBy(afterRows, rules) {
   const out = [];
   const list = (Array.isArray(rules) ? rules : []).filter((r) => isObj(r) && Array.isArray(r.taken));
@@ -1028,7 +1086,8 @@ export function shadowedBy(afterRows, rules) {
     // The later rule wins a hole two rules take: it is the one the drawing stands in for.
     for (let i = list.length - 1; i >= 0; i--) {
       const r = list[i];
-      if (!r.taken.includes(row.feature) || !kindsARuleSets(r.measure).has(row.kind)) continue;
+      const groove = r.feature === "groove" || isGrooveRule(r);
+      if (!r.taken.includes(row.feature) || !kindsARuleSets(r.measure, groove).has(row.kind)) continue;
       const where = describeAt(row.at);
       const words = describeRowKind(row.kind, { composed: true });
       const value = row.text != null && String(row.text) !== "" ? String(row.text) : mm(Number(row.value));

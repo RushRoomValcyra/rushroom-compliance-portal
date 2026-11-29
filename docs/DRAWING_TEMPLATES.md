@@ -4,7 +4,8 @@
 is built and live (0070, v476). Phase 2 (rules he can see: sandboxes, rules by hand and by mark,
 the catch as rings and counts) is live (0071, v477). Phase 3 (Engine I: the resolution pass, the
 adapter, composition) is built 2026-11-28 in fusion_scripts (1b31ff9). Phase 4 (Engine II: the sheet
-draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185), grooves excepted. Phase 5 (the
+draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185); grooves (§3.7 rule 9) are built
+2026-11-29 in fusion_scripts (uncommitted) and in the portal core and rule editor (v483), not deployed. Phase 5 (the
 sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is live (0072, v478). Phase 6 (Decide
 and Save: the preview, Save, versions for types, History with Proof and Restore, a change to the Base, one
 way in, the title block line) is built 2026-11-28 in the portal and the worker (0073, v479), not yet
@@ -73,7 +74,9 @@ Rev B it gives today's two CTQ rows. (10) Verification step 8 recomputes every r
 render apart from the layout (kind, value, tolerance, both ends of the dimension line, the datum
 word, the marks) and fails a row no text prints. (11) Left Rev B under seed rules 1-8 is pinned
 as `type_two_datums_left_revB`: against today's sheet 24 rows differ, each a row of the M6 table
-of §9 and every M6 row among them. **Not built: grooves (§3.7 rule 9)**; no datum mark for the
+of §9 and every M6 row among them. **Grooves (§3.7 rule 9) built 2026-11-29** in fusion_scripts
+(uncommitted) and in the portal core and rule editor (v483), not deployed: a feature term "the groove in
+the rear edge", thickness from the inside or outside face, width, depth and offset tolerances. No datum mark for the
 inside face in sections; a pair or relation across a break that cannot be moved is listed in
 `not_drawn_yet`, as are door sheet kinds. The portal knows the row kinds `pos_t_far` and
 `ctq_across` since phase 5.

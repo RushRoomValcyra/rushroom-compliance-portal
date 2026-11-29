@@ -14912,14 +14912,18 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       return s;
     };
     const dtplInput = (label, value, cls) => el("input", { class: `up-text${cls ? ` ${cls}` : ""}`, type: "text", "aria-label": label, value: value == null ? "" : String(value) });
-    const DTPL_TERM_WORDS = { dia: "Ø", drilled: "Drilled", through: "Through / blind", place: "Place", column: "Column", row: "Row", spacing: "Spacing", near: "Near" };
+    const DTPL_TERM_WORDS = { dia: "Ø", drilled: "Drilled", through: "Through / blind", place: "Place", column: "Column", row: "Row", spacing: "Spacing", near: "Near", feature: "Groove in" };
     const DTPL_DRILLED_WORDS = { face: "a face", inside: "inside face", outside: "outside face", both: "both faces", through: "through", neither: "neither face", edge: "an edge" };
     const DTPL_TEST_WORDS = { as_modelled: "as modelled", nearest_class: "nearest a hole class", away_from_groove: "opposite the groove", most_blind: "most blind holes", opens_class: "where a hole class opens" };
     const DTPL_EXTRAS = [
       { k: "tol_pos", label: "Position ±" }, { k: "tol_cc", label: "c/c ±" }, { k: "tol_dia", label: "Ø tolerance" },
       { k: "tol_depth", label: "Depth tolerance" }, { k: "thickness", label: "Thickness from" }, { k: "callout", label: "Callout name" },
       { k: "at_least", label: "At least" }, { k: "mates_with", label: "Mates with" },
+      { k: "tol_width", label: "Width tolerance" }, { k: "tol_offset", label: "Offset tolerance" },
     ];
+    // The boxes a groove rule takes (GROOVES contract A2); the others are for holes.
+    const DTPL_GROOVE_EXTRAS = ["thickness", "tol_width", "tol_depth", "tol_offset", "at_least", "mates_with"];
+    const DTPL_HOLE_EXTRAS = DTPL_EXTRAS.map((x) => x.k).filter((k) => k !== "tol_width" && k !== "tol_offset");
 
     // A small list under a button; a click elsewhere closes it.
     function dtplMenu(anchor, items) {
@@ -15418,7 +15422,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       let ids = [];
       if (S.sel === "base") ids = (refOut && refOut.base_default) || [];
       else if (S.sel) ids = (((refOut && refOut.rules) || []).find((r) => r.id === S.sel) || {}).taken || [];
-      const sel = ids.map((x) => byId.get(x)).filter(Boolean);
+      const sel = ids.filter((x) => !String(x).startsWith("G")).map((x) => byId.get(x)).filter(Boolean);
       const markN = new Map(S.picks.map((m) => [m.hole_id, m.n]));
       const marks = onPart ? [] : S.picks.map((m) => byId.get(m.hole_id) || m.hole).filter(Boolean);
       S.viewer.setRings([
@@ -15593,15 +15597,22 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const terms = [];
       const addTerm = (t) => {
         if (terms.length >= RC.MAX_TERMS) return;
-        const box = dtplTermBox(t, () => { terms.splice(terms.indexOf(box), 1); box.el.remove(); });
+        const box = dtplTermBox(t, () => { terms.splice(terms.indexOf(box), 1); box.el.remove(); syncKind(); }, (k) => {
+          // A groove takes one term: choosing it replaces the others.
+          if (k === "feature") for (const b of terms.filter((x) => x !== box)) { terms.splice(terms.indexOf(b), 1); b.el.remove(); }
+          syncKind();
+        });
         terms.push(box);
         termsEl.insertBefore(box.el, plusTerm);
       };
+      const isGroove = () => terms.some((b) => b.kind() === "feature");
+      let syncKind = () => {};
       const plusTerm = el("button", { class: "btn btn-xs", type: "button", "aria-label": "Add term", onclick: () => addTerm({ t: "dia" }) }, "+");
       termsEl.append(plusTerm);
       const setTerms = (select) => {
         for (const b of terms.splice(0)) b.el.remove();
         for (const t of select || []) addTerm(t);
+        syncKind();
       };
       setTerms(r.select);
       const across = dtplSelect("Across from", [["", "—"], ["front", "front"], ["rear", "rear"]], m.across || "");
@@ -15614,21 +15625,28 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const extras = new Map();     // k → input/select
       const extraEls = el("span", { class: "dtpl-extras" });
       const extraValue = {
-        tol_pos: tol.pos, tol_cc: tol.cc, tol_dia: tol.dia, tol_depth: tol.depth, thickness: m.thickness, callout: m.callout,
+        tol_pos: tol.pos, tol_cc: tol.cc, tol_dia: tol.dia, tol_depth: tol.depth, tol_width: tol.width, tol_offset: tol.offset, thickness: m.thickness, callout: m.callout,
         at_least: r.at_least ? r.at_least : undefined, mates_with: r.mates_with,
       };
-      const addExtra = (k, v) => {
+      const addExtra = (k, v, blank) => {
         if (extras.has(k)) return;
         const spec = DTPL_EXTRAS.find((x) => x.k === k);
+        // A groove row's Thickness from offers "—" (the Base default, inside), opened new or saved, so a rule
+        // without one keeps none and a saved one can go back to it.
+        const dash = blank || isGroove();
         const box = k === "thickness"
-          ? dtplSelect(spec.label, [["inside", "inside"], ["outside", "outside"]], v || "inside")
+          ? dtplSelect(spec.label, [...(dash ? [["", "—"]] : []), ["inside", "inside"], ["outside", "outside"]], v || (dash ? "" : "inside"))
           : dtplInput(spec.label, v, k.startsWith("tol_") || k === "at_least" ? "dtpl-num" : "");
         extras.set(k, box);
-        extraEls.append(dtplField(spec.label, box));
-        plusExtra.style.display = extras.size >= DTPL_EXTRAS.length ? "none" : "";
+        const f = dtplField(spec.label, box);
+        extraFields.set(k, f);
+        extraEls.append(f);
+        syncKind();
       };
+      const extraFields = new Map(); // k → its labelled field
+      const extrasFor = () => (isGroove() ? DTPL_GROOVE_EXTRAS : DTPL_HOLE_EXTRAS);
       const plusExtra = el("button", { class: "btn btn-xs", type: "button", "aria-label": "Add box", "aria-haspopup": "menu" }, "+");
-      plusExtra.onclick = () => dtplMenu(plusExtra, DTPL_EXTRAS.filter((x) => !extras.has(x.k)).map((x) =>
+      plusExtra.onclick = () => dtplMenu(plusExtra, DTPL_EXTRAS.filter((x) => extrasFor().includes(x.k) && !extras.has(x.k)).map((x) =>
         el("button", { class: "dtpl-menu-item", type: "button", role: "menuitem", onclick: () => { addExtra(x.k, ""); const b = extras.get(x.k); if (b) b.focus(); } }, x.label)));
       for (const x of DTPL_EXTRAS) if (extraValue[x.k] !== undefined && extraValue[x.k] !== null && extraValue[x.k] !== "") addExtra(x.k, extraValue[x.k]);
 
@@ -15645,14 +15663,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           const pitch = dtplNum(ccPitch.value);
           ms.cc = { dir: ccDir.value, must: ccMust.value, pitch: pitch === undefined ? null : pitch };
         }
+        const groove = isGroove();
+        if (groove) { delete ms.across; delete ms.up; delete ms.cc; }
         const tl = {};
-        for (const [k, key] of [["tol_pos", "pos"], ["tol_cc", "cc"], ["tol_dia", "dia"], ["tol_depth", "depth"]]) {
-          const b = extras.get(k);
+        for (const key of groove ? RC.GROOVE_TOL_KEYS : RC.TOL_KEYS) {
+          const b = extras.get(`tol_${key}`);
           if (b && b.value.trim()) tl[key] = b.value.trim();
         }
         if (Object.keys(tl).length) ms.tol = tl;
-        if (extras.has("thickness")) ms.thickness = extras.get("thickness").value;
-        if (extras.has("callout") && extras.get("callout").value.trim()) ms.callout = extras.get("callout").value.trim();
+        if (extras.has("thickness") && extras.get("thickness").value) ms.thickness = extras.get("thickness").value;
+        if (!groove && extras.has("callout") && extras.get("callout").value.trim()) ms.callout = extras.get("callout").value.trim();
         if (extras.has("at_least")) { const n = dtplNum(extras.get("at_least").value); out.at_least = n === undefined ? 0 : n; }
         if (extras.has("mates_with") && extras.get("mates_with").value.trim()) out.mates_with = extras.get("mates_with").value.trim();
         if (specifics.value.trim()) out.specifics = specifics.value.trim();
@@ -15667,23 +15687,40 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         const errors = RC.checkRule(next, (S.sb.body || {}).edges);
         if (errors.length) { err.textContent = errors.join(" · "); err.style.display = ""; return; }
         const exists = ((S.sb.body || {}).rules || []).some((x) => x.id === next.id);
-        const marks = S.picks.map((mk) => ({ rule_id: next.id, component_id: mk.component_id, cad_sha256: mk.cad_sha256, hole_id: mk.hole_id, description: mk.description, paper: mk.paper }));
+        // Marks are holes: a groove rule carries none (GROOVES contract D11).
+        const marks = RC.isGrooveRule(next) ? [] : S.picks.map((mk) => ({ rule_id: next.id, component_id: mk.component_id, cad_sha256: mk.cad_sha256, hole_id: mk.hole_id, description: mk.description, paper: mk.paper }));
         const ok = await dtplSbApply(S, [{ op: exists ? "set_rule" : "add_rule", rule: next }], { btn: apply, errEl: err, marks });
         if (ok) { S.picks = []; close(); dtplSbRings(S); S.repaint(); }
       };
       const onKey = (e) => { if (e.key === "Enter" && e.target.tagName === "INPUT") apply.onclick(); if (e.key === "Escape") close(); };
+      const holeFields = [];  // the boxes a groove row hides
+      const hole = (f) => { holeFields.push(f); return f; };
       const row = el("div", { class: "dr-row dtpl-hand", onkeydown: onKey }, [
         dtplField("Name", name),
         el("div", { class: "form-row dtpl-takes" }, [el("span", { class: "form-label" }, "Takes"), termsEl]),
-        dtplField("Across from", across),
-        dtplField("Up from", up),
-        dtplField("c/c", ccPitch),
-        dtplField("c/c dir", ccDir),
-        dtplField("c/c is", ccMust),
+        hole(dtplField("Across from", across)),
+        hole(dtplField("Up from", up)),
+        hole(dtplField("c/c", ccPitch)),
+        hole(dtplField("c/c dir", ccDir)),
+        hole(dtplField("c/c is", ccMust)),
         extraEls, el("span", { class: "dtpl-menu-wrap" }, plusExtra),
         dtplField("Specifics", specifics, "dtpl-specifics-f"),
         apply, cancel,
       ]);
+      // A groove row: Name · Takes · Thickness from · Width · Depth · Offset · At least; the hole boxes hide.
+      syncKind = () => {
+        const groove = isGroove();
+        for (const f of holeFields) f.style.display = groove ? "none" : "";
+        if (groove) for (const k of ["thickness", "tol_width", "tol_depth", "tol_offset", "at_least"]) if (!extras.has(k)) addExtra(k, "", true);
+        const shown = extrasFor();
+        for (const [k, f] of extraFields) f.style.display = shown.includes(k) ? "" : "none";
+        // The boxes in the order of the row's kind (a groove: Thickness from, Width, Depth, Offset, At least).
+        const want = [...extraFields.keys()].sort((a, b) => (shown.indexOf(a) + 1 || 99) - (shown.indexOf(b) + 1 || 99));
+        if (groove && want.some((k, i) => extraEls.children[i] !== extraFields.get(k))) extraEls.append(...want.map((k) => extraFields.get(k)));
+        plusTerm.style.display = groove ? "none" : "";
+        plusExtra.style.display = shown.every((k) => extras.has(k)) ? "none" : "";
+      };
+      syncKind();
       const setCandidates = (cands) => {
         const refKey = dtplSbRefKey(S);
         const list = cands || [];
@@ -15701,7 +15738,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
 
     // One selector term: a kind select, then the boxes that kind takes, then ×.
-    function dtplTermBox(term, onRemove) {
+    function dtplTermBox(term, onRemove, onKind) {
       const RC = dtplRC();
       const wrap = el("span", { class: "dtpl-term" });
       const kind = dtplSelect("Term", RC.TERM_KINDS.map((k) => [k, DTPL_TERM_WORDS[k] || k]), term.t || "dia");
@@ -15746,13 +15783,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           const D = dtplInput("Ø", t.D, "dtpl-num");
           const within = dtplInput("Within", t.within, "dtpl-num");
           boxes = [dtplField("Ø", D), dtplField("Within", within)]; read = () => ({ t: k, D: dtplNum(D.value), within: dtplNum(within.value) });
+        } else if (k === "feature") {
+          const edge = dtplSelect("Edge", edgeOpts(RC.EDGE_WORDS), t.edge || "rear");
+          boxes = [dtplField("Edge", edge)]; read = () => ({ t: k, v: "groove", edge: edge.value });
         }
         wrap.replaceChildren(kind, ...boxes, x);
       };
-      kind.onchange = () => build({ t: kind.value });
+      kind.onchange = () => { build({ t: kind.value }); if (onKind) onKind(kind.value); };
       build(term || {});
       // Strip the boxes left empty, so checkRule names what is missing.
-      return { el: wrap, read: () => { const o = read(); for (const key of Object.keys(o)) if (o[key] === undefined) delete o[key]; return o; } };
+      return { el: wrap, kind: () => kind.value, read: () => { const o = read(); for (const key of Object.keys(o)) if (o[key] === undefined) delete o[key]; return o; } };
     }
 
     // EDGES' pencil: one row, a select per edge and the class Ø where the test needs it.

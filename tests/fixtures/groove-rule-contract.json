@@ -1,0 +1,22 @@
+{
+  "accepted": [
+    {"rule": {"id":"r_backgroove","name":"Back panel groove","at_least":0,"select":[{"t":"feature","v":"groove","edge":"rear"}],"measure":{"thickness":"inside","tol":{"width":"+0.2 -0","depth":"+0.3 -0"}}},
+     "words": {"takes":"the groove in the rear edge","measured":"from the inside face · width +0.2 -0 · depth +0.3 -0"},
+     "expect_taken_left_revB": ["G0"]},
+    {"rule": {"id":"r_grooveout","name":"Groove from outside","at_least":0,"select":[{"t":"feature","v":"groove","edge":"rear"}],"measure":{"thickness":"outside","tol":{"offset":"±0.1"}}},
+     "words": {"takes":"the groove in the rear edge","measured":"from the outside face · offset ±0.1"},
+     "expect_taken_left_revB": ["G0"]},
+    {"rule": {"id":"r_frontgroove","name":"Front groove","at_least":1,"select":[{"t":"feature","v":"groove","edge":"front"}],"measure":{}},
+     "words": {"takes":"the groove in the front edge · at least 1","measured":"from the Base default"},
+     "expect_taken_left_revB": []}
+  ],
+  "refused": [
+    {"engine": true,  "error": "a groove rule takes one term", "rule": {"id":"r_mixedgroove","name":"Mixed","select":[{"t":"feature","v":"groove","edge":"rear"},{"t":"dia","D":5}],"measure":{}}},
+    {"engine": true,  "error": "feature: v must be groove", "rule": {"id":"r_pocketrule","name":"Pocket","select":[{"t":"feature","v":"pocket","edge":"rear"}],"measure":{}}},
+    {"engine": true,  "error": "feature: the groove names its edge", "rule": {"id":"r_faceedge","name":"Face","select":[{"t":"feature","v":"groove","edge":"inside"}],"measure":{}}},
+    {"engine": false, "error": "tolerance \"pos\" on a groove", "rule": {"id":"r_groovepos","name":"Pos","select":[{"t":"feature","v":"groove","edge":"rear"}],"measure":{"tol":{"pos":"±0.1"}}}},
+    {"engine": false, "error": "groove rule: across is for holes", "rule": {"id":"r_grooveacross","name":"Across","select":[{"t":"feature","v":"groove","edge":"rear"}],"measure":{"across":"rear"}}},
+    {"engine": false, "error": "tolerance \"width\"", "rule": {"id":"r_holewidth","name":"Hole width","select":[{"t":"dia","D":5}],"measure":{"tol":{"width":"+0.2 -0"}}}},
+    {"engine": false, "error": "relation: to takes holes", "rule": {"id":"r_relgroove","name":"Rel","select":[{"t":"dia","D":8}],"measure":{"relation":{"to":[{"t":"feature","v":"groove","edge":"rear"}],"within":60,"dir":"up"}}}}
+  ]
+}

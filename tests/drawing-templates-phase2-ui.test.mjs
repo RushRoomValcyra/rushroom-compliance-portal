@@ -143,6 +143,7 @@ test("term boxes produce terms the core accepts", () => {
     { t: "dia", D: 5 }, { t: "drilled", v: "inside" }, { t: "drilled", v: "edge", edge: "bottom" }, { t: "through", v: "blind" },
     { t: "place", edge: "front", op: "at", v: 37 }, { t: "place", edge: "bottom", op: "between", v: 10, v2: 100 },
     { t: "column", edge: "front", rank: 1 }, { t: "row", edge: "top", rank: 2 }, { t: "spacing", pitch: 32, dir: "up" }, { t: "near", D: 8, within: 40 },
+    { t: "feature", v: "groove", edge: "rear" },
   ];
   for (const s of samples) assert.deepEqual(RulesCore.checkTerm(s), [], JSON.stringify(s));
 });
@@ -319,4 +320,28 @@ test("one row reads as selected: the rule rows and BASE DEFAULT share the highli
 test("a features job that failed reads failed: <reason>, not no features yet", () => {
   assert.match(body("dtplSbTryPane"), /c\.features_error && \(!out \|\| out\.status === "no_features"\)\) cells = \[el\("td", \{ colspan: rules\.length \+ 1, class: "is-warn" \}, `failed: \$\{c\.features_error\}`\)\]/);
   assert.match(body("dtplSbRulesPane"), /refPart\.features_error \? `Failed: \$\{refPart\.features_error\}` : "No features yet"/);
+});
+
+test("a groove row: Groove in · Edge; the hole boxes hide; tolerances over GROOVE_TOL_KEYS; marks stay holes", () => {
+  assert.match(app, /feature: "Groove in"/);
+  const t = body("dtplTermBox");
+  assert.match(t, /k === "feature"/);
+  assert.match(t, /read = \(\) => \(\{ t: k, v: "groove", edge: edge\.value \}\)/);
+  for (const x of ["Width tolerance", "Offset tolerance"]) assert.ok(app.includes(`label: "${x}"`), x);
+  const h = body("dtplHandRow");
+  assert.match(h, /groove \? RC\.GROOVE_TOL_KEYS : RC\.TOL_KEYS/);
+  assert.match(h, /for \(const f of holeFields\) f\.style\.display = groove \? "none" : ""/);
+  assert.match(h, /if \(k === "feature"\) for \(const b of terms\.filter/, "a groove replaces the other terms");
+  assert.match(h, /RC\.isGrooveRule\(next\) \? \[\] : S\.picks\.map/, "a groove rule carries no hole marks");
+  assert.ok(h.indexOf("RC.checkRule(next") < h.indexOf("dtplSbApply(S"), "checkRule before Apply");
+  assert.match(body("dtplSbRings"), /!String\(x\)\.startsWith\("G"\)/, "rings skip G ids");
+  assert.doesNotMatch(h, /confirm\(/);
+});
+
+test("a groove row's Thickness from offers \"—\" (the Base default) whether the row opens new or saved", () => {
+  const h = body("dtplHandRow");
+  assert.match(h, /const dash = blank \|\| isGroove\(\);/);
+  assert.match(h, /\[\.\.\.\(dash \? \[\["", "—"\]\] : \[\]\), \["inside", "inside"\], \["outside", "outside"\]\], v \|\| \(dash \? "" : "inside"\)\)/);
+  // the terms are set before the saved extras open, so isGroove() already reads the saved rule
+  assert.ok(h.indexOf("setTerms(r.select);") < h.indexOf("for (const x of DTPL_EXTRAS) if (extraValue[x.k]"), "terms before the saved extras");
 });

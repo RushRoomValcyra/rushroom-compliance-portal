@@ -409,3 +409,97 @@ test("compareWords: a failed newer render does not caption valid sheets 'before 
     assert.deepEqual(C.compareWords(null, null, st, ""), { cap: "Sandbox", line: { text: "Not rendered", warn: true }, empty: "Not rendered" }, st);
   }
 });
+
+// ---- Grooves (GROOVES contract A, B; §3.2, §3.3, §3.7 rule 9) ----
+const GROOVE9 = {
+  id: "r_backgroove", name: "Back panel groove", at_least: 0,
+  select: [{ t: "feature", v: "groove", edge: "rear" }],
+  measure: { thickness: "inside", tol: { width: "+0.2 -0", depth: "+0.3 -0" } },
+};
+
+test("grooves: the vocabulary — feature last in TERM_KINDS, FEATURE_KINDS, GROOVE_TOL_KEYS; TOL_KEYS unchanged", () => {
+  assert.equal(C.TERM_KINDS[C.TERM_KINDS.length - 1], "feature");
+  assert.deepEqual([...C.TERM_KINDS], ["dia", "drilled", "through", "place", "column", "row", "spacing", "near", "feature"]);
+  assert.deepEqual([...C.FEATURE_KINDS], ["groove"]);
+  assert.deepEqual([...C.GROOVE_TOL_KEYS], ["width", "depth", "offset"]);
+  assert.deepEqual([...C.TOL_KEYS], ["pos", "cc", "dia", "depth"]);
+  assert.equal(C.isGrooveRule(GROOVE9), true);
+  assert.equal(C.isGrooveRule(PIN), false);
+  assert.equal(C.isGrooveRule({ select: [] }), false, "an empty select stays any hole");
+});
+
+test("grooves: rule 9 holds and reads as the contract words", () => {
+  assert.deepEqual(C.checkRule(GROOVE9, C.DEFAULT_EDGES), []);
+  assert.equal(C.describeTerm(GROOVE9.select[0]), "the groove in the rear edge");
+  assert.equal(C.describeSelect(GROOVE9.select), "the groove in the rear edge");
+  const d = C.describeRule(GROOVE9);
+  assert.equal(d.takes, "the groove in the rear edge");
+  assert.equal(d.measured, "from the inside face · width +0.2 -0 · depth +0.3 -0");
+  // Order is thickness, width, depth, offset whatever the key order of tol.
+  const all = { ...GROOVE9, measure: { thickness: "outside", tol: { offset: "±0.1", depth: "+0.3 -0", width: "+0.2 -0" } } };
+  assert.equal(C.describeRule(all).measured, "from the outside face · width +0.2 -0 · depth +0.3 -0 · offset ±0.1");
+  assert.equal(C.describeRule({ ...GROOVE9, measure: {} }).measured, "from the Base default");
+  assert.equal(C.describeTerm({ t: "feature", v: "groove", edge: "front" }), "the groove in the front edge");
+  // normaliseRule canonicalises a groove tolerance.
+  assert.equal(C.normaliseRule({ ...GROOVE9, measure: { tol: { offset: "+-0.1" } } }).measure.tol.offset, C.normaliseRule({ ...GROOVE9, measure: { tol: { offset: "±0.1" } } }).measure.tol.offset);
+});
+
+test("grooves: every refusal of the B table is named", () => {
+  const g = (measure, select = GROOVE9.select) => C.checkRule({ ...GROOVE9, select, measure });
+  const has = (errs, s) => assert.ok(errs.some((e) => e.includes(s)), `${s} in ${JSON.stringify(errs)}`);
+  has(g({}, [{ t: "feature", v: "pocket", edge: "rear" }]), "feature: v must be groove");
+  has(g({}, [{ t: "feature", v: "groove", edge: "inside" }]), "feature: the groove names its edge: front, rear, bottom, top");
+  has(g({}, [{ t: "feature", v: "groove" }]), "feature: the groove names its edge");
+  has(g({}, [{ t: "feature", v: "groove", edge: "rear" }, { t: "dia", D: 5 }]), "a groove rule takes one term: the groove and its edge");
+  has(g({}, [{ t: "dia", D: 5 }, { t: "feature", v: "groove", edge: "rear" }]), "a groove rule takes one term");
+  has(g({ across: "front" }), "groove rule: across is for holes");
+  has(g({ up: "bottom" }), "groove rule: up is for holes");
+  has(g({ cc: { dir: "up", must: "can", pitch: 32 } }), "groove rule: cc is for holes");
+  has(g({ callout: "A" }), "groove rule: callout is for holes");
+  has(g({ relation: { to: [{ t: "dia", D: 5 }], within: 60, dir: "up" } }), "groove rule: relation is for holes");
+  for (const k of ["pos", "cc", "dia"]) has(g({ tol: { [k]: "±0.1" } }), `tolerance "${k}" on a groove: width, depth, offset`);
+  // On a hole rule, width and offset are refused with the existing words; depth keeps its hole meaning.
+  for (const k of ["width", "offset"]) has(C.checkRule({ ...PIN, measure: { tol: { [k]: "±0.1" } } }), `tolerance "${k}": pos, cc, dia, depth`);
+  assert.deepEqual(C.checkRule({ ...PIN, measure: { tol: { depth: "+0.5 -0" } } }), []);
+  has(C.checkRule({ ...PIN, measure: { relation: { to: [{ t: "feature", v: "groove", edge: "rear" }], within: 60, dir: "up" } } }), "relation: to takes holes, not a groove");
+  has(g({}, [{ t: "feature", v: "groove", edge: "rear", D: 5 }]), "feature: unknown keys D");
+  // The one-dia/drilled/through check is untouched.
+  has(C.checkRule({ ...PIN, select: [{ t: "dia", D: 5 }, { t: "dia", D: 8 }] }), "one dia term at most");
+});
+
+test("grooves: describeFeature words a catch record", () => {
+  const rec = { id: "G0", kind: "groove", edge: "rear", width: 6.0, depth: 6.0, offset: { inside: 6.0, outside: 6.0 }, along: "up", breaks: [] };
+  assert.equal(C.describeFeature(rec), "groove in the rear edge · width 6 · depth 6 · 6 from the inside face");
+  assert.equal(C.describeFeature({ ...rec, width: 6.004, depth: 8, offset: { inside: 3, outside: 9 } }), "groove in the rear edge · width 6 · depth 8 · 3 from the inside face");
+  assert.equal(C.describeFeature(null), "?");
+});
+
+test("grooves: overlapLines words a groove overlap apart from hole overlaps", () => {
+  const rules = [{ id: "r_a", name: "A" }, { id: "r_b", name: "B" }];
+  const one = C.overlapLines({ overlaps: [{ feature: "G0", rules: ["r_a", "r_b"] }] }, rules);
+  assert.deepEqual(one, { r_a: ["loses 1 groove to B"] });
+  const two = C.overlapLines({ overlaps: [{ feature: "G0", rules: ["r_a", "r_b"] }, { feature: "G1", rules: ["r_b", "r_a"] }, { hole: "H3", rules: ["r_a", "r_b"] }] }, rules);
+  assert.deepEqual(two, { r_a: ["loses 1 hole to B", "loses 2 grooves to B"] });
+  // Hole overlaps word exactly as before.
+  assert.deepEqual(C.overlapLines({ overlaps: [{ hole: "H1", rules: ["r_a", "r_b"] }, { hole: "H2", rules: ["r_a", "r_b"] }] }, rules), { r_a: ["loses 2 holes to B"] });
+  // A catch with G takes counts them like holes; renderRuleNotes takes a groove overlap.
+  assert.deepEqual(C.catchCounts({ status: "ok", rules: [{ id: "r_backgroove", taken: ["G0"] }], base_default: ["H1"] }), { base_default: 1, r_backgroove: 1 });
+  const notes = C.renderRuleNotes({ rules: [{ id: "r_a", count: 1 }], overlaps: [{ feature: "G0", rules: ["r_a", "r_b"] }] }, rules, null);
+  assert.deepEqual(notes.below, { r_a: ["loses 1 groove to B"] });
+});
+
+test("grooves: diffRuleBodies counts a width or offset change as a tolerance, not another setting", () => {
+  const from = { rules: [GROOVE9] };
+  const to = { rules: [{ ...GROOVE9, measure: { thickness: "inside", tol: { width: "+0.3 -0", depth: "+0.3 -0", offset: "±0.1" } } }] };
+  const lines = C.diffRuleBodies(from, to).map((l) => l.text);
+  assert.ok(lines.includes("Back panel groove  width +0.2 -0 → +0.3 -0"), JSON.stringify(lines));
+  assert.ok(lines.includes("Back panel groove  offset — → ±0.1"), JSON.stringify(lines));
+  assert.ok(!lines.some((l) => /other setting/.test(l)), JSON.stringify(lines));
+  const added = C.diffRuleBodies({ rules: [] }, from).map((l) => l.text);
+  assert.deepEqual(added, ["+ Back panel groove  the groove in the rear edge · from the inside face · width +0.2 -0 · depth +0.3 -0"]);
+});
+
+test("grooves: an away_from_groove edge reads opposite the groove", () => {
+  const rows = C.describeEdges({ front: { test: "away_from_groove" } });
+  assert.equal(rows.find((r) => r.key === "front").words, "opposite the groove");
+});

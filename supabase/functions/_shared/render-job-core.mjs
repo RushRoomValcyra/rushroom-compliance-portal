@@ -360,7 +360,7 @@ export function compareSides({ savedRows, sandboxRows, savedBaseId, sandboxBaseI
 const NOT_DRAWN_WORDS = Object.freeze({
   across: "across", up: "up", thickness: "thickness", cc: "c/c", "cc.must": "c/c shall be", callout: "name",
   "tol.pos": "position tolerance", "tol.cc": "c/c tolerance", "tol.dia": "diameter tolerance", "tol.depth": "depth tolerance",
-  relation: "relation", "relation.none": "relation",
+  relation: "relation", "relation.none": "relation", groove: "section",
 });
 export const SUMMARY_MAX_RULES = 60;
 export const SUMMARY_MAX_LINES = 40;
@@ -409,16 +409,23 @@ export function sandboxRenderSummary(result) {
     base_default: Array.isArray(res.base_default) ? res.base_default.length : int(res.base_default),
     rule_findings: lines(res.rule_findings),
     overlaps: (Array.isArray(res.overlaps) ? res.overlaps : []).filter(plainObj).slice(0, SUMMARY_MAX_LINES)
-      .map((o) => ({ hole: o.hole != null ? String(o.hole).slice(0, 40) : null, rules: (Array.isArray(o.rules) ? o.rules : []).slice(0, 10).map((x) => String(x).slice(0, 40)) })),
+      .map((o) => {
+        // A groove overlap is {feature, rules} (GROOVES contract A4): the key says which, so it is kept as it came.
+        const rules = (Array.isArray(o.rules) ? o.rules : []).slice(0, 10).map((x) => String(x).slice(0, 40));
+        return o.feature !== undefined ? { feature: o.feature != null ? String(o.feature).slice(0, 40) : null, rules }
+          : { hole: o.hole != null ? String(o.hole).slice(0, 40) : null, rules };
+      }),
     lost_partners: (Array.isArray(res.lost_partners) ? res.lost_partners : []).filter(plainObj).slice(0, SUMMARY_MAX_LINES)
       .map((x) => ({ rule: x.rule ?? null, to: x.to ?? null, n: int(x.n) ?? 0, drawn_cc: int(x.drawn_cc) ?? 0, text: text(x.text) })),
     not_drawn_yet: (Array.isArray(res.not_drawn_yet) ? res.not_drawn_yet : []).filter(plainObj).slice(0, SUMMARY_MAX_LINES).map((x) => {
       const holes = n(x.holes);
       const what = NOT_DRAWN_WORDS[String(x.property)] || "measure";
       const reason = text(x.reason);
+      // A groove rule's entry lists G ids under `holes` (the engine's one shape): counted as grooves.
+      const noun = String(x.property) === "groove" ? ["groove", "grooves"] : ["hole", "holes"];
       return {
         rule: x.rule ?? null, name: nameOf(x.rule), what, holes, reason,
-        text: text(`${nameOf(x.rule)} · ${what} · ${holes} ${holes === 1 ? "hole" : "holes"}${reason ? `: ${reason}` : ""}`),
+        text: text(`${nameOf(x.rule)} · ${what} · ${holes} ${holes === 1 ? noun[0] : noun[1]}${reason ? `: ${reason}` : ""}`),
       };
     }),
     edges, layout,
@@ -851,7 +858,7 @@ export function previewSummary({ result, beforeRows, afterRows, fingerprint, cha
   const wall_flags = { before: before ? fb.length : null, after: fa.length, new: before ? fresh(fa, fb) : [] };
   const engineRules = (Array.isArray(cand.rules) ? cand.rules : []).filter(plainObj);
   const measureOf = new Map((Array.isArray(rules) ? rules : []).filter(plainObj).map((r) => [r.id, r.measure]));
-  const shadowed = b ? shadowedBy(b, engineRules.map((r) => ({ id: r.id, name: r.name, taken: r.taken, measure: measureOf.get(r.id) ?? (r.cc ? { cc: r.cc } : {}) })))
+  const shadowed = b ? shadowedBy(b, engineRules.map((r) => ({ id: r.id, name: r.name, taken: r.taken, feature: r.feature, measure: measureOf.get(r.id) ?? (r.cc ? { cc: r.cc } : {}) })))
     .slice(0, SUMMARY_MAX_LINES) : [];
   const shall_be = (plainObj(cand.shall_be) && Array.isArray(cand.shall_be.findings) ? cand.shall_be.findings : [])
     .filter((x) => typeof x === "string" && x.trim()).slice(0, SUMMARY_MAX_LINES).map(text);

@@ -273,10 +273,11 @@ next issue; the proof case is that issue):
 3. "move the c/c text clear of the CTQ" → refusal `needs_code`, drawset.py
    `face_sheet`.
 4. "change the 37 to 38" → refusal `not_in_step`.
-4a. "make the arrows bigger" (or the text, or the line weights), *This callout* or
-   *This drawing* → refusal `house_style`, lives in `base_house_style`: arrow size, text
-   size and line weights are the Base's House style, set on Drawing Templates → Base →
-   House style (DRAWING_TEMPLATES §5.6). No proposal sets the style.
+4a. "make the arrows bigger" (or the text, or the line weights, or "write d instead of
+   depth", or "add a legend"), *This callout* or *This drawing* → refusal `house_style`,
+   lives in `base_house_style`: arrow size, text size, line weights, the printed words and
+   their legend are the Base's House style, set on Drawing Templates → Base → House style
+   (DRAWING_TEMPLATES §5.6). No proposal sets the style.
 5. marquee over two Ø5 classes, "tighten these" → a question, no ops.
 6. nothing marked, *This drawing*, "start the face sheets from the bottom" →
    `set_sheet_plan bottom_up`; Render; sheet 2 is the 0–280 band; geometry

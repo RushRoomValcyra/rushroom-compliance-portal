@@ -340,7 +340,7 @@ test("the page, run: Decide, the preview, Save, the saved type, an edit after a 
   noBtn("Render");
   assert.deepEqual(host.querySelectorAll(".sheet-tab").map(text), ["Rules (0)"], "Rules only");
   const pane = host.querySelector(".dtpl-pane");
-  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden Set Edges Front edge as modelled ✎ /);
+  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden Set depth groove interrupted see sheet Set Edges Front edge as modelled ✎ /);
   assert.doesNotMatch(text(host.querySelector(".drawing-rail")), /Marks|Catch|Verdict/);
   // One tolerance line set: label outside its box, Set live only when the value moved.
   const dts = pane.querySelectorAll("dt");
@@ -790,4 +790,63 @@ test("the page, run: the Base sandbox's House style row — one Set, the ops in 
   await type({ 0: "5", 2: "0.55", 3: "0.25" });
   await set().click(); await P.settle();
   assert.equal(P.sandbox().sb.body.style, undefined);
+});
+
+test("the page, run: the Base sandbox's House style words row — labels are the default words, one Set, dotted keys, null back to the default, a numeric Set keeps the words",
+  { skip: !canRunTs && "this node cannot import .ts files" }, async () => {
+  const { db, T, files, now } = makeDb();
+  const call = await loadPortalApi(db, { role: "rushroom", uid: "u1", email: "mq@rushroom.se", org: ORG });
+  await seed({ T, now });
+  const dom = makeDom();
+  const timers = makeTimers();
+  const { text, find } = dom;
+  const P = mountPage({ call, dom, timers, dims: () => [] });
+  const host = P.host;
+  const ok = async (action, body) => { const r = await call(action, body); assert.equal(r.status, 200, `${action}: ${r.status} ${r.error}`); return r; };
+  const bs = (await ok("createDrawingTemplateSandbox", { base: true, name: "words" })).sandbox;
+  await P.dtplOpenSandbox(bs.id); await P.settle();
+  const rows = () => host.querySelectorAll(".dtpl-style");
+  const row = () => rows()[1];
+  const boxes = () => row().querySelectorAll("input");
+  const set = () => find(row(), "button", "Set")[0];
+  const type = async (values) => { const b = boxes(); for (const [i, v] of Object.entries(values)) { b[i].value = v; await b[i].fire("input"); } };
+  assert.equal(rows().length, 2, "the numeric row, then the words row");
+  assert.equal(text(row()), "depth groove interrupted see sheet Set");
+  assert.deepEqual(boxes().map((b) => b.value), ["depth", "groove", "interrupted", "see sheet"]);
+  assert.equal(set().disabled, true);
+  await type({ 0: " depth " });
+  assert.equal(set().disabled, true, "the same word, trimmed, is no change");
+  await type({ 1: "" });
+  assert.equal(set().disabled, true, "emptying a box that shows its default word is no change");
+  await type({ 1: "groove" });
+  // depth → d and see sheet → s.: one Set, one apply, the ops in id order.
+  await type({ 0: "d", 3: "s." });
+  assert.equal(set().disabled, false);
+  const mark = P.seen.calls.length;
+  await set().click(); await P.settle();
+  assert.deepEqual(P.seen.calls.slice(mark).filter((c) => c === "applyDrawingTemplateOps"), ["applyDrawingTemplateOps"], "one apply");
+  assert.deepEqual(P.sandbox().sb.body.style, { words: { depth: "d", see_sheet: "s." } });
+  assert.match(text(host.querySelector(".drawing-rail")), /Change \(2\) House style: depth → d × House style: see sheet → s\. ×/);
+  assert.deepEqual(boxes().map((b) => b.value), ["d", "groove", "interrupted", "s."], "the row shows the sandbox's words");
+  assert.ok(P.seen.bars.some((b) => b.label === "Set"), "the Set button carries a progress bar");
+  // A refused word: the server's shared words where an apply's error shows; nothing moves.
+  await type({ 1: "grooves" });
+  await set().click(); await P.settle();
+  assert.match(text(host), /style: words\.groove is longer than groove \(at most 6 characters\)/);
+  assert.deepEqual(P.sandbox().sb.body.style, { words: { depth: "d", see_sheet: "s." } });
+  // A numeric Set keeps the words.
+  const nb = () => rows()[0].querySelectorAll("input");
+  nb()[0].value = "8"; await nb()[0].fire("input");
+  await find(rows()[0], "button", "Set")[0].click(); await P.settle();
+  assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8, words: { depth: "d", see_sheet: "s." } });
+  // Back to the default: an empty box and the default word both go as null; Enter acts as Set.
+  // One Set swaps two words (depth first in id order meets see_sheet = s. on the way).
+  await type({ 0: "s.", 3: "d" });
+  await set().click(); await P.settle();
+  assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8, words: { depth: "s.", see_sheet: "d" } });
+  // Back to the default: an empty box and the default word both go as null; Enter acts as Set.
+  await type({ 0: "", 3: "see sheet" });
+  await boxes()[0].fire("keydown", { key: "Enter" });
+  await P.settle();
+  assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8 });
 });

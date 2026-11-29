@@ -9,7 +9,8 @@ draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185); gro
 sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is live (0072, v478). Phase 6 (Decide
 and Save: the preview, Save, versions for types, History with Proof and Restore, a change to the Base, one
 way in, the title block line) is live (0073, v479, deployed 2026-11-28); phases 7-9 are not built. House style on the Base (arrow, text and three line weights, §5.6):
-built, not deployed (2026-11-29).** It
+built, not deployed (2026-11-29). Words and legend in the House style (four printed words the Base
+may rename, and a legend drawn by the engine, §5.6): built, not deployed (2026-11-29).** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -1168,7 +1169,7 @@ It is set only in a Base sandbox: the **House style** row in the Rules pane, aft
 Hidden, one Set; one `set_house_style` per changed box, all or nothing), then Decide → preview →
 Save, so every change is a Base version. A part type body and a drawing's patch never carry it;
 the engine refuses it there by name. No AI proposal sets it: at callout and drawing scope an ask
-about arrows, text size or line weights is refused `house_style`, lives in `base_house_style`
+about arrows, text size, line weights, a printed word or the legend is refused `house_style`, lives in `base_house_style`
 ("Drawing Templates → Base → House style"). The Base page shows it read only on Lines, after
 Sheets; History, Compare and the CHANGE list say "House style: Arrow 5 → 8".
 
@@ -1176,12 +1177,82 @@ Sheets; History, Compare and the CHANGE list say "House style: Arrow 5 → 8".
 composed on the Base, at its next rebase or issue letter (an issue pins its Base version).
 Per-part-spec drawings keep the defaults until they move onto a type. Title block, captions,
 tables, hatch, dash patterns, centre lines and the datum letter stay house constants: their sizes
-are tied to fixed layout formulas and the preview's title-block mask. Larger text moves layout
+are tied to fixed layout formulas and the preview's title-block mask. The words legend (below) is
+drawn by the engine outside the title block, so the mask is untouched. Larger text moves layout
 (text width, text height, callout line pitch); the layout guard refuses a sheet it no longer
 fits, by name, never with text off the sheet. Under a non-default style the guard runs on every
 render on the Base, a drawing with no part type included (otherwise it runs on composed renders
 only), so an untyped drawing whose sheet already ran past the frame at today's style fails by name
 too once the Base carries a style.
+
+#### Words and legend
+
+`style.words` (optional, inside `style`) renames a closed list of four printed words, and nothing
+more. It is not one of the five numbers: `HOUSE_STYLE_KEYS`, defaults and bounds stay numeric, and
+so does the effective style. The words have their own constants (`HOUSE_WORD_KEYS`,
+`HOUSE_WORD_DEFAULTS`, `HOUSE_WORD_RESERVED`; engine `WORD_KEYS`, `WORD_DEFAULTS`, `WORD_RESERVED`).
+
+| id | default (today, exactly) | where it prints |
+|---|---|---|
+| `depth` | depth | hole and counterbore depth, Slot, Channel, Pocket, Routing, the section leader |
+| `groove` | groove | the groove note ("groove full length in the rear edge"), "runs out into the … groove" |
+| `interrupted` | interrupted | ", interrupted at …" on the groove note |
+| `see_sheet` | see sheet | the overview bracket, the door set's hinge line |
+
+These four are the words that are in no hashed dimension field, are read by no verification
+step, never stand directly after a number (where the tolerance parser reads) and stand one space
+from the next number. Kept out, in short: `through` and `into the` (row text, hashed and linked),
+`c/c` (verified by literal), `wide` and `both faces` (straight after a number), the `2x` count
+prefix, edge and face words (verified literals and the recipient's language), SECTION / VIEW /
+DETAIL captions and title-block labels (house constants), feature names (Slot, Pocket …; can be
+added later) and the datum letters. `through` and `c/c` need a display word kept apart from the
+key word first; that is a later step.
+
+**Limits on a word** (per id, ids sorted; a value equal to its default is the default and no other
+check runs): text (E3); not empty (E4); no space at either end (E5); at most the default's length
+in code points, so a word never grows (E6); only letters below U+0530 (Latin, IPA, Greek,
+Cyrillic), `.` and single spaces (E7); no `Ø`
+(E8); not one capital letter A-Z, which reads as a view or datum letter (E9); its normal form
+(lower case, one trailing `.` removed) not in the reserved list of words the drawings already
+print, the id's own default exempt so "Depth" is accepted (E10). After the numeric relations, no
+two ids may print the same normal form (E11), checked at the end of a run of word operations, so
+one Set can move a word from one id to another or swap two. Two choices from the build: `↧` is not
+a word character, because the drawing font (Inter) has no glyph for it; and a letter must be below
+U+0530, because above it which code points are letters depends on the Unicode version (the portal's
+JS and the engine's Python differ there, and the portal must never save a word the engine refuses).
+The words:
+
+- `style: words must be an object` · `style: unknown word <k>` · `style: words.<k> must be text`
+- `style: words.<k> is empty` · `style: words.<k> starts or ends with a space`
+- `style: words.<k> is longer than <default> (at most <n> characters)`
+- `style: words.<k> may hold only Latin, Greek or Cyrillic letters, single spaces and "."` · `style: words.<k> must not hold Ø`
+- `style: words.<k> "<v>" reads as a view or datum letter` · `style: words.<k> "<v>" is a word the drawings already print`
+- `style: words.<a> and words.<b> both print "<v>"`
+
+`words` sorts after every numeric key, so a numeric error comes first. The same fixture carries the
+words (`word_defaults`, `word_reserved`, `word_accepted`, `word_refused`).
+
+**Canonical form**: only renamed ids are stored, sorted; with none left `words` goes, and with no
+number and no word left `style` goes, so absent, `{}` and all-defaults are one style and Save
+answers "No change". **Operation**: `set_house_style` with the dotted key `words.<id>` and a string,
+or null for back to the default (no new op; one House style key per operation on the same Decide,
+CHANGE, replay and Bring-up path). A numeric Set carries the stored words. Bring up blocks a word
+the newer Base renamed as well.
+
+**The Words row**: under the same House style heading, after the numeric row: four boxes in id
+order, labelled with the default words (depth · groove · interrupted · see sheet), one Set; an
+empty box or the default is sent as null. The Base page line gains " · words d = depth, s. = see
+sheet" only when a word is renamed; History, Compare and CHANGE say "House style: depth → d".
+
+**The legend** is drawn by the engine on every sheet that prints a renamed word: one line per word
+found on that sheet, "d = depth", in id order, no heading, at the House style text size. It goes
+in the first place whose pixels are proven blank (the legend as drawn, grown by 1 mm), 2 mm inside
+the sheet frame: top left, then top right, then bottom left, never in the title block. With no free place the render fails by name ("the House
+style legend (d = depth) has no free place …", kind `layout`). The engine also checks that no
+default word is left on a sheet when it is renamed (kind `style`). With no word renamed nothing
+moves: no legend, no extra draw, every pinned sheet unchanged. A renamed word reaches what the
+Base reaches: once a Base with a renamed word is saved, every `flat_panel` sheet that prints the
+word moves its picture (dl stays); re-pinning those cases is the owner's decision.
 
 **Proof pins.** A Base Save with a non-default style is mirrored into the engine's
 `specs/flat_panel.yaml`, and every `flat_panel` proof case then moves its PNG shas (dl unchanged).
@@ -1416,6 +1487,7 @@ what changes is where they go when the engineer chooses a wider scope:
 | `set_tolerance` | the type's override of a Base line | the line |
 | `set_sheet_plan` | — | the plan |
 | `set_house_style` (not a drawing operation; Base only, §5.6) | — (refused: not a type key) | the House style |
+| `set_house_style` `words.<id>` (Base only, §5.6 Words and legend) | — (refused: not a type key) | a House style word |
 
 `TEMPLATE_KEYS` loses `datums`. A patch keeps its edge names and band keyed by model side
 (`x_min` …), which is safe there because a patch is tied to one CAD revision; the engine finds

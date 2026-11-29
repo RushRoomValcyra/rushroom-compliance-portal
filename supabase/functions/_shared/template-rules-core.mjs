@@ -14,6 +14,7 @@
 import {
   parseTolerance, promoteTemplate, diffTemplateBodies, diffDimensionLists, describeRowKind, describeAt, atEquals, POS_SWAP,
   HOUSE_STYLE_KEYS, HOUSE_STYLE_DEFAULTS, validateHouseStyle, canonicalHouseStyle, effectiveHouseStyle,
+  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords,
 } from "./drawing-spec-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -758,7 +759,9 @@ export function renderRuleNotes(summary, rules, caught) {
 export const BASE_SPEC_OPS = Object.freeze(["set_tolerance", "set_sheet_plan"]);
 /** The Base's House style (HOUSE_STYLE contract §4.3): one key per operation,
  *  {op: "set_house_style", key, value: <number> | null, reason}; null = back to the
- *  default. Kept apart from BASE_SPEC_OPS: it never goes through promoteTemplate. */
+ *  default. A word is the dotted key "words.<id>" (WORDS + LEGEND contract §4.2) with a
+ *  string value, or null for its default. Kept apart from BASE_SPEC_OPS: it never goes
+ *  through promoteTemplate. */
 export const BASE_STYLE_OPS = Object.freeze(["set_house_style"]);
 const NOT_A_BASE_CHANGE = "Not a change the Base takes";
 /** Which key of a body a rule operation writes. */
@@ -769,8 +772,16 @@ const stableJson = (v) => (Array.isArray(v) ? `[${v.map(stableJson).join(",")}]`
   : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`
   : JSON.stringify(v ?? null));
 
-/** One operation on a whole Base body → { body } | { error }. */
-function applyBaseOp(body, op) {
+/** A word operation: set_house_style on a "words.<id>" key. */
+const isWordOp = (op) => isObj(op) && op.op === "set_house_style" && typeof op.key === "string" && op.key.startsWith("words.");
+/** E11 (two ids print the same word) is checked at the end of a run of word operations, not
+ *  inside it: the page sends one operation per changed box, in id order, so a word moved from
+ *  one id to another (or two swapped) passes through a state where both ids print it. Every
+ *  other check runs on every operation; the run's last operation checks the whole style. */
+const sameLaterAt = (list, index) => isWordOp(list[index]) && isWordOp(list[index + 1]);
+
+/** One operation on a whole Base body → { body } | { error }. opts.sameLater: see sameLaterAt. */
+function applyBaseOp(body, op, opts = {}) {
   const src = isObj(body) ? body : {};
   if (isObj(op) && RULE_OPS.includes(op.op)) {
     const r = applyRuleOps({ rules: src.rules, edges: src.edges, edge_band: src.edge_band }, [op]);
@@ -796,10 +807,19 @@ function applyBaseOp(body, op) {
   }
   if (isObj(op) && BASE_STYLE_OPS.includes(op.op)) {
     const key = op.key;
-    if (typeof key !== "string" || !HOUSE_STYLE_KEYS.includes(key)) return { error: `style: unknown key ${String(key)}` };
-    const value = op.value === null || op.value === undefined ? HOUSE_STYLE_DEFAULTS[key] : op.value;
-    const style = { ...effectiveHouseStyle(src.style), [key]: value };
-    const v = validateHouseStyle(style);
+    let style;
+    if (typeof key === "string" && key.startsWith("words.")) {
+      const id = key.slice("words.".length);
+      if (!HOUSE_WORD_KEYS.includes(id)) return { error: `style: unknown word ${id}` };
+      const value = op.value === null || op.value === undefined ? HOUSE_WORD_DEFAULTS[id] : op.value;
+      style = { ...effectiveHouseStyle(src.style), words: { ...effectiveHouseWords(src.style), [id]: value } };
+    } else {
+      if (typeof key !== "string" || !HOUSE_STYLE_KEYS.includes(key)) return { error: `style: unknown key ${String(key)}` };
+      const value = op.value === null || op.value === undefined ? HOUSE_STYLE_DEFAULTS[key] : op.value;
+      // The stored words ride along: a numeric Set never erases them.
+      style = { ...effectiveHouseStyle(src.style), words: effectiveHouseWords(src.style), [key]: value };
+    }
+    const v = validateHouseStyle(style, { sameLater: !!(isObj(opts) && opts.sameLater) });
     if (!v.ok) return { error: v.error };
     // Only the style key moves; every other key stays as stored, byte for byte. All defaults = no key.
     const out = clone(src);
@@ -815,7 +835,7 @@ export function applyBaseOps(body, ops) {
   let b = isObj(body) ? clone(body) : {};
   const list = Array.isArray(ops) ? ops : [];
   for (let index = 0; index < list.length; index++) {
-    const r = applyBaseOp(b, list[index]);
+    const r = applyBaseOp(b, list[index], { sameLater: sameLaterAt(list, index) });
     if (r.error) return { error: r.error, index };
     b = r.body;
   }
@@ -827,8 +847,10 @@ export function applyBaseOps(body, ops) {
 export function describeBaseOps(startBody, ops) {
   let b = isObj(startBody) ? clone(startBody) : {};
   const lines = [];
-  for (const op of Array.isArray(ops) ? ops : []) {
-    const r = applyBaseOp(b, op);
+  const list = Array.isArray(ops) ? ops : [];
+  for (let index = 0; index < list.length; index++) {
+    const op = list[index];
+    const r = applyBaseOp(b, op, { sameLater: sameLaterAt(list, index) });
     if (isObj(op) && RULE_OPS.includes(op.op)) lines.push(describeRuleOp(op, { rules: b.rules, edges: b.edges, edge_band: b.edge_band }));
     else if (r.body) {
       const d = diffTemplateBodies(b, r.body).filter((l) => l !== "No differences.");
@@ -843,7 +865,15 @@ export function describeBaseOps(startBody, ops) {
  *  for a Base sandbox, as replayRuleOps: an operation that no longer fits, or that
  *  would take back what the newer Base changed in the same place, is listed. */
 export function replayBaseOps(startBody, ops, oldStartBody = null) {
+  // A run of word operations checks E11 at its end (sameLaterAt); if an operation of a run is
+  // blocked and the replayed style is left with two ids printing one word, replay op by op instead.
+  const r = replayBaseOpsOnce(startBody, ops, oldStartBody, true);
+  return validateHouseStyle(r.body.style).ok ? r : replayBaseOpsOnce(startBody, ops, oldStartBody, false);
+}
+
+function replayBaseOpsOnce(startBody, ops, oldStartBody, runs) {
   let body = isObj(startBody) ? clone(startBody) : {};
+  const list = Array.isArray(ops) ? ops : [];
   const kept = [], blocked = [];
   const tainted = new Map();
   const old = isObj(oldStartBody) ? oldStartBody : null;
@@ -869,11 +899,16 @@ export function replayBaseOps(startBody, ops, oldStartBody = null) {
       // A House style key the newer Base changed as well conflicts, as a tolerance line does.
       if (effectiveHouseStyle(old.style)[op.key] !== effectiveHouseStyle(startBody.style)[op.key]) { block(ALSO); return; }
     }
+    if (old && isObj(op) && op.op === "set_house_style" && typeof op.key === "string" && op.key.startsWith("words.")) {
+      // A word the newer Base renamed as well conflicts the same way.
+      const id = op.key.slice("words.".length);
+      if (HOUSE_WORD_KEYS.includes(id) && effectiveHouseWords(old.style)[id] !== effectiveHouseWords(startBody.style)[id]) { block(ALSO); return; }
+    }
     if (old && isObj(op) && op.op === "set_sheet_plan") {
       const a = (isObj(old.plan) ? old.plan : {}).face_order, b = (isObj(startBody.plan) ? startBody.plan : {}).face_order;
       if (stableJson(a) !== stableJson(b)) { block(ALSO); return; }
     }
-    const r = applyBaseOp(body, op);
+    const r = applyBaseOp(body, op, { sameLater: runs && sameLaterAt(list, index) });
     if (r.body) { body = r.body; kept.push(index); return; }
     if (op && op.op === "add_rule" && id != null && (Array.isArray(body.rules) ? body.rules : []).some((x) => x && x.id === id)) {
       tainted.set(id, "the newer version has a rule of its own here");

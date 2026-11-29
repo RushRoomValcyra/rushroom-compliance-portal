@@ -15366,6 +15366,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         S.opSlot,
         ...(S.isBase ? dtplSbBaseLines(S) : []),
         ...(S.isBase ? dtplSbBaseStyle(S) : []),
+        ...(S.isBase ? dtplSbBaseWords(S) : []),
         el("h4", { class: "drawing-rail-h" }, "Edges"),
         dtplEdgesRows(lines, reads, () => dtplSbEdgesForm(S, edgeSlot)),
         edgeSlot,
@@ -17023,6 +17024,38 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("h4", { class: "drawing-rail-h" }, "House style"),
         el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(SC.HOUSE_STYLE_WORDS[k], box)), set]),
       ];
+    }
+
+    // The House style words (WORDS + LEGEND §4.3), under the same heading: one box per
+    // word in id order, labelled with the default word itself, one Set. An empty box or
+    // the default goes back to the default (null); the engine draws the legend.
+    function dtplSbBaseWords(S) {
+      const SC = specCore();
+      if (!SC || !SC.effectiveHouseWords) return [];
+      const now = SC.effectiveHouseWords((S.sb.body || {}).style);
+      const boxes = SC.HOUSE_WORD_KEYS.map((k) => {
+        const box = dtplInput(SC.HOUSE_WORD_DEFAULTS[k], now[k]);
+        box.style.width = "5rem";
+        return [k, box];
+      });
+      const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
+      // An empty box means the default word, so clearing a box that already shows it changes nothing.
+      const changed = () => boxes.filter(([k, box]) => (box.value.trim() || SC.HOUSE_WORD_DEFAULTS[k]) !== now[k]);
+      const sync = () => { set.disabled = !changed().length; };
+      const go = () => {
+        if (set.disabled) return;
+        const ops = changed().map(([k, box]) => {
+          const v = box.value.trim();
+          return { op: "set_house_style", key: `words.${k}`, value: v === "" || v === SC.HOUSE_WORD_DEFAULTS[k] ? null : v, reason: "" };
+        });
+        dtplSbApply(S, ops, { btn: set });
+      };
+      set.onclick = go;
+      for (const [, box] of boxes) {
+        box.addEventListener("input", sync);
+        box.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      }
+      return [el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(SC.HOUSE_WORD_DEFAULTS[k], box)), set])];
     }
 
     // ---- History: Proof and Restore (§6) ----

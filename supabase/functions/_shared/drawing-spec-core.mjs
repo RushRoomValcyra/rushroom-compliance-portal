@@ -1121,6 +1121,40 @@ export const HOUSE_STYLE_BOUNDS = Object.freeze({
 });
 export const HOUSE_STYLE_WORDS = Object.freeze({ arrow: "Arrow", text: "Text", line_visible: "Visible", line_thin: "Thin", line_hidden: "Hidden" });
 
+// The House style words (WORDS + LEGEND contract §1): a closed list of four printed
+// words the Base may rename, and nothing more. They live in style.words, apart from
+// the five numbers: HOUSE_STYLE_KEYS, DEFAULTS and BOUNDS stay numeric, and so does
+// effectiveHouseStyle. A word never grows (at most its default's length), holds no
+// digit or tolerance character, is no word the drawings already print, and two ids
+// never print the same text. The engine draws a legend ("d = depth") on every sheet
+// that prints a renamed word. Shared with the engine through the same fixture.
+export const HOUSE_WORD_KEYS = Object.freeze(["depth", "groove", "interrupted", "see_sheet"]);
+export const HOUSE_WORD_DEFAULTS = Object.freeze({ depth: "depth", groove: "groove", interrupted: "interrupted", see_sheet: "see sheet" });
+export const HOUSE_WORD_RESERVED = Object.freeze(["and", "at", "both", "bottom", "centre", "channel", "cl", "ctq", "datums", "depth", "detail", "drilling", "edge", "ends", "face", "faces", "from", "front", "full", "groove", "hinge", "in", "inside", "interrupted", "into", "left", "length", "open", "out", "outside", "pocket", "r", "rear", "right", "routing", "runs", "section", "see", "see sheet", "sheet", "slot", "the", "through", "to", "top", "view", "wide", "x", "y"]);
+// A letter is a Unicode letter below U+0530 (Latin, IPA, Greek, Cyrillic): above it, which code points
+// are letters depends on the Unicode version (this JS 17, the engine's Python 15.1), and the drawing
+// font has none of them. "\u21A7" is out: the drawing font (Inter) has no glyph for it (engine words_glyph).
+const HOUSE_WORD_CHARS = /^(?:(?=[\u0000-\u052F])\p{L}|\.| (?! ))+$/u;
+/** A word as compared for E10 and E11: lower case, one trailing "." removed. */
+const normalWord = (v) => { const l = v.toLowerCase(); return l.endsWith(".") ? l.slice(0, -1) : l; };
+
+/** The first error of one word value (§1.4 checks 1-8), or null. Its own default is the default. */
+function houseWordError(k, v) {
+  const d = HOUSE_WORD_DEFAULTS[k];
+  if (v === d) return null;
+  if (typeof v !== "string") return `style: words.${k} must be text`;
+  if (v === "") return `style: words.${k} is empty`;
+  if (v.startsWith(" ") || v.endsWith(" ")) return `style: words.${k} starts or ends with a space`;
+  const n = [...d].length;
+  if ([...v].length > n) return `style: words.${k} is longer than ${d} (at most ${n} characters)`;
+  if (!HOUSE_WORD_CHARS.test(v)) return `style: words.${k} may hold only Latin, Greek or Cyrillic letters, single spaces and "."`;
+  if (/[\u00D8\u00F8]/.test(v)) return `style: words.${k} must not hold \u00D8`;
+  if (/^[A-Z]$/.test(v)) return `style: words.${k} "${v}" reads as a view or datum letter`;
+  const norm = normalWord(v);
+  if (norm !== d && HOUSE_WORD_RESERVED.includes(norm)) return `style: words.${k} "${v}" is a word the drawings already print`;
+  return null;
+}
+
 /** Digits after the point of a number as JS writes it ("8.25" → 2, "1e-7" → 7). */
 function decimalsOf(v) {
   const s = String(v);
@@ -1131,13 +1165,24 @@ function decimalsOf(v) {
   return Math.max(0, frac - exp);
 }
 
-/** validateHouseStyle(obj) → { ok: true, error: null } | { ok: false, error: <§1.4 words> }.
+/** validateHouseStyle(obj, opts) → { ok: true, error: null } | { ok: false, error: <§1.4 words> }.
  *  null / undefined = absent = ok. Order: object → each key sorted (unknown → number →
- *  decimals → bounds) → relations on the effective values. The first error wins. */
-export function validateHouseStyle(obj) {
+ *  decimals → bounds) → relations on the effective values. The first error wins.
+ *  opts.sameLater: skip E11 (two ids print the same word) — only for a word operation that
+ *  another word operation directly follows in the same list (applyBaseOps), whose last one checks it. */
+export function validateHouseStyle(obj, opts = {}) {
   if (obj === null || obj === undefined) return { ok: true, error: null };
   if (!isObj(obj)) return { ok: false, error: "style: not an object" };
   for (const k of Object.keys(obj).sort()) {
+    if (k === "words") {
+      // Sorts after every numeric key, so each numeric error comes first.
+      const w = obj.words;
+      if (!isObj(w)) return { ok: false, error: "style: words must be an object" };
+      const ids = Object.keys(w).sort();
+      for (const id of ids) if (!HOUSE_WORD_KEYS.includes(id)) return { ok: false, error: `style: unknown word ${id}` };
+      for (const id of ids) { const err = houseWordError(id, w[id]); if (err) return { ok: false, error: err }; }
+      continue;
+    }
     if (!HOUSE_STYLE_KEYS.includes(k)) return { ok: false, error: `style: unknown key ${k}` };
     const v = obj[k];
     if (!isNum(v)) return { ok: false, error: `style: ${k} must be a number` };
@@ -1148,7 +1193,30 @@ export function validateHouseStyle(obj) {
   const e = effectiveHouseStyle(obj);
   if (e.line_thin > e.line_visible) return { ok: false, error: "style: line_thin must not be heavier than line_visible" };
   if (e.line_hidden > e.line_visible) return { ok: false, error: "style: line_hidden must not be heavier than line_visible" };
+  // No two ids print the same text (E11), pairs in id order; <v> is the first id's value as written.
+  if (isObj(opts) && opts.sameLater) return { ok: true, error: null };
+  const w = effectiveHouseWords(obj);
+  for (let i = 0; i < HOUSE_WORD_KEYS.length; i++) {
+    for (let j = i + 1; j < HOUSE_WORD_KEYS.length; j++) {
+      const a = HOUSE_WORD_KEYS[i], b = HOUSE_WORD_KEYS[j];
+      if (normalWord(w[a]) === normalWord(w[b])) return { ok: false, error: `style: words.${a} and words.${b} both print "${w[a]}"` };
+    }
+  }
   return { ok: true, error: null };
+}
+
+/** effectiveHouseWords(styleObj) → all four word ids, the defaults filled in (a value that is not text reads as its default). */
+export function effectiveHouseWords(styleObj) {
+  const src = isObj(styleObj) && isObj(styleObj.words) ? styleObj.words : {};
+  const out = {};
+  for (const k of HOUSE_WORD_KEYS) out[k] = typeof src[k] === "string" ? src[k] : HOUSE_WORD_DEFAULTS[k];
+  return out;
+}
+
+/** houseWordLegend(styleObj) → one line per renamed id, in id order: ["d = depth", "s. = see sheet"]; [] when none. */
+export function houseWordLegend(styleObj) {
+  const w = effectiveHouseWords(styleObj);
+  return HOUSE_WORD_KEYS.filter((k) => w[k] !== HOUSE_WORD_DEFAULTS[k]).map((k) => `${w[k]} = ${HOUSE_WORD_DEFAULTS[k]}`);
 }
 
 /** effectiveHouseStyle(obj) → all five keys, the defaults filled in (a key that is not a number reads as its default). */
@@ -1159,18 +1227,26 @@ export function effectiveHouseStyle(obj) {
   return out;
 }
 
-/** canonicalHouseStyle(obj) → the keys whose value differs from the default, sorted; null when none is left. */
+/** canonicalHouseStyle(obj) → the keys whose value differs from the default, sorted, then words
+ *  (the renamed ids, sorted) when any; null when none is left. */
 export function canonicalHouseStyle(obj) {
   const e = effectiveHouseStyle(obj);
   const out = {};
   for (const k of HOUSE_STYLE_KEYS) if (e[k] !== HOUSE_STYLE_DEFAULTS[k]) out[k] = e[k];
+  const w = effectiveHouseWords(obj);
+  const words = {};
+  for (const k of HOUSE_WORD_KEYS) if (w[k] !== HOUSE_WORD_DEFAULTS[k]) words[k] = w[k];
+  if (Object.keys(words).length) out.words = words;
   return Object.keys(out).length ? out : null;
 }
 
-/** "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt" (effective values). */
+/** "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt" (effective values),
+ *  then " · words d = depth, s. = see sheet" only when a word is renamed. */
 export function houseStyleWords(obj) {
   const e = effectiveHouseStyle(obj);
-  return `House style · arrow ${String(e.arrow)} · text ${String(e.text)} pt · lines ${String(e.line_visible)} / ${String(e.line_thin)} / ${String(e.line_hidden)} pt`;
+  const legend = houseWordLegend(obj);
+  return `House style · arrow ${String(e.arrow)} · text ${String(e.text)} pt · lines ${String(e.line_visible)} / ${String(e.line_thin)} / ${String(e.line_hidden)} pt`
+    + (legend.length ? ` · words ${legend.join(", ")}` : "");
 }
 
 /** The Base page's House style line for a body (its Lines tab, after Sheets). Kept apart from
@@ -1179,11 +1255,15 @@ export function describeHouseStyle(body) {
   return houseStyleWords(isObj(body) ? body.style : null);
 }
 
-/** One line per key whose effective value differs: "House style: Arrow 5 → 8". Absent ↔ all-defaults: none. */
+/** One line per key whose effective value differs: "House style: Arrow 5 → 8", then one per
+ *  renamed word: "House style: depth → d". Absent ↔ all-defaults: none. */
 export function diffHouseStyle(fromStyle, toStyle) {
   const a = effectiveHouseStyle(fromStyle), b = effectiveHouseStyle(toStyle);
   const lines = [];
   for (const k of Object.keys(HOUSE_STYLE_DEFAULTS)) if (a[k] !== b[k]) lines.push(`House style: ${HOUSE_STYLE_WORDS[k]} ${String(a[k])} \u2192 ${String(b[k])}`);
+  // Then one line per word id whose effective word changed: "House style: depth → d".
+  const wa = effectiveHouseWords(fromStyle), wb = effectiveHouseWords(toStyle);
+  for (const k of HOUSE_WORD_KEYS) if (wa[k] !== wb[k]) lines.push(`House style: ${wa[k]} \u2192 ${wb[k]}`);
   return lines;
 }
 

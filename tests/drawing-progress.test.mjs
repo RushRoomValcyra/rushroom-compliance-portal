@@ -118,18 +118,20 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v487 on both shells (api.js 433); CLAUDE.md at 487", () => {
+test("cache v488 on both shells (api.js 433); CLAUDE.md at 488", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "487", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "488", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
-  // Both cores moved with phase 8 (487): ownSettingsCount, ruleBehindRow, stripForType; as with the House style (485, 486).
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=487/);
-  assert.match(read("index.html"), /template-rules-core\.mjs\?v=487/);
+  // Both cores moved with phase 8 (487, kept in step at 488): ownSettingsCount, ruleBehindRow, stripForType; as with the House style (485, 486).
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=488/);
+  assert.match(read("index.html"), /template-rules-core\.mjs\?v=488/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
   // House style words (486): CLAUDE.md moved by the session, not the build agents.
-  // Phase 8 (487): CLAUDE.md moved by the session, not the build agents.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=487/);
+  // Phase 8 (487): CLAUDE.md moved by the session, not the build agents. 488: the On words amber on the Drawings tab and in the register.
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=488/);
+  // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
+  assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

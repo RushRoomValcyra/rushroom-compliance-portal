@@ -7,15 +7,15 @@ went against the recommendation; both change the design at the root, and §3.8, 
 everything that leaned on a locked scope or on a whole answer behind a bar were rewritten
 for them. It was revised once more the same day after a second review against the code;
 what that changed is listed in the last appendix. **Decided, not built: no code, no
-migration and no test exists for anything below** (one script for Phase 0 is in the working
-tree, not run and not yet in line with this document, §11.2). Refines `docs/DRAWING_DIALOGUE.md` §6 (the prompt row) and
+migration and no test exists for anything below.** **Phase 0 was run by the owner on
+2026-11-29 and passed on every point it was meant to settle (§11.3);** the build may start. Refines `docs/DRAWING_DIALOGUE.md` §6 (the prompt row) and
 `docs/DYNAMIC_DRAWINGS.md` §4.2 / §5.2 / §6, and changes what Phase 7 of
 `docs/DRAWING_TEMPLATES.md` builds on. What it rests on in the code was read at HEAD
 (28da5f5, v479) and is listed with file and line in the appendix; what was not exercised is
-said where it matters, and collected in §12. Two things must be shown by real calls: the
-model's side before the build starts (§11, Phase 0, a script the owner runs on the Mac),
-and the edge function's side, which no local script can show, as the first live proof
-before the page is merged (§11.1, proof 14).
+said where it matters, and collected in §12. Two things had to be shown by real calls: the
+model's side before the build starts (§11, Phase 0), **shown 2026-11-29 (§11.3)**; and the
+edge function's side, which no local script can show, still to be shown as the first live
+proof before the page is merged (§11.1, proof 14).
 
 Abbreviations: DD = DYNAMIC_DRAWINGS.md · DLG = DRAWING_DIALOGUE.md · DT =
 DRAWING_TEMPLATES.md · UX = DRAWINGS_TAB_UX.md · AI = `supabase/functions/portal-ai/handlers/drawing-spec.ts`
@@ -1690,10 +1690,14 @@ is unmeasured until Phase 0 and is worth cents either way.
 
 ### 8.3 Time
 
-"The model takes 10–40 s" is a comment in the code (app.js:18500), not a measurement that
-was recorded anywhere. The exercises in ROADMAP record render times, not Send times. Longer
-input adds little; writing a long proposal again adds roughly in proportion to its length,
-and the ceiling goes from 4,000 to 16,000 tokens. Not measured for a thread.
+"The model takes 10–40 s" is a comment in the code (app.js:18500). **Phase 0 measured a
+thread on 2026-11-29 (§11.3): 6.3, 3.3 and 5.5 seconds for its three Sends, the first text
+after 1.1 to 2.5 seconds, no thinking at all at effort medium.** Today's one-shot shape took
+5.0 and 10.9 seconds. These are three short answers (one or two operations each) on a
+191-row drawing; a long proposal writes for longer, roughly in proportion to its length,
+and the ceiling goes from 4,000 to 16,000 tokens. The paragraphs below were written before
+the measurement and are kept, because the shape of the wait is as they say; only its length
+is far shorter than the code comment suggested.
 
 A conversation of ten turns at 30 seconds a turn is five minutes of waiting. Decision 9 (b)
 is the owner's answer to that: the reply is shown as it is written (§3.8). What that
@@ -1750,7 +1754,7 @@ stop (§3.6) and about the silent part.
 | **Template scope** is iterated and then cannot be executed | the scope is not offered, and a Send that names it is refused before anything is stored, the first of a thread or a later one, where Promote would refuse (§4.1). The cost is that it is closed on every Base-governed drawing until DT phase 8; with a changeable scope that cost is one click and no longer the conversation |
 | **Cost** grows with the thread | 24 Sends; 400,000 characters a request; 60 operations; 400 rows in full; mark fields cut; token counts and cache reads stored per turn. The ceiling in dollars is in §8.2 |
 | **the usage ledger does not see a thread's input**, because the API reports cached input under names the ledger has no column for | `ai_usage_events` gains the two cache columns and `meterAi` writes them, also on a failure after the first event (§5.1, §5.2). **Left open:** whether the plan's monthly cap counts them (§12) |
-| **The Phase 0 script has only met a stand-in server**, so its reading of the real stream may be wrong | it stops with the API's own error and writes every event count; Phase 0 is not done until a real run's numbers are pasted here |
+| **Phase 0 measured one short conversation**, so its numbers may flatter a long one | the measured run is in §11.3; the times and the cost per Send are stored per turn from Phase 1 on (§5.1), so a long thread is measured in use, not guessed |
 | **Arguing with a refusal** until the model gives in | the validator, not the conversation, admits operations (§4.3); the prompt tells the model a repeated ask does not reopen a refusal; refusals are counted once per thread |
 | **Text that somebody typed steers the model** (a request line edited by another user, a `text` field from a file, the engineer's own earlier words replayed) | named data blocks and the data rule in prompt version 2; mark fields cut to length; every model-written string cut by the server; and the things that cannot be talked round: the validator, the address check, the engineer's Apply. What remains possible: a persuaded proposal that he must catch on the card, and a steered request line, which is why the line is shown and confirmed |
 | **The record:** a History line that says "no, the other one" | the confirmed request is required for Apply and is what the patch step stores (§6) |
@@ -2122,12 +2126,85 @@ newest-turn token and pending state, the address check and the difference, the s
 against marks, the server's check of the act against the answer's scope, the turn stored
 before the call.
 
+### 11.3 Phase 0 — the result (run by the owner, 2026-11-29)
+
+Run on the Mac with `tools/ask-thread-phase0/run.mjs` against the API, with the real
+system prompt and schema read from the handler (sha256 `bd0baef4ab47…`), the Base
+`flat_panel` v3 and a 191-row dimension list from a template render of 2026-11-26. Two Ø8
+holes marked on sheet 2. Results file: `tools/ask-thread-phase0/phase0-results-20261129-064201.json`
+(kept out of the repository). An earlier attempt the same morning was refused for a wrong key
+and measured nothing.
+
+**The conversation**
+
+| Send | scope | asked | answered | operations |
+|---|---|---|---|---|
+| 1 | callout | "tighten depth on these to +0.3/-0.1" | "Two depth overrides proposed on the marked Ø8 holes (H6, H9), tolerance +0.3 -0.1." | 2 depth overrides |
+| 2 | drawing (changed) | "no, only the upper one, the Ø8 at (569, 2164)" | "Narrowed to just the upper Ø8 at (569, 2164), H9. One depth override at +0.3 -0.1." | 1 depth override |
+| 3 | drawing | "and can you move that hole 1 mm further in from the edge? keep the depth tolerance as it stands" | "Moving the hole's position is a CAD change … Change it in the model. The depth override on H9 stays as proposed." | 1 depth override, kept; the move refused as `not_in_step` |
+
+Each answer carried the whole standing proposal, not the difference: Send 2 dropped H6 and
+kept H9, and Send 3 kept H9 while refusing the move. That is the behaviour §3.5 depends on.
+The reply on Send 2 did not mention the change of scope; prompt version 1 does not ask it
+to, and version 2 will (§4.2).
+
+**What decision 11 asked**
+
+| question | answer |
+|---|---|
+| our JSON accepted as the assistant turns | yes, on Sends 2 and 3 |
+| every answer valid against the schema with `reply` added | yes, all three |
+| `reply` the first key | yes, all three |
+| streaming accepted with the strict schema and adaptive thinking | yes |
+| the reply arrives in pieces | yes: 13, 8 and 25 pieces over 0.75, 0.44 and 1.43 seconds |
+| the reply read as it came equals the final reply | yes |
+| the reply is complete before the answer ends | yes, by 3.0, 1.6 and 2.8 seconds |
+| the cache holds across the thread | yes: Send 1 wrote 11,081 tokens; Send 2 read 11,081 of 11,701; Send 3 read 11,699 of 12,158 |
+| today's single mark reads on a second call | yes: wrote 4,806, then read 4,806 |
+| under the 120-second stop | yes, by far |
+
+Nothing decision 11 names as a reason to stop before Phase 1 was seen.
+
+**Time.** 6.31, 3.28 and 5.52 seconds to the end of each Send; the first text after 2.46,
+1.10 and 1.09 seconds. **No thinking was used** (0 thinking events on every call): at effort
+medium the model judged these asks simple. A harder ask may think, and that time is silent.
+Today's one-shot shape took 4.95 and 10.92 seconds for the same ask, so the variation
+between two identical calls is as large as anything the thread adds.
+
+**What it means for the design**
+- §8.3's worry, a conversation as minutes behind a bar, does not hold for asks like these:
+  a Send is a few seconds, and the reply starts within one to two and a half.
+- Streaming (decision 9 b) still shows the reply one to three seconds before the card. That
+  is less than the design feared it would need to cover, and its cost (§11.2, +2.5) buys
+  less than expected. The decision stands; the measurement is recorded so it can be weighed
+  again if the build of §3.8 runs into trouble.
+- **Cost, measured:** Send 1 about $0.12 (mostly the one-hour cache write, at twice the
+  input price), Sends 2 and 3 about $0.02 each; the whole three-Send thread about $0.16, the
+  run with today's two calls $0.27. That is below §8.2's estimates, which were set without
+  the cache.
+- The 1h cache write makes the first Send of a thread dearer than today's one-shot ($0.12
+  against $0.07) and every later Send much cheaper. A thread of one Send costs more than
+  today; a thread of two already costs less than two one-shots.
+
+**Not shown by this run:** long proposals (tens of operations); a drawing with several
+hundred rows; an ask that makes the model think; answer quality beyond these three; how the
+model behaves when told the scope changed in the other direction (drawing to callout, where
+the ceiling narrows); the edge function's side of streaming (proof 14, on the deploy preview).
+
 ## 12 Not verified, and not known
+
+**Settled by Phase 0 on 2026-11-29 (§11.3):** our JSON is accepted as earlier assistant
+turns under the strict schema with adaptive thinking; the cache holds across them and today's
+single mark reads; a streamed call is accepted with the schema and thinking; `reply` came
+first in every answer and arrived in pieces; the measured times are in §8.3. The items below
+are kept as they were written, so it can be seen what was assumed; the two marked **still
+open** were not settled by one short run.
 
 Not known until Phase 0 (the owner's script on the Mac; nothing below was tried for this
 document, and no call to the model was made in writing it):
 - whether the API accepts our own JSON as earlier assistant turns under a strict schema with
-  adaptive thinking, and whether answers stay as good;
+  adaptive thinking (settled: yes), and whether answers stay as good (**still open**: three
+  answers were good, §11.3; that is not a measure of quality);
 - whether the cache holds across such turns, and whether today's single cache mark produces
   cache reads at all (nothing records it);
 - whether a streamed call is accepted together with the strict schema and adaptive thinking.
@@ -2141,8 +2218,10 @@ document, and no call to the model was made in writing it):
   nothing as designed (decision 11 says what then);
 - how long a threaded Send takes, and how much of it is the silent thinking before the first
   word. "10–40 s" is a comment in the code;
-- whether the model, told that the scope changed, really works the proposal out again whole
-  and says so, or carries the old list forward. The server's rules hold either way; the
+- **still open:** whether the model, told that the scope changed, really works the proposal
+  out again whole and says so, or carries the old list forward. In Phase 0 it gave the right
+  operations under the new scope but did not mention the scope (§11.3); prompt version 2
+  asks it to. The server's rules hold either way; the
   quality of the answer is what is unknown.
 
 Not tried, and shown only by the deploy checks of §11.1:

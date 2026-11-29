@@ -14,7 +14,7 @@
  * lists have different owners (the add-in, the drawing worker).
  */
 
-import { diffDimensionLists, describeDiffHead, describeRowKind, movedRows } from "./drawing-spec-core.mjs";
+import { diffDimensionLists, describeDiffHead, describeRowKind, movedRows, liveHead as chainLiveHead } from "./drawing-spec-core.mjs";
 import { ruleEffects, shadowedBy, effectWords } from "./template-rules-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1177,4 +1177,176 @@ export function pickPreviewItem(items, fingerprint) {
     if (["fresh", "queued", "running", "skipped", "failed"].includes(s)) return it;
   }
   return rows.find((it) => it.status === "done") ?? null;
+}
+
+// ===========================================================================
+// Drawing Templates phase 8 (docs/DRAWING_TEMPLATES.md §7, §8): effectivity.
+// Where a drawing stands against the rule set it should be on, in one
+// function every reader uses (the Drawings tab, the register's Template
+// column, the rail, the release modal, Rebase drafts). Pure over what the
+// caller read; portal-api only loads rows.
+// ===========================================================================
+
+const isPerPart = (on, cat) => !on || on.kind !== "template" || !cat || cat.level === "legacy";
+/** The name a rule set is called by: "Base", the type's name, or the spec's own name. */
+function ruleSetLabel(version, cat) {
+  if (!version) return null;
+  if (cat && cat.level === "base") return "Base";
+  if (cat && cat.level === "type") return String(cat.type_name || cat.title || version.name || "Type");
+  return String(version.name ?? "");
+}
+
+/**
+ * The rebase target (S1, "rebase across names"): a drawing on a template moves
+ * to the current version of its part's type; with no type, or a type with no
+ * version, to the current Base. A per-part (legacy) spec keeps today's rule:
+ * the current version of its own name, and never moves to a type (R6, phase 9).
+ *   on              the version the drawing is On { id, name, version, kind }
+ *   onCatalogue     drawing_render_specs of on.name { level, part_type_id } | null
+ *   partType        the part's type { id, name } | null
+ *   typeCurrent     that type's current version | null
+ *   baseCurrent     the Base's current version | null
+ *   sameNameCurrent the current version of on.name | null
+ * → { target: version | null, across: bool, refusal: null | "per_part_to_type" }.
+ */
+export function rebaseTarget({ on, onCatalogue, partType, typeCurrent, baseCurrent, sameNameCurrent } = {}) {
+  if (!on) return { target: null, across: false, refusal: null };
+  if (isPerPart(on, onCatalogue)) {
+    const target = sameNameCurrent || null;
+    const newer = !!target && target.id !== on.id;
+    return { target, across: false, refusal: partType && !newer ? "per_part_to_type" : null };
+  }
+  const target = (partType && typeCurrent) ? typeCurrent : baseCurrent || null;
+  return { target, across: !!target && String(target.name) !== String(on.name), refusal: null };
+}
+
+/** The effect of the target on this drawing, from the stored preview rows of
+ *  the target's change (§2.2): the newest done row of THAT change for this
+ *  drawing whose request still matches the drawing on its four drawing-side
+ *  keys. → "no_difference" | "changes" | "not_previewed". */
+export function previewEffect({ items, changeId, onId, issueId, patchSha, cadSha } = {}) {
+  if (!changeId) return "not_previewed";
+  const same = (a, b) => (low(a) ?? null) === (low(b) ?? null);
+  const hit = (Array.isArray(items) ? items : [])
+    .filter((it) => plainObj(it) && it.change_id === changeId && it.status === "done" && plainObj(it.request))
+    .filter((it) => same(it.request.on_version_id, onId) && same(it.request.drawing_revision_id, issueId)
+      && same(it.request.patch_sha256, patchSha) && same(it.request.cad_sha256, cadSha))
+    .sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))[0];
+  if (!hit) return "not_previewed";
+  const s = plainObj(hit.summary) ? hit.summary : {};
+  const dlBefore = plainObj(s.before) ? low(s.before.dimension_list_sha256) : null;
+  const dlAfter = plainObj(s.candidate) ? low(s.candidate.dimension_list_sha256) : null;
+  const same_lists = s.no_difference === true || (s.sheets_identical === true && !!dlBefore && dlBefore === dlAfter);
+  return same_lists && s.verdict !== "failure" ? "no_difference" : "changes";
+}
+
+/**
+ * Where one drawing stands (§7, the state table of §2.3). Inputs:
+ *   issue          the current issue { id, revision, status, source_sha256 } | null
+ *   on             the version it is On { id, name, version, kind, change_id } | null
+ *   onCatalogue    drawing_render_specs of on.name { level, part_type_id, title, type_name } | null
+ *   partType       the part's type { id, name } | null
+ *   typeCurrent    that type's current version (with change_id) | null; typeName its name
+ *   baseCurrent    the Base's current version | null
+ *   sameNameCurrent the current version of on.name | null
+ *   acceptedSha    the accepted patch's sha | null
+ *   previewItems   the drawing's done preview items [{ change_id, status, request, summary, created_at }]
+ *   kept           { at, part_type_id } | null (drawings.type_kept_at / type_kept_part_type_id)
+ *   history        the part's part_type_changed rows [{ changed_at }]
+ *   openJob        an open render job on the drawing { id, status } | null
+ *   liveHead       the live head patch row { id, status, spec_version_id, job_id } | null, with headJob { id, status } | null;
+ *                  or `patches` (the drawing's chain) with `accepted` and `since`, from which the live head is read here
+ *                  (drawing-spec-core liveHead: the one rule for it)
+ * → { state, tone, on, target, effect, type_changed, no_part_type, candidate, can_rebase, rebase_blocked, on_words, across, refusal, head }.
+ */
+export function drawingTemplateState(f = {}) {
+  const { issue, on, onCatalogue, partType, typeCurrent, baseCurrent, sameNameCurrent, acceptedSha, previewItems, kept, history, openJob, headJob } = f;
+  const head = Array.isArray(f.patches) ? chainLiveHead(f.patches, { accepted: f.accepted ?? null, since: f.since ?? null }) : f.liveHead ?? null;
+  const cat = onCatalogue || null;
+  const T = partType && partType.id ? partType : null;
+  const typeCat = T ? { level: "type", type_name: f.typeName ?? T.name } : null;
+  const blank = { state: "no_spec", tone: null, on: null, target: null, effect: null, type_changed: false, no_part_type: !T, candidate: null, can_rebase: false, rebase_blocked: null, on_words: "—", across: false, refusal: null };
+  if (!on) return { ...blank, head: head || null };
+  const perPart = isPerPart(on, cat);
+  const { target, across, refusal } = rebaseTarget({ on, onCatalogue: cat, partType: T, typeCurrent, baseCurrent, sameNameCurrent });
+  const onLabel = ruleSetLabel(on, cat);
+  const tgtCat = !target ? null : target.id === typeCurrent?.id ? typeCat : target.id === baseCurrent?.id ? { level: "base" } : cat;
+  const targetLabel = target ? ruleSetLabel(target, tgtCat) : null;
+  const onOut = { name: on.name, label: onLabel, version: on.version ?? null, id: on.id };
+  const targetOut = target ? { name: target.name, label: targetLabel, version: target.version ?? null, id: target.id } : null;
+  const behind = !!target && target.id !== on.id;
+  const draft = !!issue && String(issue.status || "draft") === "draft";
+  const released = !!issue && !draft;
+  // Type changed: on a type's rule set that is not the part's type now, unless kept on it since.
+  const keptHolds = !!(kept && kept.at) && (kept.part_type_id ?? null) === (T ? T.id : null)
+    && !(Array.isArray(history) ? history : []).some((h) => h && String(h.changed_at ?? h.created_at ?? "") > String(kept.at));
+  const type_changed = !perPart && cat?.level === "type" && (cat.part_type_id ?? null) !== (T ? T.id : null) && !keptHolds;
+  const no_part_type = !T && !perPart;
+  const effect = behind ? previewEffect({
+    items: previewItems, changeId: target.change_id ?? null, onId: on.id, issueId: issue?.id ?? null,
+    patchSha: acceptedSha ?? null, cadSha: issue?.source_sha256 ?? null,
+  }) : null;
+  // The live head: a carry onto the target not yet kept is pending; any other open step blocks a rebase.
+  const open = !!head && ["proposed", "candidate"].includes(head.status);
+  const pending = open && !!target && head.spec_version_id === target.id && head.spec_version_id !== on.id;
+  const candidate = pending ? { job_id: head.job_id ?? null, status: headJob?.status ?? null, patch_id: head.id } : null;
+  const rebase_blocked = openJob ? "job open" : open && !pending ? "iteration open" : null;
+  const can_rebase = draft && behind && !pending && !rebase_blocked && !refusal;
+  const v = (n) => `v${n ?? "?"}`;
+  const full = (label, n) => `${label} ${v(n)}`;
+  const moveWords = (word) => (across ? `${full(onLabel, on.version)} · ${full(targetLabel, target.version)} ${word}` : `${v(on.version)} · ${v(target.version)} ${word}`);
+  const toneOf = (e) => (e === "changes" ? "warn" : "muted");
+  let state, tone = null, on_words;
+  if (perPart) {
+    state = "per_part"; tone = "muted";
+    on_words = `${on.name} ${v(on.version)}${behind ? ` · ${v(target.version)} available` : ""}`;
+  } else if (draft && pending) {
+    // A carry onto the target not yet kept wins over Type changed: after a Rebase
+    // from Type changed the row's acts are the carry's Keep / Discard (§2.3).
+    state = "draft_pending"; on_words = moveWords("pending");
+  } else if (type_changed) {
+    state = "type_changed"; tone = "warn"; on_words = "Type changed";
+  } else if (draft && behind) {
+    const onBase = cat?.level === "base";
+    if (onBase && T && typeCurrent && target.id === typeCurrent.id) { state = "draft_available_type"; tone = "warn"; on_words = moveWords("available"); }
+    else {
+      state = onBase ? "base_behind" : "draft_behind"; tone = toneOf(effect);
+      // Base behind names its rule set: "Base v3 · v4 available" (§2.3).
+      const words = onBase && !across ? `${full(onLabel, on.version)} · ${v(target.version)} available` : moveWords("available");
+      on_words = words + (effect === "not_previewed" ? " · not previewed" : "");
+    }
+  } else if (released && behind) {
+    const short = across ? full(onLabel, on.version) : v(on.version);
+    if (effect === "no_difference") { state = "released_same"; tone = "muted"; on_words = short; }
+    else if (effect === "changes") { state = "released_changes"; tone = "warn"; on_words = short; }
+    else { state = "not_previewed"; tone = "muted"; on_words = `${short} · not previewed`; }
+  } else if (!T) {
+    state = "no_part_type"; tone = "warn"; on_words = "No part type";
+  } else {
+    state = "current"; on_words = full(onLabel, on.version);
+  }
+  return {
+    state, tone, on: onOut, target: behind ? targetOut : null, effect, type_changed, no_part_type, candidate,
+    can_rebase: perPart ? can_rebase && !refusal : can_rebase, rebase_blocked, on_words, across: behind && across, refusal,
+    head: head || null,
+  };
+}
+
+/**
+ * The Template scope of a drawing's Ask (§3.4, S11): templateScopeGate's
+ * answer, plus where a Template step goes. A drawing governed by Drawing
+ * Templates (the Base or a type's rule set) whose part has a type sends its
+ * Template steps "To sandbox" of that type; any other drawing keeps the gate's
+ * answer, with `to: "promote"` when Promote is open. templateScopeGate itself
+ * does not change.
+ *   version { name, kind, base_version_id }, catalogue { level, portal_owned }, partType { id, name } | null
+ * → { open, code, reason, to: "promote" | "sandbox" | null, type: { id, name } | null }.
+ */
+export function drawingScopeGate({ version, catalogue, partType } = {}) {
+  const gate = templateScopeGate({ version, catalogue });
+  const governed = gate.code === "type" || gate.code === "base";
+  if (governed && partType && partType.id) {
+    return { open: true, code: null, reason: null, to: "sandbox", type: { id: partType.id, name: String(partType.name ?? "") } };
+  }
+  return { ...gate, to: gate.open ? "promote" : null, type: null };
 }

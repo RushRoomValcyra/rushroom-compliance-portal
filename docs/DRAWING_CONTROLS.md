@@ -241,11 +241,11 @@ The principle: **a drawing is a view of the STEP plus a governed house standard.
 
 Smallest high-value first, with the dependencies the critic found put in place.
 
-**0. House style — in build.** Arrow size, text height, three line weights; Base only.
+**0. House style — live since v485.** Arrow size, text height, three line weights; Base only.
 - *Unlocks:* "make the arrows bigger", "thicker outline" on the Drawing Templates Base page.
 - *Risks / close-out:* preview the densest side panel, not a sparse one (text height feeds `text_len` and the guard). Record the font in the sidecar and fail on fallback. Plan v2 (caption, title-block, section-letter sizes; centre crosses; hidden on/off; hatch density) so a restyle is not half-applied. Its release depends on step 1.
 
-**1. Build phase 8 (effectivity and Rebase); phase 6 is already live.**
+**1. Build phase 8 (effectivity and Rebase); phase 6 is already live — built 2026-11-29 (0075, v487), not deployed.**
 - *Unlocks:* any Base or type change after House style can show which released drawings are behind, and reissue them as drafts.
 - *Why first:* House style, Words, notes and title-block cells each touch all 51 drawings. Without it nobody can see what a mass change did. This is the PLM mass-change problem; AutoCAD has no answer, the portal must.
 - *Risk:* none new; it is already designed (`DRAWING_TEMPLATES.md:1503`).
@@ -260,7 +260,7 @@ Smallest high-value first, with the dependencies the critic found put in place.
 - *Words + Legend:* a term table on the Base (`depth → d` or `↧`, "through", "c/c", `n/N`), an automatic legend listing only what is used, and a language + decimal separator chosen by the **recipient** (supplier) at issue time.
 - *Unlocks:* "use the ISO depth symbol" on the Drawing Templates Base page; Polish drawings to Postęp without touching the Base.
 - *Risks:* verify reads callout text and `_printed_tol` (`drawset.py:451-465`), so the parser must read through the same table; the dimension-list hash must stay word-independent. New release text must stay out of the regions verify reads. Do both together so proofs are re-pinned once.
-- *Words + Legend: built, not deployed (2026-11-29)* (DRAWING_TEMPLATES §5.6 "Words and legend"): a Base term table of four words (`depth`, `groove`, `interrupted`, `see_sheet`; a word never grows, holds no digit or tolerance character and is no word the drawings already print), set with `set_house_style words.<id>`, and the automatic legend. With no word renamed nothing moves. *Still open:* `through` / `c/c` (a display word kept apart from the key word in link, verify and run_plan, with a proof re-pin), the count prefix, and language and decimal separator per recipient.
+- *Words + Legend: live since v486* (DRAWING_TEMPLATES §5.6 "Words and legend"): a Base term table of four words (`depth`, `groove`, `interrupted`, `see_sheet`; a word never grows, holds no digit or tolerance character and is no word the drawings already print), set with `set_house_style words.<id>`, and the automatic legend. With no word renamed nothing moves. *Still open:* `through` / `c/c` (a display word kept apart from the key word in link, verify and run_plan, with a proof re-pin), the count prefix, and language and decimal separator per recipient.
 
 **4. Tolerance kinds `thickness`, `edge_round`, and `pos_t` override (S).**
 - *Changes:* add both to `TOLERANCE_KINDS` (core `:35-38`), defaults from part/type data (board standard), Base only as fallback; add `pos_t` to `POS_OVERRIDE_KINDS` (core `:49`).

@@ -1364,3 +1364,54 @@ export function diffTemplateBodies(fromBody, toBody) {
   if (other) lines.push(`${other} other settings changed`);
   return lines.length ? lines : ["No differences."];
 }
+
+// ---------------------------------------------------------------------------
+// Drawing Templates phase 8 (docs/DRAWING_TEMPLATES.md §7): what a drawing
+// says of its own, the rule behind a dimension row, the Drawings tab's chips.
+// ---------------------------------------------------------------------------
+/** Own settings (§7, decision D11): the leaves of a drawing's accepted patch.
+ *  Every key but `v` and `base`: an array counts its length, a plain object its
+ *  key count, any other non-null value 1. No patch → 0. */
+export function ownSettingsCount(patch) {
+  if (!isObj(patch)) return 0;
+  let n = 0;
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === "v" || k === "base" || v === null || v === undefined) continue;
+    if (Array.isArray(v)) n += v.length;
+    else if (isObj(v)) n += Object.keys(v).length;
+    else n += 1;
+  }
+  return n;
+}
+
+const RULE_LEVEL_WORDS = Object.freeze({ type: "type", base: "Base", drawing: "drawing" });
+/** The rule behind one dimension row of a composed render, in words:
+ *  "from the bottom edge · Pin pairs, front · type". `row` a sidecar row
+ *  ({ kind, level, rule }); `ruleNames` rule id → name (the job's result.rules).
+ *  A row without `level` (a render before rules, a multi-part set) → null. */
+export function ruleBehindRow(row, ruleNames) {
+  if (!isObj(row) || row.level === undefined || row.level === null || row.level === "") return null;
+  const level = String(row.level);
+  const names = isObj(ruleNames) ? ruleNames : {};
+  let rule;
+  if (row.rule === null || row.rule === undefined || row.rule === "") rule = level === "drawing" ? "this drawing" : "Base default";
+  else rule = String(names[row.rule] ?? row.rule);
+  return [describeRowKind(row.kind, { composed: true }), rule, RULE_LEVEL_WORDS[level] ?? level].join(" · ");
+}
+
+/** The Drawings tab's chips over its rows (§7): { all, drafts_behind,
+ *  released_behind, not_previewed, rebase_drafts }. `rows` [{ state, status,
+ *  effect, can_rebase }] as getDrawingTemplate answers them. */
+export function drawingStateChips(rows) {
+  const list = (Array.isArray(rows) ? rows : []).filter(isObj);
+  const draft = (r) => String(r.status || "draft") === "draft";
+  const DRAFT_BEHIND = ["draft_behind", "draft_available_type", "base_behind"];
+  const RELEASED_BEHIND = ["released_changes", "released_same"];
+  return {
+    all: list.length,
+    drafts_behind: list.filter((r) => draft(r) && (DRAFT_BEHIND.includes(r.state) || r.state === "type_changed")).length,
+    released_behind: list.filter((r) => !draft(r) && (RELEASED_BEHIND.includes(r.state) || r.state === "type_changed")).length,
+    not_previewed: list.filter((r) => r.effect === "not_previewed").length,
+    rebase_drafts: list.filter((r) => draft(r) && r.can_rebase === true).length,
+  };
+}

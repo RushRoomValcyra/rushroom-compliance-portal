@@ -304,6 +304,155 @@ restart the drawing worker before the first Decide (until then a row fails with 
 from before previews; restart the worker", and no sheet prints the template line); merge to
 main (v479).
 
+**As built in phase 8 (portal 0075 and v487; the engine and the worker are unchanged). Built
+2026-11-29, not deployed: 0075 has never been applied, and no act below has run on real data.**
+Where it differs from §7, §8 and §10.2 below, this block is what the code does.
+(1) **The rebase target (rebase across names).** The target of a drawing is the current version
+of its part's type; with no type, or a type with no version, the current Base. A drawing on a
+per-part spec keeps today's rule (the current version of its own name). Moving a per-part spec
+onto a type is refused ("… is a per-part spec; moving it to Side panel is M5 (phase 9)"): that is
+M5, with decision 8's set comparison. The carry row names its target (`patch.base`, the version
+pin, the prompt in the page's words, "rebase Base v3 → Side panel v1"); `drawings.render_spec`
+moves only at Keep, with the pins. A Keep onto a new name ends a Keep of a type change (5); each
+of the Keep's writes to the drawing is checked, and a failure is answered (500), never left quiet.
+(2) **The strip.** A patch carried across names loses what the target type now says, rule by
+rule through `legacyToRules`' ids (`stripForType`): an `add_rule` already in the type body with
+equal content, an edge band the type already sets on that edge word. The type is read composed on
+the Base it pins (a Base rule the type neither replaces nor switches `off` is the type's too).
+Everything `legacyToRules`
+does not carry stays on the drawing, and with the part's edges unknown nothing is stripped. The
+Base as target strips nothing. The page says what was stripped under the carry.
+(3) **Behind by effect.** One pure function (`drawingTemplateState`) answers every reader: the
+Drawings tab, the register's Template column, the rail, the release modal. Effect is read from
+the stored preview row of the TARGET version's change, on this drawing, done, whose request
+still matches the drawing on four keys: the version it is on, its issue, its accepted patch's
+sha, its STEP's sha. The change's own three keys (body, Base, type version) are not judged
+again: a saved change no longer moves. A row with sheets identical and equal dimension lists is
+"no difference"; any other row "changes"; no such row (none, stale, failed, skipped, cancelled,
+or a version saved without a sandbox) "not previewed". A type version written by a Base Save's
+fan-out carries the Base change's id, so the Base preview's rows decide for it. Only the
+target's rows count: a drawing on v1 with v3 current reads v3's rows, never v2's.
+(4) **The states and their words** (one code per §7 row; the server returns the code and the
+On words, the page shows them):
+
+| state | when (current issue) | On | tone | act |
+|---|---|---|---|---|
+| `current` | not behind, the part has a type | Side panel v2 | — | — |
+| `draft_behind` | draft, behind within its rule set | v1 · v2 available (· not previewed) | amber on changes, muted otherwise | Rebase |
+| `draft_pending` | draft, a carry onto the target not yet kept (ahead of Type changed: a Rebase from Type changed reads pending) | v1 · v2 pending | — | the bar while it renders (the job waits as `requested`, the tab polls it); Keep / Discard when done; Discard when it failed, timed out or was cancelled |
+| `draft_available_type` | draft, on the Base, the type has a version | Base v3 · Side panel v1 available | amber | Rebase |
+| `type_changed` | on a type the part no longer has, not kept | Type changed | amber | draft: Rebase · Keep; released: New issue |
+| `released_same` | released, behind, no difference | v1 | muted | — |
+| `released_changes` | released, behind, changes | v1 | amber | New issue |
+| `not_previewed` | released, behind, not previewed | v1 · not previewed | muted | Preview the rest (toolbar, (7)) |
+| `no_part_type` | no type, not on a per-part spec, not behind | No part type | amber | — |
+| `per_part` | on a per-part spec | side_panel_left v1 (· v2 available) | muted | Rebase on the rail only when its own name moved |
+| `base_behind` | no type (or a type with no version), on the Base, behind | Base v3 · v4 available | by effect | Rebase (draft) |
+
+Chips: All · Drafts behind (the four draft states above that offer Rebase, Type changed included)
+· Released behind (released_changes, released_same, a released Type changed) · Not previewed
+(every row whose effect is not previewed). A released issue is never rebased; New issue renders
+the next letter on the target. On a type or the Base, a released issue (or a drawing with no
+issue) that is not behind is not listed by Rebase drafts; named by id it says "released". Own settings is the leaf count of the accepted patch (an array its
+length, an object its keys, anything else 1; `v` and `base` not counted), `—` for none.
+(5) **Type changed and its Keep (0075).** Derived, never stored: the drawing is on a type
+version and its part now has another type, or none. Rebase moves it to the new target; **Keep**
+(`keepDrawingType`, drafts only) stores the acknowledgement on the drawing (`type_kept_at`,
+`type_kept_part_type_id`) and a history row "Kept on Side panel v1 after a type change". The Keep
+holds while the part keeps the type it had when kept; a later type change reads Type changed
+again. A drawing on the Base whose part gains a type never reads Type changed: it reads
+"available".
+(6) **Rebase drafts (n).** On a type page and on the Base page (and as a row's Rebase): one
+`rebase` item per draft through the pump, never a released issue. The pump checks the draft
+again (still a draft, same issue, same head patch, target still current, no open job), writes the
+carry, and queues an ORDINARY iterate job on the target (no `template_item_id`, as 0073 requires);
+the item is done once the job exists. The render is a real render of the drawing, in its job
+list and history; if it fails, the carry fails like any iterate. Keep and Discard are the
+surface's own (`acceptDrawingIteration` / `discardDrawingIteration`), offered on the row when the
+render is done. One bar for the run, "Rebasing k of n". Skipped reasons: iteration open, job
+open, released, per-part spec, current. getDrawingTemplate does not count the button's n (its
+return is unchanged, a phase 6 pin): the page counts it from the rows with `drawingStateChips`.
+(7) **Preview the rest.** On the type or Base page, for the current version when it was saved
+through a sandbox: the drawings that read "not previewed" are previewed under that change, and
+no version is made; the version's coverage on History is the Save's and is not rewritten.
+Refused: "v2 is no longer current", "v2 was not saved through a sandbox; nothing to measure it
+against", "Nothing is left to preview". Asked on a Base version, it takes the drawings whose
+target is that version or a type version its Save fanned out (the same change). The button
+stands on the Drawings tab's toolbar beside Rebase drafts while any row is not previewed; one bar,
+"Rendering k of n", follows the tab's not-previewed count, and the tab is read again at the end.
+The phase 6 pin now allows exactly two `requestDrawingTemplatePreview` call sites, each under
+`drBusy`: the sandbox's own Preview and this one.
+(8) **To sandbox, without AI.** On a template-governed drawing of a typed part the Template scope
+reads "Type Side panel" and the card's primary is **To sandbox**: the operations are converted
+by `legacyToRules` (deterministic; the model's selector proposal waits on phase 7, "AI is never
+load-bearing", §3.9), appended to the newest sandbox of the type that came from this drawing, or
+to a new one named after the drawing and started from the type's current version. Nothing is
+written to the drawing: no patch row, no version, no turn update. With one feature marked and
+the issue drawn from the part's current released STEP, a mark and a catch are made; the card
+reads "Takes n here" when the catch is drawn. A different STEP: no mark, "The STEP changed since
+this issue was drawn". Nothing convertible: 422 with what was not carried. Not carried lists every
+op asked that did not become a rule: one the check refused (its reason), a drawing-level one
+("drawing-level; not a rule"), and an entry `legacyToRules` does not read ("not a rule of Side
+panel" for a tolerance, an override, a view or a sheet setting: nothing is written to the drawing). The turn is stored
+with scope `template` as before (D4).
+(9) **Save step 5, not atomic.** After a type Save from a sandbox that came from a drawing, that
+drawing gets the carry onto the saved version (stripped, across names when needed) when it is
+still a draft with no open job and no carry open and its part is of this type; never a drawing on
+a per-part spec ("per-part spec": that is M5). It runs after
+`drawing_template_save`, never inside it: the carry is a proposal, and its failure must not undo
+a Save. The answer says whether it was written and, if not, why.
+(10) **On the drawing surface.** The rail's Spec group reads Part type (a link to the type
+page) · Version (the On words, "v2 available" / "v2 pending" / "Side panel v1 available", Rebase;
+Type changed with Rebase and Keep) · Base · Own settings. The From form reads the rule behind the
+row above its select ("from the bottom edge · Pin pairs, front · type") from the sidecar's
+`level` and `rule`; a row without `level` (multi-part sets, the current Left and Right issues)
+keeps today's form. A type rule that took nothing (or fewer than it must) is listed under
+Unmatched with its name as a link to the rule on the type page. The Render modal names the part's
+type and its version ("Part type Side panel v1"; "Base v3" while the type has none) and sends no
+spec; a part with no type may choose a type there, which gives the part that type, but only once
+the request has passed every check (a refused request leaves the part untyped). CAD Models'
+"Drawing from Rev X" reads the part's type from `listCadModels` (`part_type`). The release
+modal adds muted "not previewed", amber "Type changed" and "No part type"; "template changed
+since" is now said only when the stored effect is "changes". None of them gates a release.
+(11) **Decisions the owner did not give** (each with its reason; the owner may reverse any):
+D1 M4's acceptance restated (below), because the real Side panel v1 is §3.7's rules and differs
+from Right's file (§13 row 9), so "dl equal" cannot hold. D2 the strip is rule-level by
+`legacyToRules` ids, because that is the only defined mapping from patch keys to rules; what is
+not provably said by the type stays on the drawing. D3 per-part specs keep their by-name target
+and per-part → type is refused, because the Base does not reach them and M5 needs decision 8.
+D4 no `type` / `base` turn scope yet; a Type-scope Send stores `template`, because page-side
+turns are phase 7. D5 To sandbox without AI. D6 drafts are toned by effect too, and a released
+issue with no difference counts under Released behind, muted. D7 a rebase item hands over to an
+ordinary iterate job. D8 Preview the rest writes rows under the saved change and leaves the
+coverage. D9 Save step 5 after the database function. D10 the Keep of a type change is two
+columns on `drawings` (0075). D11 Own settings is the leaf count. D12 the From line reuses the
+compare strip's row words. D13 a row's Rebase on the Drawings tab is Rebase drafts of one drawing
+(it renders); the rail's Rebase stays the phase 6 carry (Render · Keep). D14 the cache moves to
+487 for app, styles and viewer together; api.js stays 433.
+(12) **M4, restated.** Side Panel Right (Issue A, Draft) reads "Base v3 · Side panel v1
+available", amber. Rebase; the row reads "Base v3 · Side panel v1 pending", then the bar; Keep.
+Accepted when: Issue A keeps its letter; the pins move (`render_spec` side_panel, the version
+pin Side panel v1); the title block reads "Side panel v1 · Base v3"; the strip's diff words
+equal the stored preview row of Side panel v1 for Right ("231 → 231 · Pin pairs, front: 4 now
+c/c · … 2 tolerances changed"). "dl equal, sheets identical" is NOT expected.
+(13) **Owner's runbook (real data; the owner runs it, nothing in the build ran it).** R0 deploy:
+`supabase db push --remote --yes`, then portal-ai, portal-cellar, portal-api (each
+`supabase functions deploy <name> --no-verify-jwt --use-api --yes`), then merge to main; the
+worker needs no restart. Open Drawing Templates → Side panel → Drawings. Then M4 as restated.
+Proof 10 as restated; proof 13 needs a Save v2 with a real change; proof 17 is To sandbox from
+Right (Right gets no new patch row); proof 18 only on a draft that may be changed (change its
+part's type, see Type changed, try Rebase and Keep, then set the type back); proof 19 a sampled
+Save then Preview the rest (once its button is on the tab, (7)); W5 the first released typed issue behind (muted vs amber, New
+issue). Side Panel Left stays on `side_panel_left` (per-part, muted); M5 is phase 9.
+(14) **What was run** (as of the build, 2026-11-29): the page's own code under node on a
+stand-in DOM, its server SCRIPTED to the build contract's shapes (`tests/phase8-page.test.mjs`);
+the server's actions and pure helpers by their own tests (`tests/phase8-core.test.mjs`,
+`tests/phase8-api.test.mjs`, on the in-memory database). **Not run:** 0075 on any database, any
+act on production, the page in a browser, a rebase render through the real worker, M4 and the
+live proofs above.
+(15) **Deploy order.** `supabase db push` (0075) → portal-ai (the scope gate) → portal-cellar →
+portal-api (`_shared/` changed: all three) → merge to main (v487). No worker restart.
+
 Short names used below: DD = DYNAMIC_DRAWINGS.md, DLG = DRAWING_DIALOGUE.md, UX =
 DRAWINGS_TAB_UX.md. "The engine" is drawset.py with the worker on the Mac.
 
@@ -1574,7 +1723,7 @@ the other.
 | 5 The sandbox draws | the two fixes of §7 (On and live head) and the drawing surface's builders extracted; Render with the working copy; Try on renders; Compare; Bring up | 3 | by hand and by mark, **drawn** | **he can play**: the reference and other parts drawn by his rules, nothing real touched |
 | 6 Decide and Save | `run_preview_job`; the preview table with the No part type group; the Save modal and its checks; who saved; Restore; the title block line; the Base change across types; **one way in** for the Base (the Mac's `flat_panel` read-only, Promote at Template scope closed; decision 8) | 9 | … and **decided as a version** | a version exists only after its effect was rendered; M1-M4 run here; a hand edit on the Mac makes no Base version. **Built 2026-11-28 (0073, v479), not deployed; see "As built in phase 6". M1-M3 are acts on real register data and are the owner's to run; M4 waits for phase 8's rebase target rule; M3 will not read "No difference" on a drawing with c/c rows** |
 | 7 Ask | `proposeDrawingRule`, the census, the guard; `suggestPartTypes` | 2 | **by mark and words** | a mark and a sentence become a rule that holds on the other parts |
-| 8 On the drawing, effectivity | rail lines, scope Type, To sandbox, the rule behind each row; Rebase across names; behind by effect, not previewed, Preview the rest, Type changed, the release fact, Rebase drafts | 5.5 | … and from a drawing | who is on what, by effect |
+| 8 On the drawing, effectivity | rail lines, scope Type, To sandbox, the rule behind each row; Rebase across names; behind by effect, not previewed, Preview the rest, Type changed, the release fact, Rebase drafts | 5.5 | … and from a drawing | who is on what, by effect. **Built 2026-11-29 (0075, v487), not deployed; see "As built in phase 8".** |
 | 9 First types | Side panel's rules (M6), Side Panel Left (M5); Shelf, Back panel, Plinth and Top worked out in the sandbox with the owner; the three side-panel specs retired | 3 | | the model on real parts |
 | | | **66.5** | | |
 
@@ -1930,7 +2079,7 @@ portal-api `index.ts` unless named.
 | reading a STEP and its features: 0.1 s, about 1 s to start the engine | timed on Left Rev B, 2026-11-28 |
 | a pair is dimensioned c/c on a face only when both holes are on one band; a stub exists for the bottom edge only; rows above the view are from an edge only | drawset.py 1188, 1217-1244, 1201-1214 |
 | CTQ's "within" is the height difference | drawset.py 988-1001 |
-| Rebase looks up the target by the pinned name | 8804-8807 |
+| Rebase looks up the target by the pinned name (until phase 8; since phase 8 by the part's type, else the Base, a per-part spec by its own name) | render-job-core `rebaseTarget` (1212 at the phase 8 build), called by portal-api `rebaseDrawingSpec` |
 | the Mac's hand edit becomes version max + 1 and current; the mirror writes every listed template | 8504-8533; 1547-1551; worker.py 344-354 |
 | the catalogue reader overwrites `kind`; version kind CHECK; `author_user_id`, `parent_version_id`, `note`; turn scope CHECK | 1543-1544; 0068:45; 0069:23-33 |
 | the part-history change-type CHECK; the writer swallows a refused row | 0067:6-11; 943-963 |

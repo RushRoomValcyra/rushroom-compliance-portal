@@ -73,3 +73,72 @@ export function makeWorker(call, files) {
     return job;
   };
 }
+
+// ---- Phase 8 (docs/DRAWING_TEMPLATES.md §7; PHASE8 contract §2.3, §3.2) -----
+// The Drawings tab's rows as getDrawingTemplate answers them, one typed drawing
+// in each §2.3 state, for the page test (tests/phase8-page.test.mjs). The shapes
+// are the contract's; the server's own answer is tested by phase8-api.
+const part = (id, name, part_number) => ({ id, name, part_number });
+const row = (o) => ({
+  drawing_id: o.id, drawing_number: o.number, title: o.title ?? o.number, part: o.part, issue: o.issue ?? "A", status: o.status ?? "draft",
+  template_label: o.on_words, state: o.state, tone: o.tone ?? null, on_words: o.on_words, effect: o.effect ?? null,
+  own_settings: o.own ?? 0, candidate: o.candidate ?? null, can_rebase: !!o.can_rebase, rebase_blocked: o.rebase_blocked ?? null,
+  type_name: o.type_name === undefined ? "Side panel" : o.type_name,
+});
+/** The type page of Side panel (current v2, Base v3): every state a typed drawing can be in. */
+export const PHASE8_TYPE_ROWS = [
+  row({ id: "dA", number: "RR-D-A", part: part("cA", "Side Panel A", "RR-10"), state: "current", on_words: "Side panel v2", own: 0 }),
+  row({ id: "dB", number: "RR-D-B", part: part("cB", "Side Panel B", "RR-11"), state: "draft_behind", tone: "warn", effect: "changes", on_words: "v1 · v2 available", can_rebase: true, own: 2 }),
+  row({ id: "dC", number: "RR-D-C", part: part("cC", "Side Panel C", "RR-12"), state: "draft_behind", tone: "muted", effect: "not_previewed", on_words: "v1 · v2 available · not previewed", can_rebase: true }),
+  row({ id: "dD", number: "RR-D-D", part: part("cD", "Side Panel D", "RR-13"), state: "draft_pending", on_words: "v1 · v2 pending",
+    candidate: { job_id: "JD", status: "done", words: "231 → 231 · 2 tolerances changed" } }),
+  row({ id: "dD2", number: "RR-D-D2", part: part("cD2", "Side Panel D2", "RR-14"), state: "draft_pending", on_words: "v1 · v2 pending",
+    candidate: { job_id: "JD2", status: "running", words: null } }),
+  row({ id: "dE", number: "RR-D-E", part: part("cE", "Side Panel Right", "RR-2"), state: "draft_available_type", tone: "warn", effect: "changes", on_words: "Base v3 · Side panel v2 available", can_rebase: true, own: 5 }),
+  row({ id: "dF", number: "RR-D-F", part: part("cF", "Side Panel F", "RR-15"), state: "type_changed", tone: "warn", on_words: "Type changed", can_rebase: true }),
+  row({ id: "dB2", number: "RR-D-B2", part: part("cB2", "Side Panel B2", "RR-16"), state: "draft_behind", tone: "warn", effect: "changes", on_words: "v1 · v2 available", can_rebase: false, rebase_blocked: "job open" }),
+  row({ id: "dG", number: "RR-D-G", part: part("cG", "Side Panel G", "RR-17"), status: "released", state: "released_same", tone: "muted", effect: "no_difference", on_words: "v1" }),
+  row({ id: "dH", number: "RR-D-H", part: part("cH", "Side Panel H", "RR-18"), status: "released", state: "released_changes", tone: "warn", effect: "changes", on_words: "v1" }),
+  row({ id: "dI", number: "RR-D-I", part: part("cI", "Side Panel I", "RR-19"), status: "released", state: "not_previewed", tone: "muted", effect: "not_previewed", on_words: "v1 · not previewed" }),
+  row({ id: "dJ", number: "RR-D-J", part: part("cJ", "Side Panel J", "RR-20"), status: "released", state: "type_changed", tone: "warn", on_words: "Type changed" }),
+  row({ id: "dK", number: "RR-D-K", part: part("c1", "Side Panel Left", "RR-1"), state: "per_part", tone: "muted", on_words: "side_panel_left v1", own: 1 }),
+];
+/** The Base page (Base v4): a Base-on drawing of an untyped part, one with no type, a typed one. */
+export const PHASE8_BASE_ROWS = [
+  row({ id: "dS", number: "RR-D-S", part: part("c3", "Shelf", "RR-3"), state: "base_behind", tone: "muted", effect: "no_difference", on_words: "Base v3 · v4 available", can_rebase: true, type_name: null }),
+  row({ id: "dN", number: "RR-D-N", part: part("cN", "Plinth", "RR-30"), status: "released", state: "no_part_type", tone: "warn", on_words: "No part type", type_name: null }),
+  row({ id: "dE", number: "RR-D-E", part: part("cE", "Side Panel Right", "RR-2"), state: "draft_available_type", tone: "warn", effect: "changes", on_words: "Base v3 · Side panel v2 available", can_rebase: true, own: 5, type_name: "Side panel" }),
+];
+/** The chips over rows, by the contract's §2.3 definitions (the server counts them; this is the page's expectation). */
+export function phase8Chips(rows) {
+  const draft = (r) => r.status === "draft";
+  return {
+    all: rows.length,
+    drafts_behind: rows.filter((r) => draft(r) && ["draft_behind", "draft_available_type", "base_behind", "type_changed"].includes(r.state)).length,
+    released_behind: rows.filter((r) => !draft(r) && ["released_changes", "released_same", "type_changed"].includes(r.state)).length,
+    not_previewed: rows.filter((r) => r.effect === "not_previewed").length,
+  };
+}
+/** getDrawingSpec's phase 8 keys for one drawing (contract §3.2). */
+export function phase8Spec(o = {}) {
+  const ts = o.template_state === undefined ? {
+    state: "draft_available_type", tone: "warn",
+    on: { name: "flat_panel", label: "Base", version: 3, id: "v3" }, target: { name: "side_panel", label: "Side panel", version: 1, id: "tv1" },
+    effect: "changes", type_changed: false, no_part_type: false, candidate: null, can_rebase: true, rebase_blocked: null,
+  } : o.template_state;
+  return {
+    template: o.template ?? { name: "flat_panel", version: 3, kind: "template", origin: "mac", spec_version_id: "v3", current_version: 3, current_version_id: "v3", drift: false, on_versions: {} },
+    template_scope: { open: true, code: null, reason: null },
+    part_type: o.part_type === undefined ? { id: "T1", name: "Side panel", key: "side_panel" } : o.part_type,
+    template_state: ts,
+    base: { version: 3, id: "v3" },
+    own_settings: o.own_settings ?? 2,
+    scope_gate: o.scope_gate ?? { open: true, code: null, reason: null, to: "sandbox", type: { id: "T1", name: "Side panel" } },
+    rule_names: o.rule_names ?? { r_lowerpair: "Lower pair" },
+    pending: o.pending ?? null,
+    latest: o.latest ?? { patch_id: "p2", seq: 1, status: "accepted", patch: {} },
+    head: o.head ?? { patch_id: "p2", seq: 1, status: "accepted", patch: {} },
+    patch: o.patch ?? { patch_id: "p2", seq: 1, status: "accepted", patch: { v: 1, pairs: [{ D: 5, cc: 32 }], datums: { y_from_top_within: 60 } } },
+    history: [],
+  };
+}

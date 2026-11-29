@@ -114,12 +114,17 @@ test("every write runs under drBusy; nothing asks through a browser dialog", () 
     cancelDrawingTemplatePreview: "dtplPvCancel", saveDrawingTemplateChange: "dtplSbSaveModal", restoreDrawingTemplateVersion: "dtplRestoreModal" };
   for (const [action, f] of Object.entries(writes)) {
     const hits = [...app.matchAll(new RegExp(`API\\.post\\(token, "${action}"`, "g"))];
-    assert.equal(hits.length, 1, `${action} is posted from one place`);
-    const src = fn(f);
-    const at = src.indexOf(`"${action}"`);
-    assert.ok(at > 0, `${action} is posted by ${f}`);
-    assert.match(src.slice(Math.max(0, at - 400), at), /await drBusy\(/, `${action} is not under drBusy`);
+    // Phase 8: Preview the rest on the Drawings tab is the one second place (a saved version, not a sandbox).
+    const posters = action === "requestDrawingTemplatePreview" ? [f, "dtplDwRest"] : [f];
+    assert.equal(hits.length, posters.length, `${action} is posted from ${posters.length} place(s)`);
+    for (const g of posters) {
+      const src = fn(g);
+      const at = src.indexOf(`"${action}"`);
+      assert.ok(at > 0, `${action} is posted by ${g}`);
+      assert.match(src.slice(Math.max(0, at - 400), at), /await drBusy\(/, `${action} is not under drBusy in ${g}`);
+    }
   }
+  assert.match(fn("dtplDwRest"), /"requestDrawingTemplatePreview", \{ version_id: T\.versionId, rest: true \}/);
   assert.match(fn("dtplSbDecide"), /"decideDrawingTemplateSandbox", \{ id: S\.id, rev: S\.sb\.rev \}/);
   assert.match(fn("dtplSbReturn"), /"returnDrawingTemplateSandbox", \{ id: S\.id, rev: S\.sb\.rev \}/);
   assert.match(fn("dtplPvRequest"), /"requestDrawingTemplatePreview", \{ id: S\.id, rev: S\.sb\.rev, \.\.\.ask \}/);

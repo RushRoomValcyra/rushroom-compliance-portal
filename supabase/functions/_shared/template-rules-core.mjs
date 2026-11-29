@@ -1307,11 +1307,18 @@ function contentId(v) {
  *     `on: face` also pairs holes in an edge, which the face rule does not;
  *   - every key of a row, and every key of the source, that no rule says.
  * Every op holds against checkRuleOp and applies on emptyRuleBody().
+ * `trace` (phase 8, stripForType): each op and each dropped entry also names
+ * the source entry it was read from (`from`: "pairs[0]", "features[2]",
+ * "datums.y_from_top_within", "edge_band.x_min", a key) and each op its words
+ * (`what`); a row said twice names the rule it repeats (`twice_of`). Without
+ * it the answer is exactly as before.
  */
-export function legacyToRules(src, { sides } = {}) {
+export function legacyToRules(src, { sides, trace = false } = {}) {
   const s = isObj(src) ? src : {};
   const ops = [], dropped = [];
-  const drop = (what, why) => dropped.push({ what: String(what), why: String(why) });
+  let at = null;   // the source entry being read (trace only)
+  const drop = (what, why, extra) => dropped.push({ what: String(what), why: String(why), ...(trace ? { from: at, ...(extra || {}) } : {}) });
+  const push = (op, what) => ops.push(trace ? { ...op, from: at, what: String(what) } : op);
   const wordOf = (side) => (isObj(sides) && BAND_EDGES.includes(sides[side]) ? sides[side] : null);
   const NO_SIDES = "edges not known for this part";
   const others = (keys, known) => keys.filter((k) => !known.includes(k)).length;
@@ -1327,15 +1334,16 @@ export function legacyToRules(src, { sides } = {}) {
   const addRule = (rule, what) => {
     const id = contentId(rule);
     const full = normaliseRule({ id, ...rule });
-    if (!id || seen.has(id)) { if (id) drop(what, "said twice"); return; }
+    if (!id || seen.has(id)) { if (id) drop(what, "said twice", { twice_of: id }); return; }
     if (checkRule(full).length) { drop(what, "not a rule the type can hold"); return; }
     seen.add(id);
-    ops.push({ op: "add_rule", rule: full });
+    push({ op: "add_rule", rule: full }, what);
   };
   const dia = (D) => `Ø${mm(Number(D))}`;
 
   // Pair rows: any hole Ø D in a face, c/c up, pairs, can be.
-  for (const p of Array.isArray(s.pairs) ? s.pairs : []) {
+  for (const [pi, p] of (Array.isArray(s.pairs) ? s.pairs : []).entries()) {
+    at = `pairs[${pi}]`;
     if (!isObj(p) || !isPos(Number(p.D)) || !isPos(Number(p.cc))) { drop("a pair row", "not read"); continue; }
     const what = `${dia(p.D)} c/c ${mm(Number(p.cc))}`;
     // "Two holes about a third" is another thing than "every such pair": a wider rule would be a guess.
@@ -1356,7 +1364,8 @@ export function legacyToRules(src, { sides } = {}) {
   }
 
   // Hole classes: Ø D drilled in a face (along the thickness) or into an edge (else), with the callout name and tolerances.
-  for (const f of Array.isArray(s.features) ? s.features : []) {
+  for (const [fi, f] of (Array.isArray(s.features) ? s.features : []).entries()) {
+    at = `features[${fi}]`;
     if (!isObj(f) || !isPos(Number(f.D))) { drop("a hole class", "not read"); continue; }
     const axis = String(f.axis || "").toLowerCase();
     const what = `${dia(f.D)} holes${str(f.name) ? ` "${str(f.name)}"` : ""}`;
@@ -1397,6 +1406,7 @@ export function legacyToRules(src, { sides } = {}) {
   const datumSide = (k, end) => (frame ? `${frame.ip[k === "x" ? 0 : 1]}_${end}` : null);
   const measureFrom = (w) => (ACROSS_EDGES.includes(w) ? { across: w } : { up: w });
   for (const k of Object.keys(d)) {
+    at = `datums.${k}`;
     if (k === "y_from_top_within") {
       const n = Number(d[k]);
       if (!(n > 0)) continue;
@@ -1425,7 +1435,8 @@ export function legacyToRules(src, { sides } = {}) {
 
   // CTQ rows: a relation in height between two classes, each by its column.
   const colTerm = (c) => (c === "rearmost" ? { t: "column", edge: "rear", rank: 1 } : c === "frontmost" ? { t: "column", edge: "front", rank: 1 } : null);
-  for (const c of Array.isArray(s.ctq) ? s.ctq : []) {
+  for (const [ci, c] of (Array.isArray(s.ctq) ? s.ctq : []).entries()) {
+    at = `ctq[${ci}]`;
     const a = isObj(c) && isObj(c.a) ? c.a : null, b = isObj(c) && isObj(c.b) ? c.b : null;
     const label = str(c && c.label) || RELATION_LABEL;
     if (!a || !b || !isPos(Number(a.D)) || !isPos(Number(b.D)) || !isPos(Number(c.within))) { drop(`${label} row`, "not read"); continue; }
@@ -1446,19 +1457,21 @@ export function legacyToRules(src, { sides } = {}) {
   }
 
   // Edge names: a type names an edge by its word, never by a text of its own.
+  at = "edge_names";
   if (isObj(s.edge_names) && Object.keys(s.edge_names).length) drop("edge names", "an edge is named by its word");
 
   // Edge bands: by model side in a patch, by the edge's word in a type.
   const eb = isObj(s.edge_band) ? s.edge_band : {};
   for (const side of Object.keys(eb).sort()) {
+    at = `edge_band.${side}`;
     const text = str(eb[side]);
     if (!text) continue;
     const what = `edge band ${text}`;
-    if (BAND_EDGES.includes(side)) { ops.push({ op: "set_edge_band", edge: side, text: text.slice(0, NAME_MAX) }); continue; }
+    if (BAND_EDGES.includes(side)) { push({ op: "set_edge_band", edge: side, text: text.slice(0, NAME_MAX) }, what); continue; }
     if (!/^[xyz]_(min|max)$/.test(side) || (frame && side[0] === frame.thickness)) { drop(what, "not on an edge a type names"); continue; }
     const w = wordOf(side);
     if (!w) { drop(what, NO_SIDES); continue; }
-    ops.push({ op: "set_edge_band", edge: w, text: text.slice(0, NAME_MAX) });
+    push({ op: "set_edge_band", edge: w, text: text.slice(0, NAME_MAX) }, what);
   }
 
   // Everything else the source holds: each key that is not a rule above and not the sheet's own bookkeeping is listed.
@@ -1473,6 +1486,7 @@ export function legacyToRules(src, { sides } = {}) {
   let unknown = 0;
   for (const k of Object.keys(s)) {
     if (READ.includes(k) || BOOKKEEPING.includes(k)) continue;
+    at = k;
     const n = sizeOf(s[k]);
     if (!n) continue;
     if (k === "overrides") drop(`${plural(n, "override")} of the drawing`, "stays on the drawing");
@@ -1483,8 +1497,80 @@ export function legacyToRules(src, { sides } = {}) {
     else if (k === "plan") drop(plural(n, "sheet plan setting"), "not read");
     else unknown++;
   }
+  at = null;
   if (unknown) drop(plural(unknown, "other setting"), "not read");
   return { ops, dropped };
+}
+
+/**
+ * stripForType(patch, typeBody, { sides }) → { patch, stripped: [{ path, rule_id, words }] }
+ * (DRAWING_TEMPLATES phase 8, decision D2). When a drawing crosses onto a part
+ * type's rule set, its carried patch loses what the type now says: an entry of
+ * the patch is removed only when legacyToRules reads it, as a whole, into
+ * rules the type already holds — `add_rule` a rule of the same id and equal
+ * content, `set_edge_band` the same band on that edge word — and nothing of the
+ * entry was left unsaid (a dropped part keeps it). Everything else stays: the
+ * drawing's own wins (decision 9), so a strip never changes a sheet by losing an
+ * override. `sides` unknown → nothing is stripped. Pure and idempotent.
+ * `baseBody` (the Base version the type pins): the type is read composed on it,
+ * as describeRuleBody and the engine compose it — a Base rule the type neither
+ * replaces nor switches `off` is a rule the type says too.
+ */
+export function stripForType(patch, typeBody, { sides, baseBody } = {}) {
+  const src = isObj(patch) ? patch : {};
+  const out = clone(src) || {};
+  if (!isObj(patch) || !sidesFromEdges(Object.fromEntries(Object.entries(isObj(sides) ? sides : {}).map(([k, v]) => [v, k])))) return { patch: out, stripped: [] };
+  const read = legacyToRules(src, { sides, trace: true });
+  const body = normaliseRuleBody(typeBody);
+  const off = new Set(isObj(typeBody) && Array.isArray(typeBody.off) ? typeBody.off : []);
+  const inherited = (isObj(baseBody) && Array.isArray(baseBody.rules) ? baseBody.rules : []).filter((r) => isObj(r) && !off.has(r.id));
+  const ruleById = new Map([...inherited.map((r) => [r.id, r]), ...body.rules.filter(isObj).map((r) => [r.id, r])]);
+  const inType = (op) => {
+    if (op.op === "add_rule") {
+      const have = ruleById.get(op.rule.id);
+      return !!have && stableJson(normaliseRule(have)) === stableJson(normaliseRule(op.rule));
+    }
+    if (op.op === "set_edge_band") return isObj(body.edge_band) && body.edge_band[op.edge] === op.text;
+    return false;
+  };
+  const byFrom = new Map();
+  const entry = (from) => { if (!byFrom.has(from)) byFrom.set(from, { ops: [], dropped: [] }); return byFrom.get(from); };
+  for (const op of read.ops) if (op.from) entry(op.from).ops.push(op);
+  for (const d of read.dropped) if (d.from) entry(d.from).dropped.push(d);
+  const said = (from) => {
+    const e = byFrom.get(from);
+    if (!e) return false;
+    // A row said twice is said by the type when the rule it repeats is there; any other drop keeps the row.
+    if (e.dropped.some((d) => !(d.twice_of && ruleById.has(d.twice_of)))) return false;
+    if (!e.ops.length && !e.dropped.length) return false;
+    return e.ops.every(inType);
+  };
+  const strip = [...byFrom.keys()].filter(said);
+  // The y datum decides which edge the far band lies at: it goes only with the band (or when there is none).
+  const keepY = (f) => f === "datums.y" && isObj(src.datums) && src.datums.y_from_top_within !== undefined && !strip.includes("datums.y_from_top_within");
+  const go = strip.filter((f) => !keepY(f));
+  const stripped = [];
+  const arrays = new Map();
+  for (const from of go) {
+    const e = byFrom.get(from);
+    const rule = e.ops.find((o) => o.op === "add_rule");
+    const band = e.ops.find((o) => o.op === "set_edge_band");
+    const twice = e.dropped.find((d) => d.twice_of);
+    stripped.push({
+      path: from, rule_id: rule ? rule.rule.id : twice ? twice.twice_of : null,
+      words: rule ? rule.rule.name : band ? `Edge band on the ${band.edge} edge: ${band.text}` : String(twice ? twice.what : from),
+    });
+    const m = /^(pairs|features|ctq)\[(\d+)\]$/.exec(from);
+    if (m) { if (!arrays.has(m[1])) arrays.set(m[1], []); arrays.get(m[1]).push(Number(m[2])); continue; }
+    const k = /^(datums|edge_band)\.(.+)$/.exec(from);
+    if (k && isObj(out[k[1]])) delete out[k[1]][k[2]];
+  }
+  for (const [key, idx] of arrays) {
+    if (!Array.isArray(out[key])) continue;
+    const gone = new Set(idx);
+    out[key] = out[key].filter((_, i) => !gone.has(i));
+  }
+  return { patch: out, stripped };
 }
 
 /** The model side → edge word of one part, from the `edges` a render's summary

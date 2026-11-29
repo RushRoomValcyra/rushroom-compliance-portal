@@ -61,6 +61,8 @@ function mountPage({ call, dom, timers, dims }) {
     const DR_QUEUE_TOP = 8;
     const token = "t", role = "rushroom";
     let partTypes = [], _dtplLoadedAt = 0, _subTab = "drawing_templates";
+    // Phase 8: the block assigns the navigation hook the drawing surface calls (declared outside the block in app.js).
+    let dtplNavigate = null;
     const drawingTemplatesContentEl = el("div", {});
     document.body.appendChild(drawingTemplatesContentEl);
     // Stand-ins: a bar is its word, a viewer remembers what it was given.

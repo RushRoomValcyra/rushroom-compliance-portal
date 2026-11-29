@@ -89,7 +89,8 @@ test("type page: drawing surface, Parts · Drawings · History, the rail, the re
   assert.match(b, /ref \? "Change" : "Choose"/);
   assert.match(b, /"No versions"/);
   assert.match(b, /retirePartType/);
-  assert.match(app, /\["Number", "Title", "Issue", "Status", "Template"\]/);
+  // Phase 8 (DRAWING_TEMPLATES §7): the Drawings tab's columns replace Number · Title · Issue · Status · Template.
+  assert.match(app, /\["Drawing", "Part", "Issue", "Status", "On", "Own settings"\]/);
   const r = body("dtplShowReference");
   assert.match(r, /getDrawingRenderArtifacts", \{ job_id: item\.job_id \}/);
   assert.match(r, /await drMountSheets\(target, art, \{/);

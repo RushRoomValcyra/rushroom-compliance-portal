@@ -1047,6 +1047,8 @@ details.phase { scroll-margin-top: calc(var(--header-h, 64px) + 3.5rem); } /* cl
 .dtpl-rule-below { grid-column: 2 / -1; color: var(--muted); font-size: var(--fs-xs); }
 .dtpl-rule-acts { display: flex; gap: 0.3rem; justify-content: flex-end; }
 .dtpl-rule-acts .btn-xs { min-height: 24px; padding: 0 0.45rem; }
+/* Phase 8: the Drawings tab's row acts (Rebase, Keep, Discard, New issue): the rule rows' small buttons. */
+.dtpl-dw td .btn-xs { min-height: 24px; padding: 0 0.45rem; }
 .dtpl-count { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .dtpl-count.is-warn { color: var(--amber); }
 .dtpl-base { font-weight: 600; border-bottom: 0; }

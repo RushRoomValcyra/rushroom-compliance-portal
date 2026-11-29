@@ -40,6 +40,7 @@ import {
   insideCeiling, rowsSent, rowsToSend, cutReply, replyReader, threadView, threadSpent,
 } from "../../_shared/ask-thread-core.mjs";
 import { templateScopeGate } from "../../_shared/render-job-core.mjs";
+import { drawingScopeGate } from "../../_shared/render-job-core.mjs";
 import {
   defaultWaitUntil, loadOpenThread, loadThreadById, markDead, closeThread, threadClosedNow, buildMessages, requestChars,
   streamModel, replyPump, failTurn, completeTurn, respond, type TaskResult,
@@ -472,7 +473,15 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
     // One gate with Promote (render-job-core): Template only where it can execute (§4.1 rule 6).
     const { data: cat } = await tdb("drawing_render_specs").select("name, level, portal_owned").eq("name", version.name).maybeSingle();
     const gate = templateScopeGate({ version: { name: version.name, kind: version.kind, base_version_id: version.base_version_id ?? null }, catalogue: cat ?? null });
-    if (!gate.open) return json({ error: gate.reason }, 400);
+    if (!gate.open) {
+      // Phase 8 (S11): a drawing the Base or a type governs, of a typed part, sends its Template
+      // steps To sandbox of that type (drawingScopeGate); any other closed gate refuses as before.
+      const { data: own } = await tdb("drawings").select("id, owner_component_id").eq("id", drawing_id).maybeSingle();
+      const { data: comp } = own?.owner_component_id ? await tdb("bom_components").select("id, part_type_id").eq("id", own.owner_component_id).maybeSingle() : { data: null };
+      const { data: pt } = comp?.part_type_id ? await tdb("part_types").select("id, name").eq("id", comp.part_type_id).maybeSingle() : { data: null };
+      const toSandbox = drawingScopeGate({ version: { name: version.name, kind: version.kind, base_version_id: version.base_version_id ?? null }, catalogue: cat ?? null, partType: pt ?? null });
+      if (toSandbox.to !== "sandbox") return json({ error: gate.reason }, 400);
+    }
   }
 
   // ---- the thread (§3.6) ---------------------------------------------------

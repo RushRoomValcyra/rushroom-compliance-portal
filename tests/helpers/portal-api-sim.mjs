@@ -99,6 +99,9 @@ export function makeDb({ cap = null } = {}) {
         return { data: this.returning ? (this.single ? out[0] ?? null : out) : null, error: null };
       }
       if (this.op === "update") {
+        // A test may make one update answer an error, as supabase-js does (it never throws): db.failWrite(table, patch) → message | null.
+        const forced = typeof db.failWrite === "function" ? db.failWrite(this.table, this.patch) : null;
+        if (forced) return { data: null, error: { message: forced } };
         const hit = rows.filter(match);
         for (const r of hit) {
           const err = unique(this.table, { ...r, ...this.patch }, r);
@@ -125,7 +128,8 @@ export function makeDb({ cap = null } = {}) {
       if (this.single) return out.length > 1 ? { data: null, error: { message: "JSON object requested, multiple (or no) rows returned" } } : { data: out[0] ?? null, error: null };
       return { data: out, error: null, count: out.length };
     }
-    then(res, rej) { try { res(this.run()); } catch (e) { rej(e); } }
+    // The query runs when it is awaited (as before); `.then(fn)` answers a promise, as supabase-js's builder does (phase 8: previewRelease chains one).
+    then(res, rej) { let out; try { out = this.run(); } catch (e) { return Promise.reject(e).then(res, rej); } return Promise.resolve(out).then(res, rej); }
   }
 
   const db = {

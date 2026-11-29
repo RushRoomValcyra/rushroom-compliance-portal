@@ -1568,6 +1568,42 @@ verified":
 | W6 | more than 12 rows in one preview | the time on the button; a 19-minute run left unattended |
 | W7 | Open decision 8 and M5 | Side Panel Left on the type |
 
+### Run on production, 2026-11-29
+
+Run by Claude in the owner's signed-in browser session, 07:30–08:15 CET, worker on the Mac. Read on
+screen unless marked DB (a query) or Mac (the worker log and `specs/`). Nothing was saved: no type has
+a version, the Base still ends at v3.
+
+| # | result | what was seen |
+|---|---|---|
+| 1 | **pass** | Base v3; its lines in words, no YAML or key name. History reads v1 Mac, v2 Mac, v3 **"from a drawing"** (the proof says "portal"; the row's origin is `portal`). Compare v1 → v3: "+ Face sheets bottom band first". "No types" no longer holds: phase 1 seeded seven |
+| 2 | half | DB: two `part_type_changed` rows "none → Side panel" (Right, Left, 2026-11-28 08:37). The supplier half (no change seen, 403) not run: no supplier session |
+| 3 | pass, one part open | The reference (now Side Panel **Right** Rev B) renders; Drawings lists the two real drawings only; every template job carries `template_item_id` and the last-10 list filters on it; Delete on Right Rev B names "Reference of part type Side panel" and offers only Cancel. "The real one taken first": see 8 |
+| 4 | pass, proof text wrong | Sandbox "Live proofs rules", the rules of §3.7 by hand: Takes 8 · 9 · 9 · 4 · 3 · 1 · 2, Base default 19 on Right Rev B; Try on Left the same; a click on rule 4 rings its 4 holes; History (0). **Rule 2 at 37 does not read "found 0"**: rules 1 and 2 then take the same 8 holes, the later wins, and rule 1 reads "loses 8 holes to Shelf supports, front". At a place with no hole (39) and At least 2 it reads "Shelf supports, front: found 0, at least 2". "At least" is set from Add box; typed into Specifics it sets nothing |
+| 5 | pass | The hole 105 / 59: chip "Ø5 · 105 from the front edge · 59 up", the hand row and candidates filled, no AI call. "Ø5 within 100 of the bottom edge, c/c 32 can be": rings on the four holes at 59 / 91 up, Base default 19 → 15; without the place chip it takes 38 and the others lose holes (Base default 7); back to 4. Render PASS: pairs c/c 32 up, "213 rows, 0 differences". Discard proven on three sandboxes: the dialog's counts, state `discarded`, DB: no file left under their render jobs, both drawings untouched |
+| 6 | pass, at Render | The form refuses "shall be" together with an Up from ("c/c up shall be and up from an edge: one or the other"). Shall be c/c 96 → Render PASS; 95 → Render FAIL, "Back panel fixing: c/c 95 not met at 811 up from the bottom edge, 569 from the front edge: 96 to the hole at 715 up … (H18, H17; a finding about the CAD)" and the same at 2163.5. **The catch alone shows no "not met"**: it is a render finding |
+| 7 | pass | With "Live proofs rules" put forward, Decide… on another sandbox is disabled with the title "\"Live proofs rules\" is put forward" |
+| 8 | **not run** | Re-render on a drawing is enabled only with a proposed patch row (`syncRender`); neither side panel had one, and making one means an Apply on a real draft. Needs a drawing with a pending change |
+| 9 | **fails its acceptance; Save held** | "M3 first version", From RR-DWG-202611-X4VLYLQY: the seed carries one rule, "Ø12 c/c 448, in a face" (takes 0), and lists NOT CARRIED "Ø12 c/c 448 in an edge · the rule pairs holes in a face only". Decide: 2 of 2 PASS, Right "231 → 231 · Ø12 c/c 448: takes 0 · 1 tolerance changed · base default 53", Left "233 → 231 · +8 · −10 · 200 moved · 4 → 3 sheets". Not "No difference" (as "As built in phase 6" foresaw). A v1 whose only rule takes nothing is not a sensible first version: **the owner decides what v1 is** |
+| 10, 17, 18 | wait | Phase 8 (rebase target, To sandbox, Type changed) |
+| 11, 13, 14, 19 | wait | The first Save (9) |
+| 12 | wait | Phase 7: the sandbox has no Ask row; `proposeDrawingRule` is not built. A mark is held in the page until a rule uses it (the Discard dialog counts 0 marks for a sandbox showing MARKS (1)) |
+| 15, 22 | not run | Need a second signed-in session; 22's delete step would delete a real drawing |
+| 16 | pass | Base sandbox "Live proof general tolerance" (ISO 2768-m → -f), put forward: "Base · … → v4", rows grouped "Side panel · 1 row" and "No part type · 49 rows". Back to sandbox, Discard. DB: `flat_panel` 1 mac · 2 mac · 3 portal, no version made today. Mac: `specs/flat_panel.yaml` not rewritten (last written 07:42 by proof 20) |
+| 20 | half | Mac: `general` hand-edited to ISO 2768-f; the next registration (07:42:33) logged "flat_panel: change the Base on Drawing Templates; the file is put back" and "flat_panel.yaml <- v3 (portal)"; the edit kept as `.bak`; no new version. The scheduled registration was awaited instead of a restart (the same code path). "A type sandbox still saves" waits for 9; Promote at Template scope not tried |
+| 21 | pass, count differs | Try on Shared Rev B: "failed: cannot tell the inside face: **2 / 2**" (the proof's 40 / 38 was Rev F's), with "Assign Side panel" offered |
+| 23 | pass | File moved aside: 07:47:29 "registered 4 specs"; Base v3 still listed, a sandbox still opens. Put back: 07:52:58 registered 5, unchanged, no new version |
+| 24 | pass, one drawing | The one drawing on the Base (Right, X4VLYLQY): "231 → 231 · Sheet layout differs · PASS"; none reads "No difference". Side Panel Left is on its own spec (SIDE PANEL LEFT v1), so it has no row in a Base preview |
+
+Found on the way:
+- Sandbox "First rules", discarded 2026-11-28 20:19 UTC, before phase 6's file removal was
+  deployed (20:45), still holds its 18 Try-on files under `drawing-templates/items/…`. Every
+  discard since leaves none. Harmless; a one-off clean-up.
+- Left open for the owner: sandboxes "Live proofs rules" (the §3.7 rules, as edited in 4-6) and
+  "M3 first version" (the seed). One of them, or neither, becomes Side panel v1.
+- The Mac's `specs/flat_panel.yaml` now carries the mirror's two header lines (the engine
+  repository shows it modified against HEAD); its content is v3.
+
 ## 14 Decisions
 
 ### Decided

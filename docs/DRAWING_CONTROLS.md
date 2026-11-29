@@ -1,0 +1,319 @@
+# Drawing controls — what a drafter changes in AutoCAD, and what the portal can change
+
+Date: 2026-11-29. Read-only analysis; nothing in either repo was changed to write it.
+
+Engine = `fusion_scripts/` in the VALCYRA Interiors project (`drawset.py`, `door_dwg.py`, `step2d.py`, `catch.py`).
+Portal = this repo: `supabase/functions/_shared/drawing-spec-core.mjs` (called *core*), `template-rules-core.mjs` (*rules*),
+`portal-ai/handlers/drawing-spec.ts` (*prompt*), `tools/drawing-worker/worker.py` (*worker*).
+Line numbers are HEAD unless marked *wt* (working tree). Both repos carry uncommitted House style work, so some *wt* lines sit 20–30 lines off HEAD.
+
+---
+
+## 1. The answer in five lines
+
+1. Almost everything a drafter touches in AutoCAD's DIMSTYLE is either fixed by house rule (correct) or is the House style now **in build** (arrow size, text height, line weights, Base only). The look is not the main gap.
+2. The real gaps are **content on the sheet**: material, board, decor, show face, edge band, grain, Checked/Approved, a DRAFT/SUPERSEDED watermark, notes. A Postęp operator or a goods-in inspector needs these, and today they are absent or blank.
+3. The AutoCAD habits an owner misses most are **move this text, put this dimension elsewhere, tolerance this one hole**. All three can be offered as measured *hints*, never as coordinates or typed values. Today they are "code, not spec".
+4. Six controls are **accepted but do nothing** (detail view and cup section on panels, section captions, edge names and section labels under rules, Base datums). Fix these first: a control that does nothing is worse than no control.
+5. Every Base or type change re-renders all 51 parts, so **effectivity and Rebase (DRAWING_TEMPLATES phase 8)** must come before the Base grows. AutoCAD has no answer to mass change. The portal must have one.
+
+---
+
+## 2. How a change is made today
+
+### The four places a change can live
+
+| Level | Who sets it | How | Reaches |
+|---|---|---|---|
+| **Callout** | the Ask, scope *This callout* | a patch op addressed to one row (`override_dimension`, tolerance ops), core `:104` | one dimension on one drawing |
+| **Drawing** | the Ask, scope *This drawing* | patch ops: views, scale, orient, `y_range`, sheet kinds, `add_pair`, `add_ctq` (core `:94-117`) | one drawing |
+| **Part type** (Template) | Drawing Templates page; the Ask can *promote* some drawing ops to Template | rules: selectors, `measure`, tolerances, edges, edge band (`RULE_OPS`, rules `:58`) — form only, the drawing Ask cannot propose a rule | every part of the type |
+| **Base** | Drawing Templates → Base, and the Mac's `flat_panel` yaml | sheet plan, outline tolerance, `y_from_top_within`; House style **in build** | every type, every part |
+
+Precedence is drawing override > type rule > Base (`DRAWING_TEMPLATES.md:391`).
+The AI never picks the scope. The user picks it with chips (`drawing-spec.ts:124`). A drawing's Ask has no Base scope, by design: "a Base rule reaches every type" (`DRAWING_TEMPLATES.md:1266`). The Base is changed only on the Drawing Templates page and ends in one `drawing_template_save()` (decision 8, phase 6, `:1501`). Base-type asks in a drawing are refused with a pointer: House style asks go to "Drawing Templates → Base → House style" (`drawing-spec.ts:117` *wt*, in build).
+
+### What the prompt can say
+
+Reposition or re-origin one dimension (`pos_x`/`pos_y` from min/max, core `:49`), tolerance a diameter, depth, groove or pocket depth (core `:35-41`), name a hole (`override_dimension dia`, core `:101-104`), add or remove edge views and x-normal sections, change view scale (`SCALES [1,2,5,10,20]`, core `:59`), orientation, sheet split (`y_range`), sheet kinds, add a c/c pair or a CTQ relation between hole groups (core `:106-109`), set datum edges and inside face (core `:97-99`). The `remove_*` ops are in the vocabulary too (core `:96-116`).
+
+### What it refuses, and why
+
+- **A typed value** (`drawing-spec.ts:111`; `BARE_NUMBER`, core `:151`). The drawing must equal the STEP. A drawing that disagrees with its model is the classic source of field failures.
+- **Free notes, hole tables, non-filled arrows** (`drawing-spec.ts:118`). One governed path, one house look.
+- **Tolerance grammar other than ±, +a −b, or ISO 2768 f/m/c/v** (core `:158-163`). No fits, no GD&T (`DYNAMIC_DRAWINGS.md:875`).
+- **Things that are code, not spec** (`drawing-spec.ts:121`): moving a text, suppressing one dimension, a new dimension kind, a dimension between two arbitrary features, a per-hole position tolerance (also `:112`), front/rear edge views, sections with other normals, countersink/cone or slot callouts. The same list names the c/c–CTQ overprint at `face_sheet` right y-stack column 0.
+
+### Verify is the standards checker
+
+AutoCAD's CHECKSTANDARDS checks layer names and styles. Here verify and the mirror read every printed number back and compare it with the STEP (`drawset.py:4403-4404`, `:4680-4685`, `:5123`). That is stronger. It also explains most of the "never" answers below: whatever the prompt can change, verify must still find and read it.
+
+---
+
+## 3. The gap matrix
+
+**Today** codes: `Prompt` (callout, drawing, or promotable to Template) · `Rule` (type rule, form only) · `Base` · `In build` (House style) · `Code` (refused as code, not spec) · `Refused` (house rule) · `Fixed` (hard-coded or derived, no control) · `Not drawn` · `No-op` (accepted, silently does nothing) · `Data` (portal fact, printed).
+**Should live**: Callout · Drawing · Type · Base-HS (Base House style) · Base-Sheet (Base sheet / title block, notes) · Data (portal data, per part or type) · Never.
+**Value** H/M/L, **Effort** S/M/L.
+
+### 3.1 Dimension style (DIMSTYLE)
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| Arrowhead type | DIMBLK | `Fixed` closed filled, `door_dwg.py:47-49`; house rule "filled arrows", `drawing-spec.ts:118` | Never | L — one arrow type is ISO 129-1 practice; ticks are architectural | — |
+| Arrowhead size | DIMASZ | `In build` — HEAD hard-codes `mutation_scale=5` (`door_dwg.py:48`); Base-HS bounds 3–10 | Base-HS | M — legibility on photocopied A3 at Postęp | S. Text boxes are estimated; re-run the layout guard on a dense part |
+| Dimension text height | DIMTXT | `In build` — HEAD `FS=6.2` (`door_dwg.py:25`), `TEXT_H=2.4` (`drawset.py:42`); Base-HS 5–8 pt | Base-HS | M — it also drives how many face bands a part needs | S. `text_len` (`drawset.py:403-404`) grows the boxes, so bigger text can fail composed renders; preview on the densest side panel |
+| Caption, title-block, section-letter, CTQ-label sizes | STYLE heights | `Fixed` `drawset.py:361-375`, 9 pt section letters `:3645`, CTQ label 5.5 `:2888`, captions `door_dwg.py:80-82` | Base-HS v2 | L–M — after House style these stay unchanged and the sheet looks half-restyled | S — extend the contract, not the vocabulary |
+| Line weights visible / thin / hidden | DIMLWD, LWEIGHT | `In build` — HEAD `LV, LT, LH = 0.55, 0.25, 0.3` (`door_dwg.py:24`), `LH=0.25` (`drawset.py:28`) | Base-HS | M — ISO 128 1:2 ratio; the house look | S. Centre lines 0.2 (`door_dwg.py:74`), section marker 0.25 (`drawset.py:3642`), frame 0.9 (`:341`) stay literals |
+| Font | STYLE | `Fixed` Inter, falls back to DejaVu with only a warning (`drawset.py:233-241`); not in the sidecar | Base-HS: record it, fail on fallback; not a prompt | M — a fallback changes glyph widths and therefore the guard result, so two renders of one spec can differ. Polish glyphs needed for Polish words | S to record + fail; M as a choice |
+| Text gap, extension offset/extend | DIMGAP, DIMEXO, DIMEXE | `Fixed` 0.8 / 1.2 / 0.8 (`door_dwg.py:54-64`) | Never | L | — |
+| Baseline spacing | DIMDLI | `Fixed` automatic: `PITCH 6.5`, compressed to `PITCH_MIN 4.5` by the guard (`drawset.py:29-30`, `:2633-2638`) | Never as a number; the guard owns it | M — when it fails the render fails, rather than the stack tightening | see build 9, layout hints |
+| Fixed-length extension lines | DIMFXL | `Not drawn` | Base-HS (optional) | L | M — touches every face sheet |
+| Text placement / alignment | DIMTAD, DIMJUST, DIMTIH | `Fixed` ISO aligned (`drawset.py:198-208`) | Never | L — consistency is the value | — |
+| Fit rule for short spans | DIMATFIT, DIMTMOVE | `Fixed` "text beyond arrow" (`drawset.py:407-408`) | Never as a style; a per-row hint (see 3.2) | M | — |
+| Text mask | DIMTFILL | `Not drawn` | Base-HS switch | L — only helps in dense hatch | S |
+| Precision, zero suppression, round-off | DIMDEC, DIMZIN, DIMRND | `Fixed` rule-based `fmt()`: 0.1, or up to 3 decimals when rounding moves the value more than 0.005; trailing zeros stripped (`drawset.py:326-333`, `door_dwg.py:27-28`) | Never per drawing; the rule beats a fixed DIMDEC | M — "integers only" would print a value that is not the STEP | — |
+| Decimal separator | DIMDSEP | `Fixed` point, from `'%.3f'` (`door_dwg.py:28`) | Data: the recipient's language (see 3.6), not the Base | L–M — Polish and Swedish shops write commas; `.` and `,` mixed with ± is an error source | M — verify parses numbers and `_printed_tol` (`drawset.py:451-465`) and must learn the separator |
+| Units | DIMLUNIT | `Fixed` mm (`drawset.py:379`) | Never | — | — |
+| Alternate units | DIMALT | `Not drawn` | Never | — | — |
+| Measurement scale factor | DIMLFAC | `Not drawn` | Never — prints values unlike the geometry, same intent as "no typed value" (`drawing-spec.ts:111`) | — | — |
+| Count prefix ("4x Ø8") | DIMPOST, prefix | `Fixed` count only on edge/section/detail callouts (`drawset.py:975-1001`, `:3040-3052`, `:3563`); face holes get one callout each (`:2697-2700`) | Base-HS (Words) | M — ISO `Ø8 ↧13` vs "Ø8 depth 13" | M — see Words + Legend |
+| Tolerance display | DIMTOL, DIMLIM, DIMTFAC | `Fixed` inline at full height, `13 +0.3 -0` (`drawset.py:1001`, `:1034`) | Never; keep inline | L — readable, and verify parses it | stacked would need verify work |
+| Child styles (radial, angular) | dimstyle families | `Fixed` one implicit style | Base-HS, if radial/angular ever exist | L | — |
+| Annotative scaling | DIMSCALE, ANNOTATIVE | `Fixed` the engine draws in paper mm | Never — already solved | — | — |
+
+### 3.2 Dimensioning methods and dimension edits
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| Overall L × W + outline tolerance | DIMLINEAR | `Prompt` derived; outline tolerance promotable / Base (`drawset.py:3364-3367`; `flat_panel.yaml:24`) | as today | — | — |
+| Board thickness with tolerance | DIMLINEAR + DIMTOL | `Fixed` printed with an empty tolerance (`drawset.py:3561`, `:3726`); no `thickness` in `TOLERANCE_KINDS` (core `:35-38`) | Data per part/type (board standard: 18 vs 25 mm, MDF vs chipboard) → Type default; Base only as fallback; drawing override | **H** — depths are toleranced +0.3/−0 from a face on a ±0.2–0.3 board. Without a thickness tolerance a breakout cannot be assigned to the board or to the drilling | S — one tolerance kind; verify already reads the row |
+| Baseline from a datum edge | DIMBASELINE | `Fixed` always, y-stack (`drawset.py:2840-2950`) | Base (method) | H — matches the CNC zero | — |
+| Chain / c/c | DIMCONTINUE | `Prompt` `add_pair` (core `:106-107`); `Rule` `measure.cc` (rules `:47-48`); c/c across a face not built (rules `:272`) | as today, plus c/c across in rules | M — hinge and 32 mm system | M |
+| Ordinate | DIMORDINATE | `Not drawn` | Base (`method: baseline \| ordinate`) | **H** for Postęp — one zero and a number at each hole; removes the stack width that drives face banding and guard failures | L — new layout and verify reader. Ask Postęp first |
+| Diameter + depth hole note | DIMDIAMETER + text | `Prompt` derived wording; name via `override_dimension dia` / `set_hole_rule name`; `Rule` `measure.callout` (`drawset.py:975-1043`; core `:101-104`; rules `:263`) | Words on Base-HS; name at callout/type | H — this is the drilling instruction | see Words |
+| Edge round / corner blend / hole-mouth round | DIMRADIUS | `Fixed` printed only on the part sheet as a leader note ("R1 on all four edges…", `drawset.py:4039-4060`), sidecar rows `edge_round`/`corner_round` with empty tolerance (`:4056-4059`); classified in `step2d.py:120-124` | Type/Data: a tolerance kind `edge_round` in `TOLERANCE_KINDS` (core `:35-38`) | **M** — every Rev B panel carries Postęp's R1 since 2026-11-26, and goods-in has no acceptance criterion for it | S — one tolerance kind |
+| Countersink / cone / chamfer | DIMANGULAR, leader | **Worse than `Code`**: a cone or other non-plane, non-cylinder face that is not a classified round lands in `other_faces`, and the render **fails** ("neither plane nor cylinder… handle explicitly", `drawset.py:516-517`). Prompt lists it as code (`drawing-spec.ts:121`); only a counterbore depth tolerance exists (core `:37`) | Type (feature class) | M today, **H** the day back-panel or LED-profile fixings get countersinks: a CAD change will then stop the drawing, not merely leave a feature undrawn | M — catch class + callout + verify |
+| Slot | — | `Code` (`drawing-spec.ts:121`) | Type | L–M | M |
+| Groove width / depth / offset | DIMLINEAR | `Rule` groove tolerances (rules `:52`); `Prompt` tolerances; groove section derived (`drawset.py:3648-3752`) | as today | H — LED line fit; just built (6c93746) | — |
+| Angular, aligned, arc, jogged radius | DIMANGULAR etc. | `Code` — "a new dimension kind" (`drawing-spec.ts:121`) | Type, if parts get them; must stay measured | L on rectangular panels; M with a curved front | M each |
+| Dimension between feature A and B | DIMLINEAR picks | `Code` (`drawing-spec.ts:121`) | Drawing / Type as a *measured relation*, `add_pair` / `add_ctq` generalised | M — the second most missed AutoCAD move | M |
+| Centre marks / crosses | CENTERMARK | `Fixed` face hole = dot `ms 1.2` (`drawset.py:2676`); centre lines only on pockets, section bores, hinge sheet (`:2808`, `:3586-3588`) | Base-HS switch `hole_mark: dot \| cross` | M — an inspector with a rule reads crosses faster on a first-off panel | S |
+| Symmetric to a centre line | DIMLINEAR + CL | `Not drawn` | Type (relation "about centre") | L–M — hinge and handle symmetry on doors | M |
+| Dimension breaks | DIMBREAK | `Not drawn` | Never — layout and guard own it | L | — |
+| Inspection dimension / balloons | DIMINSPECT | `Prompt` CTQ only as a relation between two hole groups (`add_ctq`, core `:108-109`; `drawset.py:1888-1937`) | Base-Sheet numbered balloons from the sidecar; CTQ on a single dimension at type/drawing | **H** — the first-article report and Postęp's check sheet need "#7". The sidecar already holds stable row addresses (`DYNAMIC_DRAWINGS.md:71`) | M — the guard must place balloons |
+| Reference dimension "(…)" | parentheses | `Not drawn` | Drawing / Type flag on a row | M — overall sizes that follow from others are otherwise inspected twice | S–M — verify keeps the row |
+| Not-to-scale (underlined) | text override | `Not drawn` | Never — impossible when every number is measured; give it a refusal line | — | — |
+| Basic (theoretically exact) | DIMTOL basic | `Not drawn` | Comes with GD&T position only | L | — |
+| Text override / typed value | DIMTEDIT, Properties | `Refused` (`drawing-spec.ts:111`; `BARE_NUMBER`, core `:151`) | Never | — the drawing would disagree with the model | — |
+| Move dimension text | grips, DIMTEDIT | `Code` "moving a text" (`drawing-spec.ts:121`) | Callout *hint* (`side: left\|right\|beyond`, `column: n`), never a coordinate | **H** in owner frustration, M in supplier value | M — guard and verify read hint positions from the Recorder |
+| Move dimension line / reorder a stack | grips | `Not drawn` | Never — the engine orders short dims nearest the part | L | — |
+| Flip arrow / oblique extension lines | DIMEDIT | `Not drawn` | Never | L | — |
+| Suppress one dimension | ERASE | `Code` (`drawing-spec.ts:121`) | Drawing — as *relocation* ("on sheet N instead") or *reference*, never deletion | M — completeness checks every STEP feature, so deletion must stay impossible | M |
+| Re-pick one dimension's origin | DIMREASSOCIATE | `Prompt` `override_dimension pos_x\|pos_y from min\|max` (core `:49`, `:104`); thickness datum only in rules (`pos_t`, rules `:258-260`); row kinds `pos_t`/`pos_t_far` exist (core `:44-48`) | Callout, **plus `pos_t`** | M — a type rule can flip an edge bore's depth to the outside face, a drawing cannot | S — add `pos_t` to `POS_OVERRIDE_KINDS` |
+| Tolerance on one dimension | DIMTOL | `Prompt` dia, depth, groove_*, pocket_depth (core `:41`, `:104`) | as today | — | — |
+| Per-hole position tolerance | DIMTOL on position | `Code` — `ptol` per face sheet (`drawing-spec.ts:112`, `:121`); a rule **can** (`TOL_KEYS pos`, rules `:50`) | Callout + Type | **H** — the first thing a hinge or connector supplier asks for. A type can do what a drawing cannot | M — `face_sheet` prints `ptol` per row; verify `_printed_tol` per row |
+| Fit codes (Ø8 H9 dowel) | text | `Refused` by grammar (core `:158-163`) | Type feature class + a closed ISO 286 fit list in the grammar | M — dowel fit is what a fitter feels first | S–M |
+| Threads, threaded inserts | thread note | `Not drawn` (no "thread" or "insert" in `drawset.py`) | Type feature class | M — insert pull-out is a field complaint | M |
+| Space / align dimensions | DIMSPACE, DIMALIGN | `Fixed` automatic | Never | — | — |
+
+### 3.3 Datums and geometric tolerances
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| Datum edges x/y for all holes | UCS / baseline origin | `Prompt` `set_datum` / `set_inside_face` / `set_from_top_rule`, promotable (core `:97-99`); type edges in the form (`app.js:15835`); Base `y_from_top_within`. **`No-op`**: `derive_template` overwrites Base `datums.x/y/inside_face` (`drawset.py:2141-2151`); composed renders reach them only through `as_modelled` edge tests (`catch.py:32-33`, `:92-135`) | Type (edges) + drawing override. Remove or label the dead Base keys | M — a Base field that does nothing is a governance leak | S — doc/UI |
+| Datum feature symbols | GDT datum | `Fixed` drawn on edges rows start from; letters P/Q/R/S (`drawset.py:36`, `:425-439`) | Never as a prompt — derived, so a mark cannot lie | — | — |
+| Datum targets | — | `Not drawn` | Never (until warped glass or stone) | L | — |
+| Feature control frame (position, flatness, perpendicularity) | TOLERANCE | `Not drawn` — grammar is ±, +a −b, ISO 2768 only (core `:158-163`); GD&T out of scope (`DYNAMIC_DRAWINGS.md:875`) | Base-Sheet first: a warp and diagonal requirement line, readable by verify as a number. Later Type: position frame per hole class against P/Q/R | **H** for long panels — on 2269 mm sides warp and diagonal are what goods-in actually measures. Today P/Q/R/S are referenced by nothing | S as a line; L for real frames |
+| ISO 2768-2 H/K/L or a company furniture class | text | `Refused` `RE_ISO [fmcv]` (core `:163`) | Base | M — 2768-1 is written for machined metal; MDF needs a company table | S — grammar + title-block cell |
+
+### 3.4 Annotations, symbols, tables
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| General NOTES block | MTEXT | `Refused` (`drawing-spec.ts:118`, `:121`). `notes()` exists (`door_dwg.py:105-112`) but drawset does not import it (`drawset.py:26`); the hand-made door drawings had one (`door_dwg.py:324-330`) | Base-Sheet: a **closed note library** picked by id, never typed; optional per type | **H** — "sizes are finished incl. band", "no breakout on show face", "drill from inside face", "ISO 13715 edges" have no home | M — printed region + verify reads ids back |
+| Free text / leader note | MTEXT, MLEADER | `Refused` | Never — same governed path as notes | — | — |
+| Edge band | text / block | `Prompt` free text via `set_edge_band` (core `:101`) + `Rule` (rules `:58`); overview only, never on face sheets (`drawset.py:3329-3374`); none on the Base. Band follows its edge on a mirrored part (`:3361`) | Data per part/type: a coded band from a band library (thickness, decor, radius, pre-mill) → printed on overview and face + legend | **H** — 0.8–2 mm per edge; cut-vs-finished size is the classic panel dispute | M — portal table + catch for the finished-size statement |
+| Edge / face names | text | `No-op` legacy `name_edge` (core `:100`) is forced to edge words under rules (`drawset.py:530-532`) | Never under rules — refuse in validation | L | S |
+| Face marking (show face / A) | text | `Prompt` inside face exists (`set_inside_face`); only "VIEW ON <face>" prints (`drawset.py:2977` *wt*) | Data (decor per face) + Base-Sheet print | **H** — drilling from the wrong face is the most expensive panel defect | S–M |
+| Grain / decor direction arrow | block | `Not drawn` | Data (decor `directional`) → automatic arrow | M; H the day a woodgrain variant exists — nesting rotates parts | S–M |
+| Surface finish / colour code | block | `Not drawn` | Data → title block | M | S |
+| Edge condition ISO 13715 | block | `Not drawn` | Base note library | L–M | S |
+| Hidden lines | linetype | `Fixed` always dashed (`drawset.py:480-486`) | Base-HS on/off per view type | L–M | S |
+| Revision cloud / delta | REVCLOUD | `Not drawn` | Data: automatic from the sidecar diff between issues | **H** — today Postęp diffs every Rev by eye | M — per-row sidecar hash exists |
+| Legend | table | `Not drawn` | Base-Sheet, automatic: only symbols and words used ("d = depth") | M — explains house symbols to a new operator | S — comes with Words |
+| Balloons / parts list | MLEADER, TABLE | `Not drawn`; `tables` read only for door sets (`drawset.py:3775`) | Base-Sheet, with multi-part sets | L now | M |
+| Hole table | HOLETABLE | `Refused` (`drawing-spec.ts:118`, `:121`) | Base option: an extra inspection sheet from the sidecar (tag, X, Y, Ø, d, face) | M–H — for 60+ holes it is what inspectors tick. Not the CNC source: Postęp programs from STEP (`ROADMAP.md:15`) | M — verifiable by construction |
+| Hardware reference | blocks, tool palettes | `Not drawn` | Data: BOM child linked to a hole class → "Ø35 for <hinge article>" on the callout and legend; never free text | M–H — ties the drilling pattern to the hardware revision | M |
+| General-tolerance / band / material tables | TABLE | `Not drawn` | Base-Sheet (2768 ranges) / Data (band, board) | L–M | S each |
+
+### 3.5 Views and sheets
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| Edge views x/y min/max | VIEWBASE, projected | `Prompt` add/remove/set (`drawset.py:2167-2174`; core `:111-113`) | as today | — | — |
+| Front / rear edge view | projected view | `Code` (`drawing-spec.ts:121`) | Type | **H** — cam and dowel bores on those edges are now only words in callouts | M–L |
+| Section, normal x | VIEWSECTION | `Prompt` (core `:111`, `normal: ['x']`) | Drawing + Type | — | — |
+| Section, other normals | VIEWSECTION | `Code` (`drawing-spec.ts:121`) | Type ("always a section through Ø35") | M–H | L |
+| Groove section cut position | VIEWSECTION | `Fixed` mid-length (`drawset.py:3743-3745`) | Callout / Type (`at: end \| at hole`) | M — operators check where the groove meets a hole or ends | S–M |
+| Detail view on a panel | VIEWDETAIL | `No-op` accepted (`VIEW_KINDS`, core `:56`), not drawn: `overview_sheet` draws only edge, section, groove_section (`drawset.py:3424-3430` *wt*); detail only on the door `hinge_sheet` (`:3875` *wt*) | Refuse now; build later as Type/Drawing | M — a 2:1 detail ends layout fights in dense top bands | S refuse; M build |
+| Cup section on a panel | VIEWSECTION | `No-op` accepted (core `:56`, `through` required `:136`), read only on `hinge_sheet` (`drawset.py:3876`) | Refuse now; build with section normals | M | S refuse |
+| Section caption | text | `No-op` caption accepted on every kind (core `:110-111`); sections print a hard-coded `'SECTION %s %s'` (`drawset.py:3668`, `:3772` *wt*). Edge views do read it (`:3522` *wt*) | Refuse per view kind in validation | L | S |
+| Section face labels | text | `No-op` under rules: edge words win (`drawset.py:3635`, `:3727`) | Drop `labels` from the vocabulary card | L | S |
+| View scale | VIEWEDIT | `Prompt` `SCALES` (core `:59`) | as today, **plus pin an edge view's scale to its sheet** | M — a differing edge scale distorts thickness (`drawset.py:3412-3422`) | S |
+| View caption scale text | text | `Fixed` derived (`drawset.py:3391-3406`) | Never typed | — | — |
+| Views at type level | — | `Prompt` drawing only: view ids are per part, so they cannot be promoted (core `:130`, OP_LEVEL drawing) | Type, selector-addressed ("section through holes matching rule R") | **H** — 51 parts share one type | M — after rules are proposable and other normals exist |
+| Isometric / auxiliary view | VIEWBASE iso | `Not drawn` | Base-Sheet option: an orientation iso on the overview | M — cuts flip errors on the bed | M |
+| Broken view | break lines | `Prompt` derived per band at `y_range` (`drawset.py:2472`, `:386-401`) | as today | — | — |
+| View placement | MOVE | `Fixed` engine (`drawset.py:3350`, `:3388-3390`) | Never — every text must stay findable by verify | — | — |
+| Hatch pattern / scale | HATCH | `Fixed` `'////'`, density not scale-aware (`door_dwg.py:157`; `drawset.py:245`) | Base-HS (scale-aware); material hatch via Data | L | S |
+| Section marker style | — | `Fixed` (`drawset.py:3639-3645`) | Base-HS v2 | L | S |
+| Sheet split, bands, face order | layouts | `Prompt` `y_range`; `set_sheet_plan` face_order promotable + Base (core `:103`; rules `:758`); bands derived from 245 mm (`drawset.py:2194`) | Type intent: "max N sheets", "split between hole groups" | M | M |
+| Sheet kinds | layouts | `Prompt`; door kinds hard-coded to the M door family (`door_dwg.py:20-22`) | Code (door generalisation) | L | L |
+| Orientation | VIEWROTATE | `Prompt` `orient` (core `:113-114`); `_fits` not re-run (`drawset.py:2119-2125`) | Drawing; re-check fit at validation | L–M | S |
+| Paper size | PAGESETUP | `Fixed` A3 (`drawset.py:336-343`, `:373`). The create modal collects size, scale, projection and uses them nowhere (`ROADMAP.md:116`) | Base-Sheet, only if Postęp asks; remove the dead modal fields now | L; dead fields M as a governance leak | S remove; M A2 |
+| Frame / margins | — | `Fixed` ISO 5457 (`drawset.py:342`) | Never | — | — |
+| Mirror / handed parts | MIRROR, "LH shown" | `Not drawn` as a statement. The engine composes mirror pairs: names survive mirroring (`drawset.py:530-539`), band follows its edge (`:3361`), view on the opposite face (`:3811`); yet Side Panel Left and Right are separate drawings and nothing prints the hand or names the twin | Data: a mirror-pair link → title block "LH; RH = drawing N"; later one drawing for both hands | **H** — wrong hand is scrap on a long side panel | S to print; M for a shared drawing |
+
+### 3.6 Title block, revision, release
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| Title, drawing no., issue, date, set | attributes / fields | `Data` refused in a patch (core `:68`, `:366-368`) | Data, as today | — | — |
+| Owner / designed by | attribute | `Base` the Mac's yaml, no op (`drawset.py:367`, `:377`) | Base-Sheet (portal form) | L | S |
+| Checked / Approved | attributes | `Fixed` printed blank (`drawset.py:381`), though the revision row stores `released_by`/`released_at` (`STATUS_MODEL.md:57`) | Data, from the release | **H** — a released PDF with blank approval fails a supplier's or auditor's first look | S — worker overlay + a portal fact |
+| Status watermark DRAFT / SUPERSEDED | — | `Not drawn` | Data | **H** — a printed Draft must not be machined | S |
+| Plot stamp / controlled copy | PLOTSTAMP, fields | `Not drawn` | Data: QR or short URL to the portal revision + PDF hash | **H** with the watermark — the shop floor can check a paper copy is current | S |
+| CAD source Rev + STEP hash | field | `Data` already printed in the change lines: `"From CAD Rev %s · %s" % (rev, sha8)` plus Template/Base version lines (`tools/drawing-worker/worker.py:549`) | as today | — | — |
+| Change lines / issue "why" | revision text | `Data` overwritten with provenance on every render (`worker.py:549`); max 7 (`drawset.py:351-354`) | Data: add the issue's "why" from the Ask REQUEST line (`drawing-spec.ts:127`) | M | S–M |
+| Revision table (history) | table | `Not drawn` — change lines are never a per-issue history | Data | M | M |
+| Material / board / decor / band | attributes | `Not drawn` — no cells (`drawset.py:345-383`); the old door NOTES had it (`door_dwg.py:325`) | Data per part/type, printed, never typed | **H** — without it the drawing is not a complete make-and-accept instruction | M — portal attributes + cell |
+| Article no. / mass | attributes | `Not drawn` | Data | M–H — Postęp orders and labels by article | S |
+| Scale cell | field | `Fixed` derived | Never typed | — | — |
+| Projection symbol | block | `Fixed` first angle: narrow end left, circles right (`drawset.py:385-387`), ISO 5456-2 — correct | Never (EU) | — | — |
+| Sheet n(N) | field | `Fixed` (`drawset.py:376`) | Words | L | S |
+| Standards line (ISO 128 / 129-1 / 5459) | text | `Not drawn` | Base-Sheet | L–M | S |
+| Language of printed words | — | `Fixed` English literals (`drawset.py:365-383`, `:2977`, `:3668` *wt*) | **Data: the recipient** (a supplier attribute at issue/render time), with decimal separator. Only the term table lives on the Base | **H** for Postęp — "through", "into the Ø", "c/c" carry meaning; numbers travel, words do not. On the Base, a second (Swedish) supplier would force a re-render of all 51 parts | M |
+| STEP-is-master statement | text | `Not drawn` | Base-Sheet line: "STEP is the CNC master; this PDF is the contract" | M — settles which wins in a dispute | S |
+
+### 3.7 Layers, plot, output, workflow
+
+| Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
+|---|---|---|---|---|---|
+| Layers, linetype scale, CTB | LAYER, LTSCALE, CTB | `Fixed` monochrome, literal dashes | Never — PDF-only, black and white | L | — |
+| DXF/DWG for CAM | SAVEAS | `Fixed` PDF + PNG only (`drawset.py:4063`, `:4099`) | Data/output option, only if Postęp asks | L | L |
+| Undo / remove ops | UNDO, ERASE | `Prompt` `remove_*` in the vocabulary (core `:96-116`); only `remove_rule` and type-sandbox undo are UI-only | as today | — | — |
+| Scope choice | — | `Prompt` UI chips; AI never picks (`drawing-spec.ts:124`); no Base scope from a drawing (`DRAWING_TEMPLATES.md:1266`) | as today. A Base Ask exists only on the Drawing Templates Base page (`:1354`) and ends in a Save, never a patch | — | — |
+| Type rules from the Ask | — | `Rule` form only. `RULE_OPS` exist (rules `:58`: add_rule, set_rule, remove_rule, reorder_rules, set_edges, set_edge_band), but the drawing Ask's `SPEC_VOCAB` has none (core `:94-117`) | Type via the Ask — designed as DRAWING_TEMPLATES phase 7 (`proposeDrawingRule`, census, guard; `:1379`, `:1502`), not built (`:1636`) | **H** — the richest model is out of the AI's reach | M–L |
+| Layout guard | — | `Fixed` overlaps are reported, not failed (`drawset.py:4193-4199`); c/c-over-CTQ survives only on the pinned legacy sheet (`proofs/README.md:326-328`; `drawing-spec.ts:121`) | Engine: **fail overlaps on Release**, not on Draft | **H** — an unreadable number on a released sheet | S–M — pinned legacy sheets need re-pinning or an exemption |
+| Standards checker | CHECKSTANDARDS | `Fixed` verify + mirror read values back against the STEP (`drawset.py:4403-4404`, `:4680-4685`, `:5123`) | as today | — stronger than AutoCAD's | — |
+| Mass change / effectivity | none | `Not drawn` — phase 6 (versions, one Save) is live (0073, deployed 2026-11-28, commit 28da5f5); Rebase and "behind by effect" are phase 8 (`:1503`) | Data (phase 8) | **H** — see section 5, step 1 | M |
+| Sheet set index / cover | Sheet Set Manager | `Not drawn` | Data, with multi-part sets: drawings, revisions, status | M | M |
+| Drawing compare / issue note | DWG Compare | `Not drawn` | Data: changed rows from the sidecar diff, as an issue note to Postęp | M–H — same data as revision deltas | M |
+
+### Count by today state
+
+120 controls listed. Fixed (hard-coded or derived, no control): 37 · Not drawn: 35 · Prompt (callout, drawing or promotable): 19 · Code: 8 · Refused: 6 · No-op (accepted, does nothing): 5, plus the Base datums counted under Prompt = 6 · In build: 3 · Data (already printed): 3 · Rule: 2 · Base: 1 · Render fails: 1 (countersink/cone).
+(Rows with two states are counted under the first code in the Today cell.)
+
+---
+
+## 4. What should never be prompt-able per drawing, and why
+
+The principle: **a drawing is a view of the STEP plus a governed house standard.** A prompt may choose *what to show and how strictly to accept it*. It may never choose *what the part is*, or how the house prints.
+
+| Never | Why |
+|---|---|
+| A typed value or text override | The drawing must equal the STEP. The drawing that disagrees with its model is the classic source of field failures. |
+| A measurement scale factor (DIMLFAC) | Prints values unlike the geometry; it is a typed value in disguise. |
+| Not-to-scale dimensions | Impossible when every number is measured. |
+| Typed scale text | Drifts from the real view. |
+| Deleting a dimension without relocation or reference flag | Completeness (every STEP feature dimensioned) must hold. |
+| View or text coordinates | Verify must find every text; a coordinate also breaks on the next CAD rev. Hints (side, column, sheet) are the substitute. |
+| Arrow type, units, alternate units, frame, projection, precision rule | One house standard. A per-drawing variant is noise the shop must decode. |
+| Free notes and leaders | Replaced by the closed note library: the same words every time, readable back by verify. |
+| House look (arrow size, text height, weights) on one drawing | It belongs to the Base House style (**in build**), changed on the Drawing Templates Base page and saved once for all. |
+| Material, band, decor, approval, status | Portal facts. Typing them on a drawing creates a second, unsynchronised source of truth. |
+
+---
+
+## 5. Proposed order of builds
+
+Smallest high-value first, with the dependencies the critic found put in place.
+
+**0. House style — in build.** Arrow size, text height, three line weights; Base only.
+- *Unlocks:* "make the arrows bigger", "thicker outline" on the Drawing Templates Base page.
+- *Risks / close-out:* preview the densest side panel, not a sparse one (text height feeds `text_len` and the guard). Record the font in the sidecar and fail on fallback. Plan v2 (caption, title-block, section-letter sizes; centre crosses; hidden on/off; hatch density) so a restyle is not half-applied. Its release depends on step 1.
+
+**1. Build phase 8 (effectivity and Rebase); phase 6 is already live.**
+- *Unlocks:* any Base or type change after House style can show which released drawings are behind, and reissue them as drafts.
+- *Why first:* House style, Words, notes and title-block cells each touch all 51 drawings. Without it nobody can see what a mass change did. This is the PLM mass-change problem; AutoCAD has no answer, the portal must.
+- *Risk:* none new; it is already designed (`DRAWING_TEMPLATES.md:1503`).
+
+**2. Honesty pass on the vocabulary (S).**
+- *Changes:* refuse `add_view` `detail` and `cup_section` on panels; refuse `caption` per view kind in validation (not only in the prompt); refuse `name_edge` and `set_view labels` on rule-driven drawings; pin an edge view's scale to its sheet; re-check fit on `orient`; remove the dead create-modal fields; mark or remove the dead Base `datums.x/y/inside_face`.
+- *Unlocks:* nothing new to prompt, but every accepted ask now changes the sheet.
+- *Risk:* old patches that carry these ops must be migrated or flagged.
+
+**3. Release facts on paper + Words, with one proof re-pin (S + M).**
+- *Release facts:* Checked/Approved from `released_by`/`released_at`; DRAFT/SUPERSEDED watermark; QR/short URL + PDF hash; article no.; mirror hand and twin; the issue's "why" from the Ask REQUEST line next to provenance; "STEP is the CNC master, PDF the contract". (CAD Rev and STEP hash are already printed, `worker.py:549`.)
+- *Words + Legend:* a term table on the Base (`depth → d` or `↧`, "through", "c/c", `n/N`), an automatic legend listing only what is used, and a language + decimal separator chosen by the **recipient** (supplier) at issue time.
+- *Unlocks:* "use the ISO depth symbol" on the Drawing Templates Base page; Polish drawings to Postęp without touching the Base.
+- *Risks:* verify reads callout text and `_printed_tol` (`drawset.py:451-465`), so the parser must read through the same table; the dimension-list hash must stay word-independent. New release text must stay out of the regions verify reads. Do both together so proofs are re-pinned once.
+
+**4. Tolerance kinds `thickness`, `edge_round`, and `pos_t` override (S).**
+- *Changes:* add both to `TOLERANCE_KINDS` (core `:35-38`), defaults from part/type data (board standard), Base only as fallback; add `pos_t` to `POS_OVERRIDE_KINDS` (core `:49`).
+- *Unlocks:* "board thickness ±0.3", "R1 ±0.3", "measure this edge bore from the outside face".
+- *Risk:* low; verify already reads these rows.
+
+**5. Material, finish, band, hardware as portal data, printed (M).**
+- *Changes:* part/type attributes (board + standard, decor per face, show face, coded band from a band library, directional decor, hardware article per hole class) → title-block cells, band symbols on face sheets, grain arrow, finished-size statement, "Ø35 for <article>".
+- *Unlocks:* prompts against the library only ("band the front edge with EB-12"), never free text. The drawing becomes a complete make-and-accept contract.
+- *Risk:* a new table needs `organization_id` and a `TENANT_TABLES` entry; data entry for 51 parts.
+
+**6. Closed note library (M) — after step 5.**
+- *Changes:* notes picked by id on the Drawing Templates Base page, optionally per type: finished sizes incl. band, no breakout on show face, drill from inside face, ISO 13715 edges, warp ≤ x mm/m and diagonal difference ≤ y as a numeric requirement verify can read. Note ids reference face data, not words.
+- *Unlocks:* "add the deburr note" on the Base page; a home for flatness and squareness before real GD&T.
+- *Why after 5:* "drill from inside face" prints nothing verifiable without show-face data.
+
+**7. Fail overlaps on Release (S–M).**
+- *Unlocks:* the safety net steps 8 and 10 need, since both place new text.
+- *Risk:* pinned legacy sheets need re-pinning or an explicit exemption.
+
+**8. Per-hole position tolerance and layout hints at drawing level (M).**
+- *Changes:* `ptol` per row in `face_sheet`, verify per row; row hints `side`, `column`; relocation ("on sheet N instead") and a reference flag in place of suppression.
+- *Unlocks:* "tighten the hinge-cup position to ±0.2", "put the c/c on the other side", "show this on sheet 2": the three AutoCAD habits owners miss most, without coordinates.
+
+**9. Rules from the Ask — DRAWING_TEMPLATES phase 7 (M–L).**
+- *Unlocks:* type-level tolerances and hole names per hole group, proposed by the AI and previewed by match set (census) across all parts of the type.
+- *Risk:* a rule reaches many parts; the census and guard are the protection. Point to the phase 7 design; do not re-specify it.
+
+**10. Inspection layer (M).**
+- *Changes:* numbered balloons and a characteristic list from the sidecar (with a 100 % / first-off column as data); CTQ on a single dimension; revision deltas and an issue note from the sidecar diff.
+- *Unlocks:* "mark the cam-bore depth as CTQ", "show what changed since Rev A"; a first-article report for Postęp keyed to "#n".
+
+**11. New views (L).**
+- *Changes:* front/rear edge views, sections with y/z normals, panel `cup_section`, groove-section cut position, detail views on panels, optional iso; then selector-addressed views at type level.
+- *Unlocks:* "always a section through the Ø35 cup" across all 51 parts (needs step 9 too); "show that edge", "enlarge this".
+
+**12. Feature classes: countersink/cone, slot, thread/insert, fit codes (M).**
+- *Unlocks:* countersunk fixings no longer fail the render (`drawset.py:516-517`); "Ø8 H9".
+- *Note:* move this ahead of step 8 the day a countersink appears in Postęp's CAD.
+
+**13. Dimensioning method switch (L) — only after asking Postęp.** Base `method: baseline | ordinate`; optional hole-table inspection sheet from the sidecar.
+
+**14. GD&T frames, A2, DXF, sheet-set cover (L, on supplier demand).**
+
+---
+
+## 6. Open questions for the owner
+
+1. **Postęp's inspectors:** do they want ordinate dimensions, a hole table, or numbered balloons? This decides steps 10 and 13, the largest pieces of work.
+2. **Language:** does Postęp want Polish words on the drawing, and comma decimals? If yes, step 3 carries real value now; if no, Words can wait.
+3. **Board tolerance:** what are the agreed thickness tolerances per board (18/25 mm, MDF/chipboard), and who owns that table — the portal or the supplier's spec?
+4. **Panel acceptance:** what warp (mm/m) and diagonal difference do you accept on the 2269 mm sides? A number is needed before the requirement line can be printed and verified.
+5. **Approval:** should Checked and Approved be two people (four-eyes) or one release action printed twice? The revision row today has one `released_by`.
+6. **Handed parts:** keep Left and Right as two drawings with a printed twin reference, or move to one drawing for both hands?
+7. **House style release:** is it acceptable to hold its release until phase 8 can show which released drawings are behind, or should it ship to drafts only first?
+8. **Countersinks:** are countersunk screws planned for the back panel or LED profiles? If yes, step 12 jumps the queue, because today such a part fails to render.
+9. **Note library:** who may add a note to the library — you only, or anyone with Base access? It is a controlled vocabulary and needs an owner.

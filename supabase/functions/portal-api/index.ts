@@ -66,7 +66,7 @@ import {
 } from "../_shared/template-rules-core.mjs";
 import {
   applySpecOps, canonicalJson, canonicalSha, diffDimensionLists, emptyPatch, touchedEntities, validateOps,
-  promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, diffTemplateBodies,
+  promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys,
 } from "../_shared/drawing-spec-core.mjs";
@@ -11471,7 +11471,8 @@ Deno.serve(async (req) => {
     }
     if (!base) return json({ error: "No Base template" }, 404);
     const describe = describeTemplateBody(base.version?.body ?? {});
-    const lines = { title_block: describe.title_block, tolerances: describe.tolerances, sheets: describe.sheets, edges: describe.edges, rules: describe.rules };
+    // The Base's House style (always present; absent = today's defaults), shown after Sheets.
+    const lines = { title_block: describe.title_block, tolerances: describe.tolerances, sheets: describe.sheets, house_style: describeHouseStyle(base.version?.body ?? {}), edges: describe.edges, rules: describe.rules };
     // History (§6): the versions of this rule set, newest first; current = the highest number.
     const sets = await loadRuleSets(tdb);
     const typeSet = isBase ? null : sets.types.get(part_type.id) ?? null;

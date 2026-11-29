@@ -340,7 +340,7 @@ test("the page, run: Decide, the preview, Save, the saved type, an edit after a 
   noBtn("Render");
   assert.deepEqual(host.querySelectorAll(".sheet-tab").map(text), ["Rules (0)"], "Rules only");
   const pane = host.querySelector(".dtpl-pane");
-  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Face sheets top band first bottom band first Edges Front edge as modelled ✎ /);
+  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden Set Edges Front edge as modelled ✎ /);
   assert.doesNotMatch(text(host.querySelector(".drawing-rail")), /Marks|Catch|Verdict/);
   // One tolerance line set: label outside its box, Set live only when the value moved.
   const dts = pane.querySelectorAll("dt");
@@ -731,4 +731,63 @@ test("Preview again sends what the ticks hold, never an older sample", async () 
   const sent = asked.filter(([a]) => a === "requestDrawingTemplatePreview").at(-1)[1];
   assert.deepEqual([sent.id, sent.rev, "only" in sent, "rest" in sent], ["S1", 4, false, false], "every row: no two-row sample from two runs ago");
   P.dtplStop();
+});
+
+test("the page, run: the Base sandbox's House style row — one Set, the ops in an order that holds, the shared words on a refusal, the Base page's line",
+  { skip: !canRunTs && "this node cannot import .ts files" }, async () => {
+  const { db, T, files, now } = makeDb();
+  const call = await loadPortalApi(db, { role: "rushroom", uid: "u1", email: "mq@rushroom.se", org: ORG });
+  await seed({ T, now });
+  const dom = makeDom();
+  const timers = makeTimers();
+  const { text, find } = dom;
+  const P = mountPage({ call, dom, timers, dims: () => [] });
+  const host = P.host;
+  const ok = async (action, body) => { const r = await call(action, body); assert.equal(r.status, 200, `${action}: ${r.status} ${r.error}`); return r; };
+  // The Base page: the line after Sheets, read only, the defaults while the Base has no style.
+  await P.dtplOpenBase(); await P.settle();
+  assert.match(text(host.querySelector(".dtpl-lines")), /Sheets .* House style arrow 5 · text 6\.2 pt · lines 0\.55 \/ 0\.25 \/ 0\.25 pt Edges /);
+  const bs = (await ok("createDrawingTemplateSandbox", { base: true, name: "house style" })).sandbox;
+  await P.dtplOpenSandbox(bs.id); await P.settle();
+  const row = () => host.querySelector(".dtpl-style");
+  const boxes = () => row().querySelectorAll("input");
+  const set = () => find(row(), "button", "Set")[0];
+  const type = async (values) => { const b = boxes(); for (const [i, v] of Object.entries(values)) { b[i].value = v; await b[i].fire("input"); } };
+  // One row: labels outside the boxes, the effective values, Set off until a box moves.
+  assert.equal(text(row()), "Arrow Text Visible Thin Hidden Set");
+  assert.deepEqual(boxes().map((b) => b.value), ["5", "6.2", "0.55", "0.25", "0.25"]);
+  assert.equal(set().disabled, true);
+  await type({ 0: "5.0" });
+  assert.equal(set().disabled, true, "the same number is no change");
+  await type({ 0: "x" });
+  assert.equal(set().disabled, true, "a box that is not a number");
+  for (const v of ["0x8", "1e1", "8e0", "0b11", ".8", "8."]) {
+    await type({ 0: v });
+    assert.equal(set().disabled, true, `${v}: decimal digits only, as the box shows them`);
+  }
+  await type({ 0: "7,5" });
+  assert.equal(set().disabled, false, "a decimal comma reads as a point");
+  // Arrow 8 and a heavier outline with heavier thin lines: one Set, one apply, the outline first.
+  await type({ 0: "8", 2: "1", 3: "0.5" });
+  assert.equal(set().disabled, false);
+  const mark = P.seen.calls.length;
+  await set().click(); await P.settle();
+  assert.deepEqual(P.seen.calls.slice(mark).filter((c) => c === "applyDrawingTemplateOps"), ["applyDrawingTemplateOps"], "one apply");
+  assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8, line_thin: 0.5, line_visible: 1 });
+  assert.match(text(host.querySelector(".drawing-rail")), /Change \(3\) House style: Visible 0\.55 → 1 × House style: Arrow 5 → 8 × House style: Thin 0\.25 → 0\.5 ×/);
+  assert.deepEqual(boxes().map((b) => b.value), ["8", "6.2", "1", "0.5", "0.25"], "the row shows the sandbox's values");
+  // A lighter outline with lighter thin lines: the thin lines first, so each step holds.
+  await type({ 2: "0.4", 3: "0.3" });
+  await set().click(); await P.settle();
+  assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8, line_thin: 0.3, line_visible: 0.4 });
+  // Out of bounds: the server's shared words where an apply's error shows; nothing moves.
+  await type({ 0: "12" });
+  await set().click(); await P.settle();
+  assert.match(text(host), /style: arrow 12 is outside 3–10 pt/);
+  assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8, line_thin: 0.3, line_visible: 0.4 });
+  assert.ok(P.seen.bars.some((b) => b.label === "Set"), "the Set button carries a progress bar");
+  // Back to the defaults by value: the style key goes.
+  await type({ 0: "5", 2: "0.55", 3: "0.25" });
+  await set().click(); await P.settle();
+  assert.equal(P.sandbox().sb.body.style, undefined);
 });

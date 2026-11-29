@@ -1,0 +1,35 @@
+{
+  "defaults": {"arrow": 5, "text": 6.2, "line_visible": 0.55, "line_thin": 0.25, "line_hidden": 0.25},
+  "bounds": {
+    "arrow": {"min": 3, "max": 10, "decimals": 1, "unit": "pt"},
+    "line_hidden": {"min": 0.13, "max": 0.5, "decimals": 2, "unit": "pt"},
+    "line_thin": {"min": 0.13, "max": 0.5, "decimals": 2, "unit": "pt"},
+    "line_visible": {"min": 0.35, "max": 1.0, "decimals": 2, "unit": "pt"},
+    "text": {"min": 5.0, "max": 8.0, "decimals": 1, "unit": "pt"}
+  },
+  "accepted": [
+    {"style": null, "canonical": null, "effective": {"arrow": 5, "line_hidden": 0.25, "line_thin": 0.25, "line_visible": 0.55, "text": 6.2}, "words": "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt"},
+    {"style": {}, "canonical": null, "effective": {"arrow": 5, "line_hidden": 0.25, "line_thin": 0.25, "line_visible": 0.55, "text": 6.2}, "words": "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt"},
+    {"style": {"arrow": 5, "line_hidden": 0.25, "line_thin": 0.25, "line_visible": 0.55, "text": 6.2}, "canonical": null, "effective": {"arrow": 5, "line_hidden": 0.25, "line_thin": 0.25, "line_visible": 0.55, "text": 6.2}, "words": "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt"},
+    {"style": {"arrow": 8}, "canonical": {"arrow": 8}, "effective": {"arrow": 8, "line_hidden": 0.25, "line_thin": 0.25, "line_visible": 0.55, "text": 6.2}, "words": "House style · arrow 8 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt"},
+    {"style": {"text": 7.5}, "canonical": {"text": 7.5}, "effective": {"arrow": 5, "line_hidden": 0.25, "line_thin": 0.25, "line_visible": 0.55, "text": 7.5}, "words": "House style · arrow 5 · text 7.5 pt · lines 0.55 / 0.25 / 0.25 pt"},
+    {"style": {"line_hidden": 0.35, "line_thin": 0.35, "line_visible": 0.7}, "canonical": {"line_hidden": 0.35, "line_thin": 0.35, "line_visible": 0.7}, "effective": {"arrow": 5, "line_hidden": 0.35, "line_thin": 0.35, "line_visible": 0.7, "text": 6.2}, "words": "House style · arrow 5 · text 6.2 pt · lines 0.7 / 0.35 / 0.35 pt"},
+    {"style": {"arrow": 3, "line_hidden": 0.13, "line_thin": 0.13, "line_visible": 0.35, "text": 5}, "canonical": {"arrow": 3, "line_hidden": 0.13, "line_thin": 0.13, "line_visible": 0.35, "text": 5}, "effective": {"arrow": 3, "line_hidden": 0.13, "line_thin": 0.13, "line_visible": 0.35, "text": 5}, "words": "House style · arrow 3 · text 5 pt · lines 0.35 / 0.13 / 0.13 pt"},
+    {"style": {"arrow": 10, "line_hidden": 0.5, "line_thin": 0.5, "line_visible": 1, "text": 8}, "canonical": {"arrow": 10, "line_hidden": 0.5, "line_thin": 0.5, "line_visible": 1, "text": 8}, "effective": {"arrow": 10, "line_hidden": 0.5, "line_thin": 0.5, "line_visible": 1, "text": 8}, "words": "House style · arrow 10 · text 8 pt · lines 1 / 0.5 / 0.5 pt"}
+  ],
+  "refused": [
+    {"style": [], "error": "style: not an object", "engine": true},
+    {"style": {"colour": 1}, "error": "style: unknown key colour", "engine": true},
+    {"style": {"arrow": "8"}, "error": "style: arrow must be a number", "engine": true},
+    {"style": {"arrow": true}, "error": "style: arrow must be a number", "engine": true},
+    {"style": {"arrow": 8.25}, "error": "style: arrow takes at most 1 decimals", "engine": true},
+    {"style": {"arrow": 12}, "error": "style: arrow 12 is outside 3–10 pt", "engine": true},
+    {"style": {"text": 4.9}, "error": "style: text 4.9 is outside 5–8 pt", "engine": true},
+    {"style": {"line_thin": 0.6}, "error": "style: line_thin 0.6 is outside 0.13–0.5 pt", "engine": true},
+    {"style": {"line_thin": 0.4, "line_visible": 0.35}, "error": "style: line_thin must not be heavier than line_visible", "engine": true},
+    {"style": {"line_hidden": 0.4, "line_visible": 0.35}, "error": "style: line_hidden must not be heavier than line_visible", "engine": true},
+    {"style": {"arrow": 1e16}, "error": "style: arrow 10000000000000000 is outside 3–10 pt", "engine": true},
+    {"style": {"arrow": -0.0}, "error": "style: arrow 0 is outside 3–10 pt", "engine": true},
+    {"style": {"arrow": 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}, "error": "style: arrow must be a number", "engine": true}
+  ]
+}

@@ -14798,6 +14798,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("dt", {}, "Title block"), el("dd", {}, L.title_block || "—"),
         el("dt", {}, "Tolerances"), el("dd", {}, L.tolerances || "—"),
         el("dt", {}, "Sheets"), el("dd", {}, L.sheets || "—"),
+        el("dt", {}, "House style"), el("dd", {}, L.house_style ? String(L.house_style).replace(/^House style · /, "") : "—"),
         el("dt", {}, "Edges"), el("dd", {}, L.edges || "—"),
         el("dt", {}, `Rules (${rules.length})`), el("dd", {}, rules.length ? rules.map((r) => el("div", {}, r)) : "No rules."),
       ]);
@@ -15364,6 +15365,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       p.append(
         S.opSlot,
         ...(S.isBase ? dtplSbBaseLines(S) : []),
+        ...(S.isBase ? dtplSbBaseStyle(S) : []),
         el("h4", { class: "drawing-rail-h" }, "Edges"),
         dtplEdgesRows(lines, reads, () => dtplSbEdgesForm(S, edgeSlot)),
         edgeSlot,
@@ -16984,6 +16986,43 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         rows.push(el("dt", {}, "Face sheets"), el("dd", { class: "dtpl-edge-dd" }, sel));
       }
       return [el("h4", { class: "drawing-rail-h" }, "Lines"), el("dl", { class: "drawing-meta dtpl-lines dtpl-edges", style: "align-items:center" }, rows)];
+    }
+
+    // ---- A Base sandbox: the House style (§5.6, DRAWING_TEMPLATES.md) ----
+    // One row: Arrow · Text · Visible · Thin · Hidden (pt, effective values), one Set.
+    // All or nothing: one set_house_style per changed box in one apply, ordered so each
+    // step keeps thin and hidden no heavier than visible.
+    function dtplSbBaseStyle(S) {
+      const SC = specCore();
+      if (!SC || !SC.effectiveHouseStyle) return [];
+      const now = SC.effectiveHouseStyle((S.sb.body || {}).style);
+      const order = ["arrow", "text", "line_visible", "line_thin", "line_hidden"];
+      const num = (v) => { const t = String(v).trim().replace(",", "."); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null; };
+      const boxes = order.map((k) => {
+        const box = dtplInput(SC.HOUSE_STYLE_WORDS[k], String(now[k]));
+        box.style.width = "3.5rem";
+        return [k, box];
+      });
+      const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
+      const changed = () => boxes.filter(([k, box]) => box.value.trim() !== String(now[k]) && num(box.value) !== now[k]);
+      const sync = () => { const c = changed(); set.disabled = !c.length || c.some(([, box]) => num(box.value) === null); };
+      const go = () => {
+        if (set.disabled) return;
+        const c = changed().map(([k, box]) => ({ op: "set_house_style", key: k, value: num(box.value), reason: "" }));
+        const vis = c.find((o) => o.key === "line_visible");
+        const rest = c.filter((o) => o !== vis);
+        const ops = !vis ? rest : vis.value >= now.line_visible ? [vis, ...rest] : [...rest, vis];
+        dtplSbApply(S, ops, { btn: set });
+      };
+      set.onclick = go;
+      for (const [, box] of boxes) {
+        box.addEventListener("input", sync);
+        box.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      }
+      return [
+        el("h4", { class: "drawing-rail-h" }, "House style"),
+        el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(SC.HOUSE_STYLE_WORDS[k], box)), set]),
+      ];
     }
 
     // ---- History: Proof and Restore (§6) ----

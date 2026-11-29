@@ -52,7 +52,7 @@ export const FACE_ORDERS = ["top_down", "bottom_up"];
 export const LEVELS = ["callout", "drawing", "template"];
 /** Why a proposal refuses an ask, and where the change actually lives (DYNAMIC_DRAWINGS §5.2, DRAWING_DIALOGUE §7). */
 export const REFUSAL_CATEGORIES = ["needs_code", "house_style", "value_in_spec", "not_in_step", "ambiguous", "relation", "scope"];
-export const LIVES_IN = ["drawset.py", "step2d.py", "door_dwg.py", "STEP", "house_rule", "portal"];
+export const LIVES_IN = ["drawset.py", "step2d.py", "door_dwg.py", "STEP", "house_rule", "portal", "base_house_style"];
 export const VIEW_KINDS = ["edge", "section", "groove_section", "detail", "cup_section"];
 export const SHEET_KINDS = ["overview", "face", "door_overview", "hinge_sheet", "part_sheet"];
 /** House scales. 2:1 and 5:1 are the integers 2 and 5 (drawset prints n:1 when S ≥ 1 on a detail). */
@@ -1099,8 +1099,93 @@ export const FACE_ORDER_WORDS = Object.freeze({ bottom_up: "bottom band first", 
 /** Keys a body carries that are per-render facts or later-phase content; they
  *  are neither described nor counted as "other settings". */
 const TEMPLATE_META_KEYS = Object.freeze(["date", "issue", "group", "title", "set_name", "template", "parts", "change", "ctq", "pairs", "features"]);
-/** Keys the phrases describe (plan only through face_order). */
-const DESCRIBED_KEYS = Object.freeze(["owner", "designed_by", "tolerances", "plan"]);
+/** Keys the phrases describe (plan only through face_order; style per key). */
+const DESCRIBED_KEYS = Object.freeze(["owner", "designed_by", "tolerances", "plan", "style"]);
+
+// ---------------------------------------------------------------------------
+// House style on the Base (HOUSE_STYLE contract §1, docs/DRAWING_TEMPLATES.md
+// "House style"): arrow size, text size and three line weights, in pt, the
+// engine's own units. Absent = every default = today's drawings, exactly. Only
+// the Base body carries it (set_house_style in a Base sandbox); a part type and
+// a drawing's patch never do. The words below are shared with the engine
+// (tests/fixtures/house-style-contract.json) and must not drift.
+// ---------------------------------------------------------------------------
+export const HOUSE_STYLE_KEYS = Object.freeze(["arrow", "line_hidden", "line_thin", "line_visible", "text"]);
+export const HOUSE_STYLE_DEFAULTS = Object.freeze({ arrow: 5, text: 6.2, line_visible: 0.55, line_thin: 0.25, line_hidden: 0.25 });
+export const HOUSE_STYLE_BOUNDS = Object.freeze({
+  arrow: Object.freeze({ min: 3, max: 10, decimals: 1, unit: "pt" }),
+  text: Object.freeze({ min: 5.0, max: 8.0, decimals: 1, unit: "pt" }),
+  line_visible: Object.freeze({ min: 0.35, max: 1.0, decimals: 2, unit: "pt" }),
+  line_thin: Object.freeze({ min: 0.13, max: 0.5, decimals: 2, unit: "pt" }),
+  line_hidden: Object.freeze({ min: 0.13, max: 0.5, decimals: 2, unit: "pt" }),
+});
+export const HOUSE_STYLE_WORDS = Object.freeze({ arrow: "Arrow", text: "Text", line_visible: "Visible", line_thin: "Thin", line_hidden: "Hidden" });
+
+/** Digits after the point of a number as JS writes it ("8.25" → 2, "1e-7" → 7). */
+function decimalsOf(v) {
+  const s = String(v);
+  const m = s.match(/^-?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i);
+  if (!m) return Infinity;
+  const frac = m[2] ? m[2].length : 0;
+  const exp = m[3] ? Number(m[3]) : 0;
+  return Math.max(0, frac - exp);
+}
+
+/** validateHouseStyle(obj) → { ok: true, error: null } | { ok: false, error: <§1.4 words> }.
+ *  null / undefined = absent = ok. Order: object → each key sorted (unknown → number →
+ *  decimals → bounds) → relations on the effective values. The first error wins. */
+export function validateHouseStyle(obj) {
+  if (obj === null || obj === undefined) return { ok: true, error: null };
+  if (!isObj(obj)) return { ok: false, error: "style: not an object" };
+  for (const k of Object.keys(obj).sort()) {
+    if (!HOUSE_STYLE_KEYS.includes(k)) return { ok: false, error: `style: unknown key ${k}` };
+    const v = obj[k];
+    if (!isNum(v)) return { ok: false, error: `style: ${k} must be a number` };
+    const b = HOUSE_STYLE_BOUNDS[k];
+    if (decimalsOf(v) > b.decimals) return { ok: false, error: `style: ${k} takes at most ${b.decimals} decimals` };
+    if (v < b.min || v > b.max) return { ok: false, error: `style: ${k} ${String(v)} is outside ${String(b.min)}\u2013${String(b.max)} pt` };
+  }
+  const e = effectiveHouseStyle(obj);
+  if (e.line_thin > e.line_visible) return { ok: false, error: "style: line_thin must not be heavier than line_visible" };
+  if (e.line_hidden > e.line_visible) return { ok: false, error: "style: line_hidden must not be heavier than line_visible" };
+  return { ok: true, error: null };
+}
+
+/** effectiveHouseStyle(obj) → all five keys, the defaults filled in (a key that is not a number reads as its default). */
+export function effectiveHouseStyle(obj) {
+  const src = isObj(obj) ? obj : {};
+  const out = {};
+  for (const k of Object.keys(HOUSE_STYLE_DEFAULTS)) out[k] = isNum(src[k]) ? src[k] : HOUSE_STYLE_DEFAULTS[k];
+  return out;
+}
+
+/** canonicalHouseStyle(obj) → the keys whose value differs from the default, sorted; null when none is left. */
+export function canonicalHouseStyle(obj) {
+  const e = effectiveHouseStyle(obj);
+  const out = {};
+  for (const k of HOUSE_STYLE_KEYS) if (e[k] !== HOUSE_STYLE_DEFAULTS[k]) out[k] = e[k];
+  return Object.keys(out).length ? out : null;
+}
+
+/** "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt" (effective values). */
+export function houseStyleWords(obj) {
+  const e = effectiveHouseStyle(obj);
+  return `House style · arrow ${String(e.arrow)} · text ${String(e.text)} pt · lines ${String(e.line_visible)} / ${String(e.line_thin)} / ${String(e.line_hidden)} pt`;
+}
+
+/** The Base page's House style line for a body (its Lines tab, after Sheets). Kept apart from
+ *  describeTemplateBody so that function's five lines stay as pinned. */
+export function describeHouseStyle(body) {
+  return houseStyleWords(isObj(body) ? body.style : null);
+}
+
+/** One line per key whose effective value differs: "House style: Arrow 5 → 8". Absent ↔ all-defaults: none. */
+export function diffHouseStyle(fromStyle, toStyle) {
+  const a = effectiveHouseStyle(fromStyle), b = effectiveHouseStyle(toStyle);
+  const lines = [];
+  for (const k of Object.keys(HOUSE_STYLE_DEFAULTS)) if (a[k] !== b[k]) lines.push(`House style: ${HOUSE_STYLE_WORDS[k]} ${String(a[k])} \u2192 ${String(b[k])}`);
+  return lines;
+}
 
 /** The keys of a rule body (a type's, and the Base's own rules): worded per rule by
  *  diffRuleBodies in template-rules-core.mjs, so diffTemplateBodies skips them. */
@@ -1133,7 +1218,9 @@ function templatePhrases(body) {
   sheets.push({ subject: "Views and scales per part", value: "" });
   // Phase 1: the edges are today's derivation for every body (§3.1 defaults).
   const edges = [{ subject: "Front edge", value: "as modelled" }, { subject: "Inside face", value: "most blind holes" }];
-  return { title_block, tolerances, sheets, edges };
+  // Always present: the effective house style (absent = today's defaults).
+  const house_style = [{ subject: "House style", value: houseStyleWords(b.style).slice("House style · ".length) }];
+  return { title_block, tolerances, sheets, edges, house_style };
 }
 const phraseText = (p) => (p.value ? `${p.subject} ${p.value}` : p.subject);
 const joinPhrases = (list) => list.map(phraseText).join(" · ");
@@ -1168,6 +1255,8 @@ export function diffTemplateBodies(fromBody, toBody) {
   }
   for (const p of from) if (!toBy.has(p.subject)) lines.push(`− ${phraseText(p)}`);
   const a = isObj(fromBody) ? fromBody : {}, b = isObj(toBody) ? toBody : {};
+  // The house style per key, on effective values: absent and all-defaults read the same.
+  lines.push(...diffHouseStyle(a.style, b.style));
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   let other = 0;
   for (const k of keys) {

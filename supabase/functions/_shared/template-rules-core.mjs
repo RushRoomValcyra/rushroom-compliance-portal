@@ -13,6 +13,7 @@
 
 import {
   parseTolerance, promoteTemplate, diffTemplateBodies, diffDimensionLists, describeRowKind, describeAt, atEquals, POS_SWAP,
+  HOUSE_STYLE_KEYS, HOUSE_STYLE_DEFAULTS, validateHouseStyle, canonicalHouseStyle, effectiveHouseStyle,
 } from "./drawing-spec-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -755,6 +756,10 @@ export function renderRuleNotes(summary, rules, caught) {
  *  a tolerance line and the face-sheet order. Every other key of the Base body
  *  is the Mac's own and no operation here writes it. */
 export const BASE_SPEC_OPS = Object.freeze(["set_tolerance", "set_sheet_plan"]);
+/** The Base's House style (HOUSE_STYLE contract §4.3): one key per operation,
+ *  {op: "set_house_style", key, value: <number> | null, reason}; null = back to the
+ *  default. Kept apart from BASE_SPEC_OPS: it never goes through promoteTemplate. */
+export const BASE_STYLE_OPS = Object.freeze(["set_house_style"]);
 const NOT_A_BASE_CHANGE = "Not a change the Base takes";
 /** Which key of a body a rule operation writes. */
 const RULE_OP_KEY = Object.freeze({
@@ -788,6 +793,19 @@ function applyBaseOp(body, op) {
       return { error: why ? String(why) : NOT_A_BASE_CHANGE };
     }
     return { body: pro.body };
+  }
+  if (isObj(op) && BASE_STYLE_OPS.includes(op.op)) {
+    const key = op.key;
+    if (typeof key !== "string" || !HOUSE_STYLE_KEYS.includes(key)) return { error: `style: unknown key ${String(key)}` };
+    const value = op.value === null || op.value === undefined ? HOUSE_STYLE_DEFAULTS[key] : op.value;
+    const style = { ...effectiveHouseStyle(src.style), [key]: value };
+    const v = validateHouseStyle(style);
+    if (!v.ok) return { error: v.error };
+    // Only the style key moves; every other key stays as stored, byte for byte. All defaults = no key.
+    const out = clone(src);
+    const canon = canonicalHouseStyle(style);
+    if (canon) out.style = canon; else delete out.style;
+    return { body: out };
   }
   return { error: NOT_A_BASE_CHANGE };
 }
@@ -846,6 +864,10 @@ export function replayBaseOps(startBody, ops, oldStartBody = null) {
     if (old && isObj(op) && op.op === "set_tolerance") {
       const a = (isObj(old.tolerances) ? old.tolerances : {})[op.kind], b = (isObj(startBody.tolerances) ? startBody.tolerances : {})[op.kind];
       if (stableJson(a) !== stableJson(b)) { block(ALSO); return; }
+    }
+    if (old && isObj(op) && op.op === "set_house_style" && HOUSE_STYLE_KEYS.includes(op.key)) {
+      // A House style key the newer Base changed as well conflicts, as a tolerance line does.
+      if (effectiveHouseStyle(old.style)[op.key] !== effectiveHouseStyle(startBody.style)[op.key]) { block(ALSO); return; }
     }
     if (old && isObj(op) && op.op === "set_sheet_plan") {
       const a = (isObj(old.plan) ? old.plan : {}).face_order, b = (isObj(startBody.plan) ? startBody.plan : {}).face_order;

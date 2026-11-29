@@ -8,8 +8,8 @@ draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185); gro
 2026-11-29 in fusion_scripts (uncommitted) and in the portal core and rule editor (v483), not deployed. Phase 5 (the
 sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is live (0072, v478). Phase 6 (Decide
 and Save: the preview, Save, versions for types, History with Proof and Restore, a change to the Base, one
-way in, the title block line) is built 2026-11-28 in the portal and the worker (0073, v479), not yet
-deployed; phases 7-9 are not built.** It
+way in, the title block line) is live (0073, v479, deployed 2026-11-28); phases 7-9 are not built. House style on the Base (arrow, text and three line weights, §5.6):
+built, not deployed (2026-11-29).** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -236,7 +236,8 @@ Decide. Compare is `compareTemplateVersions`: the Base's lines, a line per pair,
 relation of today's form added or removed, and one line per rule and key.
 (7) **A change to the Base.** A Base sandbox (`level = 'base'`, no part type) holds the WHOLE
 Base body, never normalised. Its operations: the rule and edge operations, and of the spec
-operations only a tolerance line and the face-sheet order; every other key of the body is kept
+operations only a tolerance line and the face-sheet order, and the House style
+(`set_house_style`, one key per operation, §5.6); every other key of the body is kept
 byte for byte. It has no Render, Try on, Compare or catch: its drawing is its preview. The
 preview is grouped by type with a line each, then No part type; Save writes the Base's next
 version and, in the same function call, the next version of every type that has one, its body
@@ -1143,6 +1144,49 @@ Why one act: every pin holds one version id, and a type version names its Base, 
 floats; and the Base is the house standard. Its cost is waiting time on a serial worker (51
 drawings is about 19 minutes), which is what the sample and decision 7b are for.
 
+### 5.6 House style
+
+The Base carries the house's drawing style as one optional top-level key, `style`, in pt (the
+engine's own units: a conversion from mm would recompute floats and move every pinned sheet):
+
+| key | words | default (today, exactly) | min | max | decimals |
+|---|---|---|---|---|---|
+| `arrow` | Arrow (the arrow head scale; head 0.4 × arrow pt long) | 5 | 3 | 10 | 1 |
+| `text` | Text (dimension, leader and note text) | 6.2 | 5.0 | 8.0 | 1 |
+| `line_visible` | Visible (outlines) | 0.55 | 0.35 | 1.0 | 2 |
+| `line_thin` | Thin (dimension, extension, leader and arrow lines) | 0.25 | 0.13 | 0.5 | 2 |
+| `line_hidden` | Hidden | 0.25 | 0.13 | 0.5 | 2 |
+
+Thin and Hidden may not be heavier than Visible (the line hierarchy the style exists for).
+**Canonical form**: the portal stores only the keys that differ from the default, sorted; with
+none left the key is removed, so absent and all-defaults are the same style, "back to 5" gives a
+body equal to the previous version and Save answers "No change". The words of every check are
+shared with the engine (`tests/fixtures/house-style-contract.json`, the engine keeps a
+byte-identical copy at `proofs/types/house_style_contract.json`).
+
+It is set only in a Base sandbox: the **House style** row in the Rules pane, after Lines (Arrow · Text · Visible · Thin ·
+Hidden, one Set; one `set_house_style` per changed box, all or nothing), then Decide → preview →
+Save, so every change is a Base version. A part type body and a drawing's patch never carry it;
+the engine refuses it there by name. No AI proposal sets it: at callout and drawing scope an ask
+about arrows, text size or line weights is refused `house_style`, lives in `base_house_style`
+("Drawing Templates → Base → House style"). The Base page shows it read only on Lines, after
+Sheets; History, Compare and the CHANGE list say "House style: Arrow 5 → 8".
+
+**It reaches what the Base reaches**, the same reach as the general tolerance: every drawing
+composed on the Base, at its next rebase or issue letter (an issue pins its Base version).
+Per-part-spec drawings keep the defaults until they move onto a type. Title block, captions,
+tables, hatch, dash patterns, centre lines and the datum letter stay house constants: their sizes
+are tied to fixed layout formulas and the preview's title-block mask. Larger text moves layout
+(text width, text height, callout line pitch); the layout guard refuses a sheet it no longer
+fits, by name, never with text off the sheet. Under a non-default style the guard runs on every
+render on the Base, a drawing with no part type included (otherwise it runs on composed renders
+only), so an untyped drawing whose sheet already ran past the frame at today's style fails by name
+too once the Base carries a style.
+
+**Proof pins.** A Base Save with a non-default style is mirrored into the engine's
+`specs/flat_panel.yaml`, and every `flat_panel` proof case then moves its PNG shas (dl unchanged).
+Re-pinning them after such a Save is the owner's decision, never a build agent's.
+
 ## 6 History, compare, Restore
 
 Per rule set, copying `openHistory()`: Version · Base · Origin · By · Saved · Request · Proof ·
@@ -1371,6 +1415,7 @@ what changes is where they go when the engineer chooses a wider scope:
 | `set_hole_rule`, `add_pair`, `add_ctq` and their removals | a rule | a rule (the standard hole names) |
 | `set_tolerance` | the type's override of a Base line | the line |
 | `set_sheet_plan` | — | the plan |
+| `set_house_style` (not a drawing operation; Base only, §5.6) | — (refused: not a type key) | the House style |
 
 `TEMPLATE_KEYS` loses `datums`. A patch keeps its edge names and band keyed by model side
 (`x_min` …), which is safe there because a patch is tied to one CAD revision; the engine finds

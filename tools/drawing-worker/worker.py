@@ -552,8 +552,13 @@ def build_temp_spec(spec: dict, step_path: str, title_block: dict, cad_sha256: s
     return out
 
 
+# the engine files every render runs: drawset.py imports door_dwg.py (the drawing primitives) and house_style.py
+# (the Base's House style, which sets door_dwg's and drawset's globals), so an edit to either draws differently
+RENDER_FILES = ("drawset.py", "door_dwg.py", "house_style.py", "specs")
+
+
 def drawset_version(cfg: dict, also: tuple = ()) -> str:
-    """git short hash (+ "-dirty" when drawset.py or specs/ differ from HEAD) when the drawset folder is itself a repo, else drawset.py's mtime.
+    """git short hash (+ "-dirty" when a RENDER_FILES file differs from HEAD) when the drawset folder is itself a repo, else drawset.py's mtime.
     also: further engine files a job ran (features / catch: catch.py, step2d.py), checked for -dirty too."""
     d = cfg["drawset_dir"]
     try:
@@ -562,7 +567,7 @@ def drawset_version(cfg: dict, also: tuple = ()) -> str:
         lines = r.stdout.strip().splitlines()
         if r.returncode == 0 and len(lines) == 2 and os.path.realpath(lines[0]) == os.path.realpath(d):
             # uncommitted renderer code draws differently from HEAD: say so, or an issue traces to the wrong renderer
-            st = subprocess.run(["git", "-C", d, "status", "--porcelain", "--", "drawset.py", "specs"] + list(also),
+            st = subprocess.run(["git", "-C", d, "status", "--porcelain", "--"] + list(RENDER_FILES) + list(also),
                                 capture_output=True, text=True, timeout=10)
             dirty = st.returncode != 0 or bool(st.stdout.strip())
             return "git " + lines[1] + ("-dirty" if dirty else "")

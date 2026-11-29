@@ -189,10 +189,10 @@ test("v2 carries the operations of the parts inside a stocked pre-assembly", () 
   assert.deepEqual(root.operations, [panelDrill], "the panel inside is still drilled for the order");
 });
 
-test("the resolver action answers v1 and v2 and loads operations only for v2", () => {
+test("the resolver action answers v1, v2 and v3 and loads operations only from v2", () => {
   const api = read("supabase/functions/portal-api/index.ts");
-  assert.ok(api.includes("![1, 2].includes(body.contract_version)"), "resolver must accept contract_version 1 and 2");
-  assert.ok(/if \(contractVersion === 2\) \{[\s\S]*?preAssemblyEligibility[\s\S]*?component_routing_steps[\s\S]*?\.is\("family_id", null\)/.test(api),
+  assert.ok(api.includes("![1, 2, 3].includes(body.contract_version)"), "resolver must accept contract_version 1, 2 and 3");
+  assert.ok(/if \(contractVersion >= 2\) \{[\s\S]*?preAssemblyEligibility[\s\S]*?component_routing_steps[\s\S]*?\.is\("family_id", null\)/.test(api),
     "v2 must use the pre-assembly eligibility and the component's own operations");
   assert.ok(api.includes("contractVersion, preAssemblyIds, operationsByComponent"), "v2 inputs must reach the resolver core");
   assert.ok(api.includes("condition: op.variant_condition ?? null") && api.includes("drawing: op.drawing_id ?"), "v2 operations carry their condition and drawing");

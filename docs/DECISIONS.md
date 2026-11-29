@@ -1661,3 +1661,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/functions/_shared/template-rules-core.mjs`, `fusion_scripts/catch.py`, `docs/DRAWING_TEMPLATES.md`.
 
 ---
+
+## 2026-11-29 — Order Operations gets a unit cost per planner BOM entry (resolver contract v3)
+
+**Decision:** `resolvePlannerBom` v3 sends one `unit_cost` per BOM entry — amount in minor units of the currency Order Operations asks for, the currency and `actual`/`estimated` — computed exactly as the BOM cost view computes it (`cost-math.mjs`: landed cost; an assembly kept as one line is the sum of its children; actual before estimate; today's rates). Nothing else of a cost leaves this portal: no supplier, quote, evidence, transport or customs detail. Costs still never reach the supplier page.
+
+**Why:** Mathias (2026-11-29): the BOM now carries costs, and each order Order Operations builds should show its COGS. Order Operations keeps the figure with its BOM snapshot, so an order's COGS stays as it was when its BOM was resolved. The portal owns costs and rates, so it converts; Order Operations does no currency arithmetic. This replaces the earlier rule that costs never reach Order Operations, which `listSupplierArticles` (contract v1, supplier prices for purchase orders) had already relaxed without a decision of its own.
+
+**Consequences:** `tests/cost-api.test.mjs` now guards the narrower rule: the resolver core does no cost work, and a v3 unit cost carries only `amount_minor`, `currency` and `kind`. A part without a cost or a rate gives `null`, which Order Operations shows as incomplete COGS rather than a wrong figure. A change to `landed()` or the roll-up changes the COGS of BOMs resolved afterwards, never of earlier ones.
+
+**Files changed:** `supabase/functions/_shared/bom-entry-costs-core.mjs`, `supabase/functions/_shared/planner-resolver-core.mjs`, `supabase/functions/portal-api/index.ts`, `supabase/functions/portal-api/handlers/costs.ts`, `docs/PLANNER_MAPPINGS.md`, `tests/bom-entry-costs.test.mjs`, `tests/planner-resolver.test.mjs`, `tests/cost-api.test.mjs`.
+
+---

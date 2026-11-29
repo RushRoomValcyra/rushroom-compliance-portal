@@ -8,9 +8,11 @@
 // as one unit; it carries the operations of every part inside it, since a side
 // panel taken from the shelf as its Prepared panel is still drilled for the
 // order. Each operation names the part it is done on. v1 answers stay exactly
-// as before.
+// as before. Contract v3 (Order Operations' item 0076) is v2 plus a unit cost on
+// each BOM entry, which portal-api adds (bom-entry-costs-core.mjs); the graph is
+// walked exactly as for v2.
 export function resolvePlannerGraph({ requirements, mappings, components, edges, maxDepth, maxExpansions, contractVersion = 1, preAssemblyIds = new Set(), operationsByComponent = new Map() }) {
-  const v2 = contractVersion === 2;
+  const v2 = contractVersion >= 2;
   const mappingBySource = new Map(mappings.map((row) => [`${row.source_type}:${row.source_key}`, row]));
   const componentById = new Map(components.map((row) => [row.id, row]));
   const children = new Map();
@@ -105,7 +107,7 @@ export function resolvePlannerGraph({ requirements, mappings, components, edges,
         ? "needs_mapping"
         : "failed";
   return {
-    contract_version: v2 ? 2 : 1,
+    contract_version: v2 ? contractVersion : 1,
     status,
     resolved_at: null,
     mapping_evidence: { records },

@@ -31,6 +31,7 @@ import { RUSHROOM_ORG_ID, TENANT_TABLES, makeTdb, membershipRoleFor } from "../_
 import { usagePeriod, buildComplianceGraph, loadClassificationItems, coverageForDirective, LIFECYCLE_PHASES, COMPLIANCE_SCOPES, isUuid } from "../_shared/domain.ts";
 import { startTimer } from "../_shared/timing.ts";
 import { resolvePlannerGraph } from "../_shared/planner-resolver-core.mjs";
+import { bomEntryUnitCosts, componentsBelow, COST_CURRENCIES, latestRates } from "../_shared/bom-entry-costs-core.mjs";
 import { ARTICLE_LOOKUP_MAX_LENGTH, exactIlikePattern, matchArticle, normaliseArticleNumber } from "../_shared/article-lookup-core.mjs";
 import { supplierArticles } from "../_shared/supplier-articles-core.mjs";
 import { articleOf, canBeEligibleType, expandAssemblyInputs, preAssemblyEligibility } from "../_shared/assembly-inputs-core.mjs";
@@ -3674,15 +3675,19 @@ Deno.serve(async (req) => {
   if (action === "resolvePlannerBom") {
     const refusal = operationsServiceRefusal(req, "Planner BOM resolver is not configured");
     if (refusal) return refusal;
-    const allowedKeys = new Set(["action", "contract_version", "requirements", "include_assembly_tree"]);
+    const allowedKeys = new Set(["action", "contract_version", "requirements", "include_assembly_tree", "cost_currency"]);
     if (Object.keys(body).some((key) => !allowedKeys.has(key))) return json({ error: "Resolver accepts only contract_version and derived requirements" }, 400);
     if (body.include_assembly_tree !== undefined && typeof body.include_assembly_tree !== "boolean") return json({ error: "include_assembly_tree must be a boolean when provided" }, 400);
     // v2 (Order Operations' item 0039): operations on each node, and stocked
-    // pre-assemblies kept whole. v1 is answered exactly as before.
-    if (![1, 2].includes(body.contract_version) || !Array.isArray(body.requirements) || body.requirements.length === 0 || body.requirements.length > PLANNER_RESOLVER_MAX_REQUIREMENTS) {
-      return json({ error: `contract_version 1 or 2 and between 1 and ${PLANNER_RESOLVER_MAX_REQUIREMENTS} requirements are required` }, 400);
+    // pre-assemblies kept whole. v3 (its item 0076): v2 plus each BOM entry's
+    // unit cost in cost_currency. v1 is answered exactly as before.
+    if (![1, 2, 3].includes(body.contract_version) || !Array.isArray(body.requirements) || body.requirements.length === 0 || body.requirements.length > PLANNER_RESOLVER_MAX_REQUIREMENTS) {
+      return json({ error: `contract_version 1, 2 or 3 and between 1 and ${PLANNER_RESOLVER_MAX_REQUIREMENTS} requirements are required` }, 400);
     }
     const contractVersion = body.contract_version;
+    if (contractVersion === 3 ? !COST_CURRENCIES.includes(body.cost_currency) : body.cost_currency !== undefined) {
+      return json({ error: `contract_version 3 needs cost_currency (${COST_CURRENCIES.join(", ")}); earlier versions take none` }, 400);
+    }
 
     const requirements: Array<{ source_type: string; source_key: string; quantity: number }> = [];
     const seenRequirements = new Set<string>();
@@ -3711,7 +3716,7 @@ Deno.serve(async (req) => {
 
     let preAssemblyIds = new Set<string>();
     const operationsByComponent = new Map<string, unknown[]>();
-    if (contractVersion === 2) {
+    if (contractVersion >= 2) {
       preAssemblyIds = new Set(preAssemblyEligibility({ components: componentRes.data || [], edges: edgeRes.data || [] }).keys());
       const opsRes = await resolverTdb("component_routing_steps")
         .select("id, component_id, step_number, operation_type, stage, instruction_text, variant_condition, drawing_id")
@@ -3738,6 +3743,23 @@ Deno.serve(async (req) => {
       contractVersion, preAssemblyIds, operationsByComponent,
     });
     const { assembly_tree, ...response } = resolution;
+    if (contractVersion === 3) {
+      // Unit cost per entry, as the BOM cost view computes it, at today's rates.
+      const today = new Date().toISOString().slice(0, 10);
+      const costed = componentsBelow(response.bom_entries, edgeRes.data || []);
+      const [costRes, rateRes] = await Promise.all([
+        costed.length
+          ? resolverTdb("component_costs").select("component_id, kind, unit_cost, unit_currency, transport_pct, customs_pct").in("component_id", costed)
+          : Promise.resolve({ data: [], error: null }),
+        resolverTdb("currency_rates").select("currency, valid_on, rate_to_sek").lte("valid_on", today),
+      ]);
+      if (costRes.error || rateRes.error) return json({ error: "PIM cost data is unavailable" }, 502);
+      const unitCosts = bomEntryUnitCosts({
+        entries: response.bom_entries, edges: edgeRes.data || [], costs: costRes.data || [],
+        rates: latestRates(rateRes.data || [], today), currency: body.cost_currency, maxDepth: PLANNER_RESOLVER_MAX_DEPTH,
+      });
+      response.bom_entries = response.bom_entries.map((entry: any) => ({ ...entry, unit_cost: unitCosts.get(entry.pim_component_id) ?? null }));
+    }
     return json({
       ...response,
       ...(body.include_assembly_tree ? { assembly_tree } : {}),

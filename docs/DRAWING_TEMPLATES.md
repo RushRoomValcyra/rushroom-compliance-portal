@@ -1571,8 +1571,8 @@ verified":
 ### Run on production, 2026-11-29
 
 Run by Claude in the owner's signed-in browser session, 07:30–08:15 CET, worker on the Mac. Read on
-screen unless marked DB (a query) or Mac (the worker log and `specs/`). Nothing was saved: no type has
-a version, the Base still ends at v3.
+screen unless marked DB (a query) or Mac (the worker log and `specs/`). One thing was saved, on the
+owner's word at 09:16: Side panel v1 (see 9). The Base still ends at v3.
 
 | # | result | what was seen |
 |---|---|---|
@@ -1584,13 +1584,13 @@ a version, the Base still ends at v3.
 | 6 | pass, at Render | The form refuses "shall be" together with an Up from ("c/c up shall be and up from an edge: one or the other"). Shall be c/c 96 → Render PASS; 95 → Render FAIL, "Back panel fixing: c/c 95 not met at 811 up from the bottom edge, 569 from the front edge: 96 to the hole at 715 up … (H18, H17; a finding about the CAD)" and the same at 2163.5. **The catch alone shows no "not met"**: it is a render finding |
 | 7 | pass | With "Live proofs rules" put forward, Decide… on another sandbox is disabled with the title "\"Live proofs rules\" is put forward" |
 | 8 | **not run** | Re-render on a drawing is enabled only with a proposed patch row (`syncRender`); neither side panel had one, and making one means an Apply on a real draft. Needs a drawing with a pending change |
-| 9 | **fails its acceptance; Save held** | "M3 first version", From RR-DWG-202611-X4VLYLQY: the seed carries one rule, "Ø12 c/c 448, in a face" (takes 0), and lists NOT CARRIED "Ø12 c/c 448 in an edge · the rule pairs holes in a face only". Decide: 2 of 2 PASS, Right "231 → 231 · Ø12 c/c 448: takes 0 · 1 tolerance changed · base default 53", Left "233 → 231 · +8 · −10 · 200 moved · 4 → 3 sheets". Not "No difference" (as "As built in phase 6" foresaw). A v1 whose only rule takes nothing is not a sensible first version: **the owner decides what v1 is** |
+| 9 | **fails its acceptance; Save held** | "M3 first version", From RR-DWG-202611-X4VLYLQY: the seed carries one rule, "Ø12 c/c 448, in a face" (takes 0), and lists NOT CARRIED "Ø12 c/c 448 in an edge · the rule pairs holes in a face only". Decide: 2 of 2 PASS, Right "231 → 231 · Ø12 c/c 448: takes 0 · 1 tolerance changed · base default 53", Left "233 → 231 · +8 · −10 · 200 moved · 4 → 3 sheets". Not "No difference" (as "As built in phase 6" foresaw). A v1 whose only rule takes nothing is not a sensible first version, so the owner chose: **v1 is §3.7's rules**, and the seed sandbox stays unsaved. **Saved 09:16**: "Side panel rules §3.7" brought back to §3.7 rules 1-7 exactly (rule 4 can be, up from the bottom edge; at least 2 on 1-4; Ø +0.05 -0 on 6; "foot bore", depth +1 -0 on 7; proof 5's extra "Lower pair" removed): Takes 8 · 9 · 9 · 4 · 3 · 1 · 2, Base default 19. Rules 8 (CTQ, a relation) and 9 (the groove) cannot be entered from the rule form, so v1 lacks them. Decide: 2 of 2 PASS; Right "231 → 231 · Pin pairs, front: 4 now c/c · Shelf supports, rear: 9 now from the rear edge · Back panel fixing: 4 now from the rear edge · Back panel fixing: 2 now c/c · Top fixing: 3 now from the top edge · 2 tolerances changed · base default 19"; Left "233 → 231 · 7 tolerances changed · 2 values changed · +2 · −4 · 189 moved · 4 → 3 sheets" (it leaves its own spec). Save dialog: Previewed 2 of 2, 2 PASS, Drafts 2 · v1 available, Released 0. History: v1 · Base v3 · Drawing Templates · By mathias@valcyra.com · Proof 2 of 2. DB: `side_panel` v1, kind template, pins Base v3, coverage 2 of 2 not sampled, the sandbox `saved`; Base versions 1-3 only; neither drawing has a new patch, job or revision. Mac: the next two registrations (09:19:13, 09:24:13) registered the same 5 specs; no `side_panel.yaml` in `specs/`; DB: no catalogue row after v1 |
 | 10, 17, 18 | wait | Phase 8 (rebase target, To sandbox, Type changed) |
-| 11, 13, 14, 19 | wait | The first Save (9) |
+| 11, 13, 14, 19 | not run | Possible now that v1 exists; each makes a further version, so they wait for the owner's word |
 | 12 | wait | Phase 7: the sandbox has no Ask row; `proposeDrawingRule` is not built. A mark is held in the page until a rule uses it (the Discard dialog counts 0 marks for a sandbox showing MARKS (1)) |
 | 15, 22 | not run | Need a second signed-in session; 22's delete step would delete a real drawing |
 | 16 | pass | Base sandbox "Live proof general tolerance" (ISO 2768-m → -f), put forward: "Base · … → v4", rows grouped "Side panel · 1 row" and "No part type · 49 rows". Back to sandbox, Discard. DB: `flat_panel` 1 mac · 2 mac · 3 portal, no version made today. Mac: `specs/flat_panel.yaml` not rewritten (last written 07:42 by proof 20) |
-| 20 | half | Mac: `general` hand-edited to ISO 2768-f; the next registration (07:42:33) logged "flat_panel: change the Base on Drawing Templates; the file is put back" and "flat_panel.yaml <- v3 (portal)"; the edit kept as `.bak`; no new version. The scheduled registration was awaited instead of a restart (the same code path). "A type sandbox still saves" waits for 9; Promote at Template scope not tried |
+| 20 | half | Mac: `general` hand-edited to ISO 2768-f; the next registration (07:42:33) logged "flat_panel: change the Base on Drawing Templates; the file is put back" and "flat_panel.yaml <- v3 (portal)"; the edit kept as `.bak`; no new version. The scheduled registration was awaited instead of a restart (the same code path). A type sandbox still saved afterwards (9). Promote at Template scope not tried |
 | 21 | pass, count differs | Try on Shared Rev B: "failed: cannot tell the inside face: **2 / 2**" (the proof's 40 / 38 was Rev F's), with "Assign Side panel" offered |
 | 23 | pass | File moved aside: 07:47:29 "registered 4 specs"; Base v3 still listed, a sandbox still opens. Put back: 07:52:58 registered 5, unchanged, no new version |
 | 24 | pass, one drawing | The one drawing on the Base (Right, X4VLYLQY): "231 → 231 · Sheet layout differs · PASS"; none reads "No difference". Side Panel Left is on its own spec (SIDE PANEL LEFT v1), so it has no row in a Base preview |
@@ -1599,8 +1599,10 @@ Found on the way:
 - Sandbox "First rules", discarded 2026-11-28 20:19 UTC, before phase 6's file removal was
   deployed (20:45), still holds its 18 Try-on files under `drawing-templates/items/…`. Every
   discard since leaves none. Harmless; a one-off clean-up.
-- Left open for the owner: sandboxes "Live proofs rules" (the §3.7 rules, as edited in 4-6) and
-  "M3 first version" (the seed). One of them, or neither, becomes Side panel v1.
+- Left open: sandbox "M3 first version" (the seed of 9), unsaved; discard it or keep it as the
+  record of what the seed carries.
+- The Drawings tab's Template column still reads "Base v3" and "SIDE PANEL LEFT v1" after the Save;
+  "Side panel v1 available" there is phase 8 (M4).
 - The Mac's `specs/flat_panel.yaml` now carries the mirror's two header lines (the engine
   repository shows it modified against HEAD); its content is v3.
 

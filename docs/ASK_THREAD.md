@@ -967,7 +967,7 @@ is ticked on the card he is looking at.
 **Ticks and the request line.** The line is drafted for the whole proposal. If the engineer
 unticks an operation and applies without sending again, the drafted line would describe
 something that was not applied. So when the ticked set is not the whole of what was offered
-ticked, the Request field is redrafted from the ticked operations' own words (v481; it was emptied with the summary as a greyed placeholder, which read as filled in),
+ticked, the Request field is redrafted from the ticked operations' own words (v481; from v482 the offered line is the summary only when every operation is offered ticked, the field has no placeholder, and an operation offered unticked as wider than the marked callout says so on hover; it was emptied with the summary as a greyed placeholder, which read as filled in),
 and Apply waits for him to write the line himself. The record is then his statement about
 exactly what he ticked.
 

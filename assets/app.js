@@ -18405,6 +18405,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // core. The thread is painted from getDrawingSpec on every repaint, never
     // from memory in the page.
     // ---- begin: the Ask thread
+    const DR_WIDER_TITLE = "Wider than the marked callout — tick to include";
     // The reply as it is written (decision 9 b). Off: one JSON answer, painted once (9 a).
     const DR_ASK_STREAM = true;
     // The recovery poll: every 3 s for at most 180 s (ASK_THREAD §3.6, §3.8).
@@ -18550,15 +18551,19 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const promote = res.scope === "template" && ops.some((o) => o.promotable) && !!tmpl;
       const applyText = promote ? `Promote to ${tmpl.name} v${Number(tmpl.current_version || tmpl.version) + 1}` : "Apply";
       const summary = String(pr.summary || "");
-      const firstLine = applied && ask.request ? ask.request : summary;
-      const request = el("input", { class: "up-text", type: "text", maxlength: "200", "aria-label": "Request", placeholder: summary || null, title: firstLine || null });
+      // The summary is drafted for the whole proposal: it is the offered line only when every
+      // operation is offered ticked; otherwise the line is drafted from what is ticked (§4.4).
+      const opsLine = (on) => ops.filter((o, i) => on[i]).map(drOpWords).join("; ").slice(0, 200);
+      const firstLine = applied && ask.request ? ask.request : (initial.every(Boolean) ? summary : opsLine(initial));
+      // No placeholder: an empty field must look empty (v482).
+      const request = el("input", { class: "up-text", type: "text", maxlength: "200", "aria-label": "Request", title: firstLine || summary || null });
       request.value = firstLine;
       const apply = el("button", { class: "btn btn-xs btn-primary", type: "button" }, applyText);
       const discard = el("button", { class: "btn btn-xs", type: "button" }, "Discard");
       const ticked = () => checks.map((c) => !!c.cb.checked);
       const asOffered = () => ticked().every((t, i) => t === initial[i]);
       // A line drafted from what is ticked: the operations' own words (§4.4).
-      const tickedLine = () => checks.filter((c) => c.cb.checked).map((c) => drOpWords(c.op)).join("; ").slice(0, 200);
+      const tickedLine = () => opsLine(ticked());
       let lastTicks = null;
       const syncApply = () => {
         const off = ask.busy || readOnly || !!ask.closed;
@@ -18614,9 +18619,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         await reload();
       };
       const opLine = (o, i) => {
-        const cb = el("input", { type: "checkbox", checked: initial[i] ? "checked" : null, onchange: syncApply });
+        const wider = !!o.above_scope && !applied;
+        const cb = el("input", { type: "checkbox", checked: initial[i] ? "checked" : null, onchange: syncApply, title: wider ? DR_WIDER_TITLE : null });
         checks.push({ cb, op: o });
-        return el("label", { class: "dr-card-op", title: opTitle(o) }, [
+        return el("label", { class: "dr-card-op", title: wider ? `${DR_WIDER_TITLE}\n${opTitle(o)}` : opTitle(o) }, [
           cb,
           el("span", {}, drOpWords(o)),
           o.reason ? el("span", { class: "muted" }, o.reason) : null,

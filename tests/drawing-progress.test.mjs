@@ -118,15 +118,15 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v481 on both shells (api.js 433); CLAUDE.md at 481", () => {
+test("cache v482 on both shells (api.js 433); CLAUDE.md at 482", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "481", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "482", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
   // The cores are unchanged by the Ask thread: their tag stays.
   assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=479/);
   assert.match(read("index.html"), /template-rules-core\.mjs\?v=479/);
-  // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft (owner: "Deploy and push", 2026-11-29).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=481/);
+  // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=482/);
 });

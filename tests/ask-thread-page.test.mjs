@@ -448,6 +448,27 @@ test("ticks and the Request line: unticking redrafts it from the ticked ops, App
   assert.ok(!S.btn("Apply").disabled, "a change of ticks gives Apply something to apply");
 });
 
+test("v482: an op offered unticked (wider than the marked callout) — the offered line is drafted from the ticked ops, the hover says why; nothing ticked leaves the field plainly empty", async () => {
+  const pr = answer({ scope: "callout", ops: [opOf(HOLE8_LO, "+0.3 -0.1"), { ...RULE, above_scope: true }] }).proposal;
+  const S = setup(baseSpec({ thread: threadOf({ scope: "callout", newest: { turn_id: "t1", scope: "callout", proposal: pr, applied: null } }) }));
+  const { btn, ticks, reqField } = S;
+  assert.deepEqual(ticks().map((c) => c.checked), [true, false], "the wider op is offered unticked");
+  const offered = reqField().value;
+  assert.ok(offered && offered !== "Tighten both Ø8 depths", "the summary names both: not the offered line when an op is offered unticked");
+  assert.equal(reqField().getAttribute("placeholder"), null, "no placeholder");
+  assert.equal(ticks()[1].getAttribute("title"), "Wider than the marked callout — tick to include");
+  assert.equal(ticks()[0].getAttribute("title"), null);
+  assert.ok(!btn("Apply").disabled);
+  ticks()[1].checked = true; await ticks()[1].fire("change");
+  assert.ok(reqField().value.startsWith(offered + "; "), "ticking the wider op adds its words");
+  ticks()[1].checked = false; await ticks()[1].fire("change");
+  assert.equal(reqField().value, offered, "back to the offered set: the offered line");
+  ticks()[0].checked = false; await ticks()[0].fire("change");
+  assert.equal(reqField().value, "", "nothing ticked: empty");
+  assert.equal(reqField().getAttribute("placeholder"), null, "and it looks empty");
+  assert.ok(btn("Apply").disabled);
+});
+
 test("an answer that closes the thread (moved): no Apply, no Request row, the chip Closed; the next Send opens a new thread", async () => {
   const S = setup(baseSpec({ thread: threadOf() }));
   const { srv, P, text, card, noBtn } = S;

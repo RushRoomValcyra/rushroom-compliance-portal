@@ -967,7 +967,7 @@ is ticked on the card he is looking at.
 **Ticks and the request line.** The line is drafted for the whole proposal. If the engineer
 unticks an operation and applies without sending again, the drafted line would describe
 something that was not applied. So when the ticked set is not the whole of what was offered
-ticked, the Request field is emptied, with the drafted line left as its greyed placeholder,
+ticked, the Request field is redrafted from the ticked operations' own words (v481; it was emptied with the summary as a greyed placeholder, which read as filled in),
 and Apply waits for him to write the line himself. The record is then his statement about
 exactly what he ticked.
 
@@ -1553,7 +1553,7 @@ New, all offline:
   its scope; the button reads Promote only when the answer's scope is Template; an open
   thread painted from the server sets the control to the newest answer's scope. After an Apply of
   part of a proposal a repaint from the server shows the left-out operation unticked.
-  Unticking empties the Request field; a closed thread has no Apply; on a released issue the chip and
+  Unticking redrafts the Request field from the ticked operations (v481); a closed thread has no Apply; on a released issue the chip and
   Threads (n) are painted and the Ask row is not. The drawing surface's dialogue has no
   executed test today, only patterns. Whether `tests/helpers/mini-dom.mjs` can stand in for
   a streamed `fetch` body as it is, or needs a small addition, was not checked.
@@ -1791,7 +1791,7 @@ stop (§3.6) and about the silent part.
 | **Arguing with a refusal** until the model gives in | the validator, not the conversation, admits operations (§4.3); the prompt tells the model a repeated ask does not reopen a refusal; refusals are counted once per thread |
 | **Text that somebody typed steers the model** (a request line edited by another user, a `text` field from a file, the engineer's own earlier words replayed) | named data blocks and the data rule in prompt version 2; mark fields cut to length; every model-written string cut by the server; and the things that cannot be talked round: the validator, the address check, the engineer's Apply. What remains possible: a persuaded proposal that he must catch on the card, and a steered request line, which is why the line is shown and confirmed |
 | **The record:** a History line that says "no, the other one" | the confirmed request is required for Apply and is what the patch step stores (§6) |
-| the request line describes more than was applied | applying less than was offered empties the field (§4.4); a rejected operation writes nothing (§5.3) |
+| the request line describes more than was applied | applying less than was offered redrafts the field from the ticked operations (§4.4, v481); a rejected operation writes nothing (§5.3) |
 | a thread is recorded as moved when it applied | the thread's step is recognised from the patch row's `turn_id`, not from a second write that can fail (§3.3) |
 | the engineer's own form edit closes his thread and he is surprised | the chip says Closed with "patch changed" in its title; his typed text is kept; the next Send starts from the new patch. Still a surprise the first time; accepted with decision 6 (a) |
 | a Send fails and the message is lost | the turn is stored before the call (§4.5) |

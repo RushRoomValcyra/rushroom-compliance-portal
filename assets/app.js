@@ -18557,14 +18557,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const discard = el("button", { class: "btn btn-xs", type: "button" }, "Discard");
       const ticked = () => checks.map((c) => !!c.cb.checked);
       const asOffered = () => ticked().every((t, i) => t === initial[i]);
-      let wasOffered = true;
+      // A line drafted from what is ticked: the operations' own words (§4.4).
+      const tickedLine = () => checks.filter((c) => c.cb.checked).map((c) => drOpWords(c.op)).join("; ").slice(0, 200);
+      let lastTicks = null;
       const syncApply = () => {
         const off = ask.busy || readOnly || !!ask.closed;
         const same = asOffered();
-        // The line is drafted for the whole proposal: a different ticked set empties it (§4.4).
-        if (wasOffered && !same) request.value = "";
-        else if (!wasOffered && same && !request.value.trim()) request.value = firstLine;
-        wasOffered = same;
+        // The summary is drafted for the whole proposal: a different ticked set redrafts the line
+        // from the ticked operations, so it always says what Apply would take (§4.4).
+        const now = ticked().join();
+        if (lastTicks !== null && now !== lastTicks) request.value = same ? firstLine : tickedLine();
+        lastTicks = now;
         request.setAttribute("title", request.value || summary || "");
         apply.disabled = off || !request.value.trim() || !checks.some((c) => c.cb.checked) || (!!applied && same);
         discard.disabled = off;

@@ -413,14 +413,20 @@ test("Template closed by the gate: disabled with the server's sentence; an older
   assert.doesNotMatch(S2.text(S2.root()), /Open|Threads/);
 });
 
-test("ticks and the Request line: unticking empties it, Apply waits for a line; Apply sends the confirmed request and reloads", async () => {
+test("ticks and the Request line: unticking redrafts it from the ticked ops, Apply waits for a line; Apply sends the confirmed request and reloads", async () => {
   const S = setup(baseSpec({ thread: threadOf() }));
   const { srv, P, btn, ticks, reqField } = S;
   assert.equal(reqField().value, "Tighten both Ø8 depths");
   ticks()[1].checked = false; await ticks()[1].fire("change");
-  assert.equal(reqField().value, "", "a different ticked set empties the drafted line");
-  assert.equal(reqField().getAttribute("placeholder"), "Tighten both Ø8 depths", "the draft stays as the placeholder");
-  assert.ok(btn("Apply").disabled, "Apply waits for the line");
+  const one = reqField().value;
+  assert.ok(one && one !== "Tighten both Ø8 depths", "a different ticked set redrafts the line from the ticked ops");
+  assert.ok(!btn("Apply").disabled, "the redrafted line is enough for Apply");
+  ticks()[1].checked = true; await ticks()[1].fire("change");
+  assert.equal(reqField().value, "Tighten both Ø8 depths", "back to the offered set: the summary again");
+  ticks()[1].checked = false; await ticks()[1].fire("change");
+  assert.equal(reqField().value, one);
+  reqField().value = ""; await reqField().fire("input");
+  assert.ok(btn("Apply").disabled, "Apply waits for a line");
   reqField().value = "Tighten the lower Ø8 depth"; await reqField().fire("input");
   assert.ok(!btn("Apply").disabled);
   srv.script.applyDrawingSpecOps = () => ({ json: { patch_id: "p3", seq: 3, patch: {}, touched: [], thread: { id: "th1", step: { patch_id: "p3", seq: 3 } } } });
@@ -438,8 +444,7 @@ test("ticks and the Request line: unticking empties it, Apply waits for a line; 
   assert.equal(S.reqField().value, "Tighten the lower Ø8 depth", "the confirmed request");
   assert.ok(S.btn("Apply").disabled);
   S.ticks()[1].checked = true; await S.ticks()[1].fire("change");
-  assert.equal(S.reqField().value, "");
-  S.reqField().value = "Tighten both"; await S.reqField().fire("input");
+  assert.ok(S.reqField().value && S.reqField().value !== "Tighten the lower Ø8 depth", "redrafted for both ticked ops");
   assert.ok(!S.btn("Apply").disabled, "a change of ticks gives Apply something to apply");
 });
 

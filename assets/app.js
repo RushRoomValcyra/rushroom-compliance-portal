@@ -4499,6 +4499,16 @@
     const summaryEl = el("div", { style: "display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;padding:0.4rem 0" });
     let exportSet = [];
 
+    // Order Operations' item 0077: the dated standard cost of delivery and
+    // installation. For the platform owner only (an admin of the seed
+    // organisation, whose versions Order Operations reads); portal-api refuses
+    // anyone else. Hidden until orgContext says so.
+    const standardCostsBtn = role === "rushroom" && API.isAdmin() && window.PortalCost && window.PortalCost.openStandardCosts ? el("button", {
+      class: "btn btn-sm", type: "button", hidden: true,
+      onclick: () => window.PortalCost.openStandardCosts(token),
+    }, "Standard costs") : null;
+    if (standardCostsBtn) API.orgContext(token).then((ctx) => { if (ctx && ctx.platform_owner) standardCostsBtn.hidden = false; }).catch(() => {});
+
     wrap.replaceChildren(
       el("div", { class: "pis-toolbar", style: "display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap" }, [
         el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => openAddComponent(token, (id, type) => { activeTab = bomTabOf({ type }); refreshTree(); }) }, "+ New BOM Node"),
@@ -4514,6 +4524,7 @@
           class: "btn btn-sm", type: "button", title: "Currency rates to SEK, by date — for BOM cost simulation",
           onclick: () => window.PortalCost.openRates(token),
         }, "$€ Rates") : null,
+        standardCostsBtn,
         // PROP-073: every top-level product costed now, at the current rates.
         role === "rushroom" && window.PortalCost && window.PortalCost.openCostReview ? el("button", {
           class: "btn btn-sm", type: "button", title: "Full BOM cost review — every product, now, with the current rates",

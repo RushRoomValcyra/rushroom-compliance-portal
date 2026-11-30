@@ -297,6 +297,25 @@ Order Operations builds eligible components ahead of orders (its item 0018). Two
 - `{ "contract_version": 1, "status": "not_found" }` for an unknown article number; 422 when it is a Kit or Dynamic BOM, has no inputs, or its BOM cannot be expanded (cycle, too deep); 409 when two components share the number.
 - The eligibility rule and the expansion live in `supabase/functions/_shared/assembly-inputs-core.mjs` and is tested by `tests/assembly-inputs.test.mjs`.
 
+## Operations → standard cost of delivery and installation (contract v1)
+
+Order Operations' item 0077 (its decision 0019: what things should cost lives here). One service action, with the same endpoint, key and boundary as `lookupArticle`.
+
+`listStandardCosts`, request `{ "action": "listStandardCosts", "contract_version": 1 }`, answers every version of the seed organisation, sorted by `valid_from` ascending, at most one per currency and date:
+
+```json
+{ "contract_version": 1, "versions": [
+  { "id": "<uuid>", "currency": "SEK", "valid_from": "2026-01-01",
+    "installer_hourly_rate_minor": 70000, "installers_per_team": 2, "team_day_hours": 8,
+    "installations_per_team_day": 2, "delivery_installation_per_order_minor": 560000 } ] }
+```
+
+- A version is in force from `valid_from` until the next version of the same currency. Amounts are excl. VAT, in minor units.
+- `delivery_installation_per_order_minor` = round(rate × installers × hours ÷ installations), half up.
+- Any other key, or a `contract_version` other than 1, gets 400 with `{ "error": string }`.
+- Versions are kept in `standard_cost_versions` (migration 0077), insert-only. The platform owner (an admin of the seed organisation) adds one on the BOM toolbar's **Standard costs**, from tomorrow (Europe/Stockholm) or later and after the latest version of its currency; a version in force is never edited.
+- The rules live in `supabase/functions/_shared/standard-costs-core.mjs`, tested by `tests/standard-costs.test.mjs`.
+
 ## Version and release metadata
 
 Every edit creates a new row with a higher `mapping_revision`, `supersedes_id`,

@@ -80,6 +80,7 @@ import {
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
+import { STANDARD_COST_ACTIONS, handleListStandardCosts, handleStandardCostAction } from "./handlers/standard-costs.ts";
 
 const PLANNER_SOURCE_TYPES = ["module", "interior", "side_panel", "feet", "door", "cover", "back_cover"];
 const PLANNER_RESOLVER_MAX_REQUIREMENTS = 250;
@@ -4512,6 +4513,15 @@ Deno.serve(async (req) => {
     return json({ contract_version: 1, status: "resolved", assembly: articleOf(root), inputs: expanded.inputs });
   }
 
+  // --- Operations → standard cost of delivery and installation -----------
+  // Order Operations' item 0077: every dated version of the seed org, oldest
+  // first, contract v1 (handlers/standard-costs.ts). Same key as the resolver.
+  if (action === "listStandardCosts") {
+    const refusal = operationsServiceRefusal(req, "Standard costs are not configured");
+    if (refusal) return refusal;
+    return await handleListStandardCosts(body, makeTdb(RUSHROOM_ORG_ID));
+  }
+
   // --- Surgery template register (PROP-0059, service authentication only) ---
   // Order Operations reads templates + faces to know which physical template is
   // required for each surgery step. The Gateway owns the register; OO never
@@ -8045,6 +8055,10 @@ Deno.serve(async (req) => {
   }
   if (COST_REVIEW_ACTIONS.has(action)) {
     return await handleCostReviewAction(action, body, { role, tdb, uid: (session.uid as string) || null });
+  }
+  // Standard cost of delivery and installation (Order Operations' 0077) — admins of the Rushroom role.
+  if (STANDARD_COST_ACTIONS.has(action)) {
+    return await handleStandardCostAction(action, body, { role, isPlatformOwner, uid: (session.uid as string) || null });
   }
 
   // --- BOM: wrap a bought part in a Prepared sub-assembly (PROP-067) --------

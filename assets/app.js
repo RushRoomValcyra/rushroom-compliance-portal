@@ -11229,7 +11229,9 @@
 
       let structureConfirmed = false;
 
-      async function doCreate(withMapping) {
+      // forceCreate: the user chose "Create anyway" past the name-collision warning, so
+      // the same full path (structure copy, mapping, done) runs with force_create set.
+      async function doCreate(withMapping, forceCreate = false) {
         if (!nm.value.trim()) { statusEl.textContent = "Name is required."; statusEl.style.color = "var(--danger,#e05454)"; nm.focus(); return; }
         const needsMob = !["finished_good", "phantom_assembly", "product_family"].includes(typ.value);
         if (needsMob && !mob.value) {
@@ -11277,6 +11279,7 @@
             make_or_buy: mob.value || null,
             category_id: cat.value || null,
             description: desc.value.trim() || null,
+            ...(forceCreate ? { force_create: true } : {}),
           });
           componentId = r.id;
         } catch (ex) {
@@ -11306,23 +11309,11 @@
                   },
                 }, "Pick existing"),
                 el("button", { class: "btn btn-sm", type: "button",
-                  onclick: async () => {
-                    createMapBtn.disabled = createOnlyBtn.disabled = aiBtn.disabled = true;
-                    statusEl.textContent = "Creating component…";
-                    statusEl.style.color = "var(--muted,#8b93a1)";
-                    try {
-                      const r2 = await API.post(tok, "addComponent", {
-                        name: nm.value.trim(), type: typ.value,
-                        make_or_buy: mob.value || null, category_id: cat.value || null,
-                        description: desc.value.trim() || null, force_create: true,
-                      });
-                      componentId = r2.id;
-                    } catch (e2) {
-                      statusEl.textContent = `Create failed: ${e2.message}`;
-                      statusEl.style.color = "var(--danger,#e05454)";
-                      createMapBtn.disabled = createOnlyBtn.disabled = aiBtn.disabled = false;
-                    }
-                  },
+                  // Was a separate addComponent call that set componentId and stopped there:
+                  // the component was created but never mapped, and the dialog sat on
+                  // "Creating component…". Re-run the whole create path instead. The
+                  // bare-assembly question was already answered to get here.
+                  onclick: () => { structureConfirmed = true; doCreate(withMapping, true); },
                 }, "Create anyway"),
               ]),
             );

@@ -31,7 +31,7 @@ test("override_dimension { from }: a per-dimension datum on pos_x / pos_y, nothi
   assert.equal(bad.ok.length, 0);
   assert.match(bad.rejected[0].reason, /takes from/);
   assert.match(bad.rejected[1].reason, /takes from only/);
-  assert.match(bad.rejected[2].reason, /from applies to pos_x and pos_y/);
+  assert.match(bad.rejected[2].reason, /^override_dimension: from applies to pos_x, pos_y and pos_t only$/);
   assert.match(bad.rejected[3].reason, /hole address/);
   assert.match(bad.rejected[4].reason, /from must be one of min, max/);
 });
@@ -215,7 +215,7 @@ test("the rail: scope row, Ask, the card, Promote wording, the From form, the sw
   // A card with no operations offers Discard alone (asked 2026-11-27: "why can't I press Apply?").
   // The Request row (ASK_THREAD §5.4) holds the field, Apply and Discard; nothing to apply → Discard alone.
   assert.match(app, /live \? el\("div", \{ class: "dr-row dr-request-row" \}, ops\.length \? \[request, apply, discard\] : \[discard\]\) : null/);
-  assert.match(app, /const POS_FORM = \{ pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y" \}/);
+  assert.match(app, /const POS_FORM = \{ pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y", pos_t: "pos_t", pos_t_far: "pos_t" \}/);
   assert.match(app, /field\("From", from\)/);
   // The strip's words moved to the spec core in v478 (describeDiffHead): one implementation for the
   // drawing surface and a sandbox's Compare.

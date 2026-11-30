@@ -18230,14 +18230,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   /** The kind-level tolerance a row offers when it cannot carry a per-feature
    *  override (§4.1): position kinds and relations → hole_position, the two
    *  thickness positions → edge_bore_depth,
-   *  the outline → outline, a counterbore → counterbore_depth. Null = the
-   *  change is code, not spec (§4.3). */
+   *  the outline → outline, a counterbore → counterbore_depth. A row whose kind
+   *  IS a tolerance kind opens it first: the board thickness (feature outline:N)
+   *  opens thickness, an edge round edge_round (DRAWING_CONTROLS §5 step 4).
+   *  Null = the change is code, not spec (§4.3). */
   function drToleranceKindFor(row) {
     const kind = String(row.kind || "");
     const at = row.at && typeof row.at === "object" ? row.at : null;
-    if (row.feature === "outline" || (at && at.type === "outline")) return "outline";
     const core = specCore();
     if (core && core.TOLERANCE_KINDS.includes(kind) && kind !== "general") return kind;
+    if (row.feature === "outline" || (at && at.type === "outline")) return "outline";
     if (["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "cc", "ctq", "ctq_across", "twin", "ends_in", "from", "to"].includes(kind)) return "hole_position";
     if (kind === "pos_t" || kind === "pos_t_far") return "edge_bore_depth";
     if (at && at.type === "hole" && kind === "depth" && String(at.axis || "").toUpperCase() !== "Z") return "edge_bore_depth";
@@ -18281,13 +18283,21 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     for (const u of Array.isArray(r.unmatched_rules) ? r.unmatched_rules : []) if (u && isPair(u)) add(u);
     return out;
   }
+  // A set tolerance that prints nowhere on this drawing (DRAWING_CONTROLS §5
+  // step 4: { at: null, kind, tolerance: true, reason }) is named by its words.
   const drUnmatchedWords = (u) => (u.pair
     ? `pair Ø${drNum(u.D)} c/c ${drNum(u.cc)}${u.reason ? ` — ${u.reason}` : ""}`
-    : `${u.kind || ""} on ${drAtWords(u.at)}${u.reason ? ` — ${u.reason}` : ""}`.trim());
-  /** The op Drop posts: remove_pair { D, cc } for a pair rule, remove_override for an override. */
-  const drUnmatchedDropOp = (u) => (u.pair
+    : u.tolerance
+      ? `${specCore()?.TOLERANCE_WORDS?.[u.kind] || u.kind || ""}${u.reason ? ` — ${u.reason}` : ""}`
+      : `${u.kind || ""} on ${drAtWords(u.at)}${u.reason ? ` — ${u.reason}` : ""}`.trim());
+  /** The op Drop posts: remove_pair { D, cc } for a pair rule, remove_override for
+   *  an override, remove_tolerance for a tolerance the drawing's own patch sets
+   *  (one set on the type or the Base gets no Drop: that click could never succeed). */
+  const drUnmatchedDropOp = (u, patch) => (u.pair
     ? (u.D != null && u.cc != null ? { op: "remove_pair", D: Number(u.D), cc: Number(u.cc), reason: "" } : null)
-    : (u.at && u.kind ? { op: "remove_override", at: u.at, kind: u.kind, reason: "" } : null));
+    : u.tolerance
+      ? (u.kind && patch?.tolerances && Object.prototype.hasOwnProperty.call(patch.tolerances, u.kind) ? { op: "remove_tolerance", kind: u.kind, reason: "" } : null)
+      : (u.at && u.kind ? { op: "remove_override", at: u.at, kind: u.kind, reason: "" } : null));
   /** Phase 8: from a drawing to Drawing Templates (its part type, a sandbox, a
    *  rule row). A drawing open in a modal closes first, by its own Close. */
   function drToTemplates(node, where) {
@@ -18306,8 +18316,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     ? patch.pairs.some((r) => Math.abs(Number(r?.D) - Number(u.D)) < 0.01 && Math.abs(Number(r?.cc) - Number(u.cc)) < 0.01)
     : false);
 
-  /** The edge a position kind is measured from, in words: y → bottom / top, x → left / right. */
-  const drEdgeWords = (kind, side) => (String(kind).startsWith("pos_y") ? (side === "max" ? "top" : "bottom") : (side === "max" ? "right" : "left")) + " edge";
+  /** The edge a position kind is measured from, in words: y → bottom / top, x → left / right; through the thickness the face (inside / outside). */
+  const drEdgeWords = (kind, side) => (String(kind).startsWith("pos_t") ? `${side === "outside" ? "outside" : "inside"} face` : (String(kind).startsWith("pos_y") ? (side === "max" ? "top" : "bottom") : (side === "max" ? "right" : "left")) + " edge");
   /** One op in words — what the Patch list, the history and the audit speak. */
   function drOpWords(op) {
     if (!op || typeof op !== "object") return "";
@@ -18777,9 +18787,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     const isOverrideRow = (r) => core.OVERRIDE_KINDS.includes(r.kind) && !!r.at && typeof r.at === "object";
     // A position row on a hole takes a per-dimension DATUM (DRAWING_DIALOGUE
     // §4.2): "From" picks the edge; drawset prints the far edge as pos_y_top /
-    // pos_x_far, so the row's kind maps back to the op's kind.
-    const POS_FORM = { pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y" };
-    const isPosRow = (r) => !!POS_FORM[r.kind] && !!r.at && typeof r.at === "object" && r.at.type === "hole";
+    // pos_x_far, so the row's kind maps back to the op's kind. Through the
+    // thickness (DRAWING_CONTROLS §5 step 4) From picks the face, and only on a
+    // drawing known to be composed: without rules a pos_t row is measured from
+    // the model's zero face, not the inside face, so on a drawing not composed
+    // or of unknown composition the row keeps the edge-bore depth tolerance.
+    const POS_FORM = { pos_x: "pos_x", pos_x_far: "pos_x", pos_y: "pos_y", pos_y_top: "pos_y", pos_t: "pos_t", pos_t_far: "pos_t" };
+    const isPosRow = (r) => !!POS_FORM[r.kind] && !!r.at && typeof r.at === "object" && r.at.type === "hole"
+      && (POS_FORM[r.kind] !== "pos_t" || state.honesty?.composed === true);
     // The template body the next change builds on: the live head's base when an
     // open carry sits on a newer version than the Template line's, else On's.
     const tmplBody = () => (state.headBody ?? spec?.head_template?.body ?? spec?.template?.body ?? {});
@@ -18839,14 +18854,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // The one-row form of a position row: From [edge] · Apply · Cancel.
     function openFromForm(tr, r, prefill) {
       const kind = POS_FORM[r.kind];
+      const face = kind === "pos_t";
       const axis = kind === "pos_x" ? "x" : "y";
       const names = edgeNames();
-      const word = (side) => names[`${axis}_${side}`] || drEdgeWords(kind, side);
-      const now = (r.kind === "pos_x_far" || r.kind === "pos_y_top") ? (datumSide(axis) === "min" ? "max" : "min") : datumSide(axis);
+      const word = (side) => (face ? `${side === "outside" ? "Outside" : "Inside"} face` : names[`${axis}_${side}`] || drEdgeWords(kind, side));
+      const sides = face ? ["inside", "outside"] : ["min", "max"];
+      const now = face ? (r.kind === "pos_t_far" ? "outside" : "inside")
+        : (r.kind === "pos_x_far" || r.kind === "pos_y_top") ? (datumSide(axis) === "min" ? "max" : "min") : datumSide(axis);
       const cell = el("td", { colspan: 6 });
       const formTr = el("tr", { class: "dr-dim-form" }, cell);
       const msg = el("div", { class: "dr-refused", style: "display:none" });
-      const from = el("select", { class: "up-text", "aria-label": "From" }, ["min", "max"].map((side) => el("option", { value: side, selected: side === now ? "selected" : null }, word(side))));
+      const from = el("select", { class: "up-text", "aria-label": "From" }, sides.map((side) => el("option", { value: side, selected: side === now ? "selected" : null }, word(side))));
       const apply = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: true }, "Apply");
       const cancel = el("button", { class: "btn btn-xs", type: "button", onclick: closeForm }, "Cancel");
       const sync = () => { apply.disabled = from.value === now; };
@@ -19548,14 +19566,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // strip, each line with the same Drop. A pair rule that met no two holes
     // drops with remove_pair { D, cc }.
     const dropUnmatched = async (u, btn, errNode) => {
-      const op = drUnmatchedDropOp(u);
+      const op = drUnmatchedDropOp(u, headPatch());
       if (!op) return;
       if (!(await drBusy(btn, () => postOps([op], errNode)))) btn.disabled = false;
       else btn.closest(".dr-patch-line")?.remove();
     };
     const unmatchedLine = (u, errNode) => el("div", { class: "dr-patch-line" }, [
       el("span", { class: "is-warn" }, drUnmatchedWords(u)),
-      editable && drUnmatchedDropOp(u) && (!u.pair || drPatchHasPair(headPatch(), u))
+      editable && drUnmatchedDropOp(u, headPatch()) && (!u.pair || drPatchHasPair(headPatch(), u))
         ? el("button", { class: "btn btn-xs", type: "button", onclick: (e) => dropUnmatched(u, e.currentTarget, errNode) }, "Drop")
         : null,
     ].filter(Boolean));

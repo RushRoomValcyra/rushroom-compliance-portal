@@ -397,7 +397,7 @@ test("docs: DRAWING_CONTROLS's honesty-pass line anchors land on the code they n
     [/\(rule 3b, core `:(\d+)`, `:(\d+)`\)/, core, [/add_view.*labels_composed/, /set_view.*labels_composed/]],
     [/`add_view edge scale` `Refused \(v490\)` \(core `:(\d+)`\)/, core, [/k === "scale" && kind === "edge".*edge_scale/]],
     [/`contextRefusal`, core `:(\d+)`\)/, core, [/op\.scale !== undefined.*HONESTY_WORDS\.edge_scale/]],
-    [/\(core `:159`, `:(\d+)-(\d+)`\)/, core, [/^function addViewArgWhy\(/, /edge_scale/]],
+    [/\(core `:164`, `:(\d+)-(\d+)`\)/, core, [/^function addViewArgWhy\(/, /edge_scale/]],
     [/`VIEW_KIND_ARGS`, core `:(\d+)`\)/, core, [/VIEW_KIND_ARGS = /]],
     [/\(`index\.ts:(\d+)`, `:(\d+)`\)/, api, [/const viewCtx = viewContext\(\{ version: headVersion/, /\.\.\.\(inert\.length \? \{ inert \}/]],
     [/before `applySpecOps` \(`index\.ts:(\d+)`\)/, api, [/contextRefusal\(op, viewCtx\)/]],

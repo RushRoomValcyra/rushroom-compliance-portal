@@ -35,6 +35,9 @@
 export const TOLERANCE_KINDS = [
   "general", "outline", "hole_position", "hole_depth", "edge_bore_depth",
   "pocket_depth", "groove_width", "groove_depth", "counterbore_depth",
+  // DRAWING_CONTROLS §5 step 4: the board thickness (sections) and the edge
+  // round (R measured from the STEP; the tolerance only). No default (§6 Q3).
+  "thickness", "edge_round",
 ];
 /** Per-dimension override kinds that take a tolerance or a name. No per-hole
  *  position TOLERANCE (§4.3: ptol is per face sheet). */
@@ -42,11 +45,13 @@ export const OVERRIDE_KINDS = ["dia", "depth", "groove_width", "groove_depth", "
 /** Per-dimension DATUM kinds (docs/DRAWING_DIALOGUE.md §4.2): `from` names the
  *  edge one hole's position is measured from; drawset prints the row as
  *  pos_y_top / pos_x_far when that edge is not the datum. No tol, no name.
+ *  pos_t (DRAWING_CONTROLS §5 step 4) takes a FACE (inside | outside), not a
+ *  side: one edge bore's position through the thickness, on a composed drawing only.
  *  The row kinds drawset prints for a hole (ROW_KIND_WORDS below says each in
  *  words): pos, pos_x, pos_x_far, pos_y, pos_y_top, pos_t, pos_t_far (through
  *  the thickness, from the inside / the outside face: drawing templates phase
  *  4), cc, dia, depth, ctq (a relation in height), ctq_across (a relation across). */
-export const POS_OVERRIDE_KINDS = ["pos_x", "pos_y"];
+export const POS_OVERRIDE_KINDS = ["pos_x", "pos_y", "pos_t"];
 export const FACE_ORDERS = ["top_down", "bottom_up"];
 /** Where a change lives (DRAWING_DIALOGUE §3): the engineer's choice on the prompt row. */
 export const LEVELS = ["callout", "drawing", "template"];
@@ -102,7 +107,7 @@ export const SPEC_VOCAB = Object.freeze({
   set_hole_rule:     { args: { D: "number", axis: HOLE_AXES, name: "text", dia_tol: "tol", depth_tol: "tol", only_at: "only_at" }, required: ["D", "axis"] },
   remove_hole_rule:  { args: { D: "number", axis: HOLE_AXES, only_at: "only_at" }, required: ["D", "axis"] },
   set_sheet_plan:    { args: { face_order: FACE_ORDERS }, required: ["face_order"] },
-  override_dimension:{ args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS], tol: "tol", name: "text", from: SIDES }, required: ["at", "kind"] },
+  override_dimension:{ args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS], tol: "tol", name: "text", from: [...SIDES, ...FACES] }, required: ["at", "kind"] },
   remove_override:   { args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS] }, required: ["at", "kind"] },
   add_pair:          { args: { D: "number", cc: "number", about: "about" }, required: ["D", "cc"] },
   remove_pair:       { args: { D: "number", cc: "number" }, required: ["D", "cc"] },
@@ -393,6 +398,7 @@ export const HONESTY_WORDS = Object.freeze({
   cup_section: "a panel has no cup to section; a cup section is drawn only on a door's hinge sheet",
   name_edge: "under the type's rules an edge is named by its word (front, rear, bottom, top); the name would not print",
   labels_composed: "under the type's rules a section's faces are named by their edge words; labels would not print",
+  pos_t_not_composed: "this drawing is drawn without rules, so a position through the thickness is measured from the model's zero face; set Thickness from on the type's rule",
 });
 const sectionKindCaptionWhy = (kind) => `a ${kind} view prints its own caption (SECTION and its scale); caption applies to edge and detail views`;
 const sectionCaptionWhy = (id) => `${id} is a section; a section prints its own caption (SECTION ${id} and its scale); caption applies to edge and detail views`;
@@ -447,14 +453,22 @@ export function validateOp(raw) {
   // Cross-field rules
   switch (name) {
     case "override_dimension":
+      if (out.kind === "pos_t") {
+        // A face per edge bore (DRAWING_CONTROLS §5 step 4): the words follow the hand.
+        if (out.from === undefined || !FACES.includes(out.from)) return { reason: "override_dimension: kind pos_t takes from (inside or outside: the face the position through the thickness is measured from)" };
+        if (out.tol !== undefined || out.name !== undefined) return { reason: "override_dimension: kind pos_t takes from only; a per-hole position tolerance is code (face_sheet)" };
+        if (out.at.type !== "hole") return { reason: "override_dimension: kind pos_t needs a hole address" };
+        if (out.at.axis === "Z") return { reason: "override_dimension: kind pos_t needs a hole drilled into an edge; a hole in a face has no position through the thickness" };
+        break;
+      }
       if (POS_OVERRIDE_KINDS.includes(out.kind)) {
         // A datum per dimension, nothing else: the per-hole position TOLERANCE stays code (§9 decision 3).
-        if (out.from === undefined) return { reason: `override_dimension: kind ${out.kind} takes from (min or max: the edge the position is measured from)` };
+        if (out.from === undefined || !SIDES.includes(out.from)) return { reason: `override_dimension: kind ${out.kind} takes from (min or max: the edge the position is measured from)` };
         if (out.tol !== undefined || out.name !== undefined) return { reason: `override_dimension: kind ${out.kind} takes from only; a per-hole position tolerance is code (face_sheet)` };
         if (out.at.type !== "hole") return { reason: `override_dimension: kind ${out.kind} needs a hole address` };
         break;
       }
-      if (out.from !== undefined) return { reason: `override_dimension: from applies to pos_x and pos_y only` };
+      if (out.from !== undefined) return { reason: "override_dimension: from applies to pos_x, pos_y and pos_t only" };
       if (out.tol === undefined && out.name === undefined) return { reason: "override_dimension: give tol or name (or both)" };
       if (out.name !== undefined && out.kind !== "dia") return { reason: "override_dimension: name only with kind dia (the callout names the hole, not its depth)" };
       if ((out.kind === "groove_width" || out.kind === "groove_depth") && out.at.type !== "groove") return { reason: `override_dimension: kind ${out.kind} needs a groove address` };
@@ -550,6 +564,10 @@ export function contextRefusal(op, ctx) {
   if (!isObj(op) || !isObj(ctx)) return null;
   const panel = ctx.panel === true, composed = ctx.composed === true;
   switch (op.op) {
+    case "override_dimension":
+      // Known not composed only (null / unknown never refuses): the engine applies a pos_t on a composed drawing only.
+      if (op.kind === "pos_t" && ctx.composed === false) return refusal("override_dimension", HONESTY_WORDS.pos_t_not_composed, "scope", "portal");
+      return null;
     case "add_view":
       if (panel && op.kind === "detail") return refusal("add_view", HONESTY_WORDS.detail, "needs_code", "drawset.py");
       if (panel && op.kind === "cup_section") return refusal("add_view", HONESTY_WORDS.cup_section, "needs_code", "drawset.py");
@@ -617,6 +635,9 @@ export function inertInPatch(patch, ctx) {
     if (edge) for (const k of RANGE_KNOBS) if (knobs[k] !== undefined) out.push({ key: `views.set.${id}.${k}`, why: HONESTY_WORDS.edge_range });
   }
   if (composed) for (const edge of Object.keys(isObj(patch.edge_names) ? patch.edge_names : {})) out.push({ key: `edge_names.${edge}`, why: HONESTY_WORDS.name_edge });
+  if (c.composed === false) (Array.isArray(patch.overrides) ? patch.overrides : []).forEach((o, i) => {
+    if (isObj(o) && o.kind === "pos_t") out.push({ key: `overrides[${i}]`, why: HONESTY_WORDS.pos_t_not_composed });
+  });
   const sheets = isObj(patch.sheets) ? patch.sheets : {};
   if (panel) (Array.isArray(sheets.add) ? sheets.add : []).forEach((s, i) => {
     if (isObj(s) && DOOR_SHEET_KINDS.includes(s.kind)) out.push({ key: `sheets.add[${i}]`, why: doorSheetInertWhy(s.kind) });
@@ -954,6 +975,7 @@ export const ROW_KIND_WORDS = Object.freeze({
   pos_t: "from the inside face", pos_t_far: "from the outside face",
   cc: "c/c", dia: "Ø", depth: "depth",
   ctq: "relation in height", ctq_across: "relation across",
+  thickness: "board thickness", edge_round: "edge round",
 });
 /** The edge kinds: which axis a position row runs along and whether it is printed from the far edge. */
 const EDGE_KINDS = Object.freeze({ pos_x: ["x", false], pos_x_far: ["x", true], pos_y: ["y", false], pos_y_top: ["y", true] });
@@ -1209,7 +1231,9 @@ const POS_KINDS = ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "cc", "twi
 function rowsForToleranceKind(kind, dims) {
   switch (kind) {
     case "general": return [];
-    case "outline": return dims.filter((r) => r.feature === "outline" || (isObj(r.at) && r.at.type === "outline"));
+    // A thickness row's feature is outline / outline:N too: it belongs to the thickness kind (step 4).
+    case "outline": return dims.filter((r) => r.kind !== "thickness" && (r.feature === "outline" || /^outline:\d+$/.test(String(r.feature)) || (isObj(r.at) && r.at.type === "outline")));
+    case "thickness": case "edge_round": return dims.filter((r) => r.kind === kind);
     case "hole_position": return dims.filter((r) => isHoleRow(r) && POS_KINDS.includes(r.kind));
     case "hole_depth": return dims.filter((r) => isHoleRow(r) && r.kind === "depth" && holeAxis(r) === THICKNESS_AXIS);
     case "edge_bore_depth": return dims.filter((r) => isHoleRow(r) && r.kind === "depth" && holeAxis(r) !== THICKNESS_AXIS);
@@ -1277,6 +1301,7 @@ export const TOLERANCE_WORDS = Object.freeze({
   outline: "Outline", hole_position: "Hole positions", hole_depth: "Depth of holes in the face",
   edge_bore_depth: "Depth of holes in an edge", pocket_depth: "Pocket depth",
   groove_width: "Groove width", groove_depth: "Groove depth", counterbore_depth: "Counterbore depth",
+  thickness: "Board thickness", edge_round: "Edge round",
 });
 export const FACE_ORDER_WORDS = Object.freeze({ bottom_up: "bottom band first", top_down: "top band first" });
 /** Keys a body carries that are per-render facts or later-phase content; they

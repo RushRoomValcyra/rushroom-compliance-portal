@@ -342,7 +342,7 @@ test("the page, run: Decide, the preview, Save, the saved type, an edit after a 
   noBtn("Render");
   assert.deepEqual(host.querySelectorAll(".sheet-tab").map(text), ["Rules (0)"], "Rules only");
   const pane = host.querySelector(".dtpl-pane");
-  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden Set depth groove interrupted see sheet through c\/c count 4x 4× Set Edges Front edge as modelled ✎ /);
+  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Board thickness Set Edge round Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden Set depth groove interrupted see sheet through c\/c count 4x 4× Set Edges Front edge as modelled ✎ /);
   assert.doesNotMatch(text(host.querySelector(".drawing-rail")), /Marks|Catch|Verdict/);
   // One tolerance line set: label outside its box, Set live only when the value moved.
   const dts = pane.querySelectorAll("dt");

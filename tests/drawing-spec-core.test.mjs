@@ -394,7 +394,9 @@ const row = (feature, kind, value, at, extra = {}) => ({ sheet: 2, feature, kind
 
 test("ROW_KIND_WORDS names every hole row kind, phase 4's two included; an unknown kind reads 'dimension'", () => {
   assert.ok(Object.isFrozen(M.ROW_KIND_WORDS));
-  assert.deepEqual(Object.keys(M.ROW_KIND_WORDS), ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "pos_t", "pos_t_far", "cc", "dia", "depth", "ctq", "ctq_across"]);
+  assert.deepEqual(Object.keys(M.ROW_KIND_WORDS), ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "pos_t", "pos_t_far", "cc", "dia", "depth", "ctq", "ctq_across", "thickness", "edge_round"]);
+  assert.equal(M.describeRowKind("thickness"), "board thickness");
+  assert.equal(M.describeRowKind("edge_round"), "edge round");
   assert.equal(M.describeRowKind("pos_t_far"), "from the outside face");
   assert.equal(M.describeRowKind("pos_t"), "from the inside face");
   assert.equal(M.describeRowKind("ctq_across"), "relation across");
@@ -599,4 +601,120 @@ test("describeDiffRows words a swap with the datums of the after list", () => {
   const added = M.diffDimensionLists([], [row("H9", "pos_y", 10, hole(37, 10))]);
   assert.deepEqual(M.describeDiffRows(added, { datums: { y: "max" } }), ["1 position from the top edge added"]);
   assert.deepEqual(M.describeDiffRows(added, { edge_names: { y_min: "floor edge" } }), ["1 position from floor edge added"]);
+});
+
+// ----------------------------------------------------------------- Drawing Controls §5 step 4
+// thickness and edge_round are tolerance kinds; pos_t is a per-dimension face datum.
+// No default value anywhere (§6 Q3 open): a kind set nowhere prints nothing new.
+const EDGE_HOLE = { type: "hole", axis: "X", D: 2, pos: [2309, 5] };
+
+test("step 4: thickness and edge_round are tolerance kinds after counterbore_depth; pos_t is a position override kind", () => {
+  assert.deepEqual(M.TOLERANCE_KINDS.slice(-3), ["counterbore_depth", "thickness", "edge_round"]);
+  assert.deepEqual(M.POS_OVERRIDE_KINDS, ["pos_x", "pos_y", "pos_t"]);
+  assert.deepEqual(M.SPEC_VOCAB.override_dimension.args.from, ["min", "max", "inside", "outside"]);
+  assert.ok(M.SPEC_VOCAB.remove_override.args.kind.includes("pos_t"));
+  assert.equal(M.TOLERANCE_WORDS.thickness, "Board thickness");
+  assert.equal(M.TOLERANCE_WORDS.edge_round, "Edge round");
+});
+
+test("step 4: set_tolerance thickness / edge_round take the house grammar; the radius is never typed", () => {
+  const ok = M.validateOps([
+    { op: "set_tolerance", kind: "thickness", tol: "±0.3", reason: r },
+    { op: "set_tolerance", kind: "edge_round", tol: "+/- 0.30", reason: r },
+    { op: "set_tolerance", kind: "thickness", tol: "+0 -0.3", reason: r },
+  ]);
+  assert.equal(ok.rejected.length, 0);
+  assert.deepEqual(ok.ok.map((o) => o.tol), ["±0.3", "±0.3", "+0 -0.3"]);
+  const bad = M.validateOps([
+    { op: "set_tolerance", kind: "edge_round", tol: "R1 ±0.3", reason: r },
+    { op: "set_tolerance", kind: "thickness", tol: "18", reason: r },
+    { op: "set_tolerance", kind: "thickness", tol: "ISO 2768-m", reason: r },
+  ]);
+  assert.equal(bad.ok.length, 0);
+  assert.match(bad.rejected[0].reason, /"R1 ±0\.3" is not a tolerance/);
+  assert.match(bad.rejected[1].reason, /bare number/);
+  assert.match(bad.rejected[2].reason, /ISO 2768 is the general tolerance only/);
+  const { patch } = M.applySpecOps(null, ok.ok.slice(0, 2));
+  assert.deepEqual(patch.tolerances, { thickness: "±0.3", edge_round: "±0.3" });
+});
+
+test("step 4: override_dimension pos_t takes a face (inside | outside); pos_x / pos_y keep min | max", () => {
+  const ok = M.validateOps([
+    { op: "override_dimension", at: EDGE_HOLE, kind: "pos_t", from: "outside", reason: r },
+    { op: "override_dimension", at: { ...EDGE_HOLE, axis: "y" }, kind: "pos_t", from: "inside", reason: r },
+  ]);
+  assert.equal(ok.rejected.length, 0);
+  assert.deepEqual(plain(ok.ok[0]), { op: "override_dimension", reason: r, at: EDGE_HOLE, kind: "pos_t", from: "outside" });
+  const bad = M.validateOps([
+    { op: "override_dimension", at: EDGE_HOLE, kind: "pos_t", from: "min", reason: r },
+    { op: "override_dimension", at: EDGE_HOLE, kind: "pos_t", reason: r },
+    { op: "override_dimension", at: { ...EDGE_HOLE, axis: "Z" }, kind: "pos_t", from: "outside", reason: r },
+    { op: "override_dimension", at: EDGE_HOLE, kind: "pos_t", from: "outside", tol: "±0.1", reason: r },
+    { op: "override_dimension", at: EDGE_HOLE, kind: "pos_x", from: "inside", reason: r },
+    { op: "override_dimension", at: EDGE_HOLE, kind: "depth", from: "outside", tol: "±0.1", reason: r },
+  ]);
+  assert.equal(bad.ok.length, 0);
+  const why = bad.rejected.map((x) => x.reason);
+  assert.equal(why[0], "override_dimension: kind pos_t takes from (inside or outside: the face the position through the thickness is measured from)");
+  assert.equal(why[1], why[0]);
+  assert.equal(why[2], "override_dimension: kind pos_t needs a hole drilled into an edge; a hole in a face has no position through the thickness");
+  assert.match(why[3], /kind pos_t takes from only/);
+  assert.equal(why[4], "override_dimension: kind pos_x takes from (min or max: the edge the position is measured from)");
+  assert.equal(why[5], "override_dimension: from applies to pos_x, pos_y and pos_t only");
+  // upsert by (at, kind) and removal, like every override
+  const a = M.applySpecOps(null, [ok.ok[0]]).patch;
+  assert.deepEqual(a.overrides, [{ at: EDGE_HOLE, kind: "pos_t", from: "outside" }]);
+  assert.deepEqual(M.applySpecOps(a, [{ op: "remove_override", at: EDGE_HOLE, kind: "pos_t", reason: r }]).patch.overrides, []);
+});
+
+test("step 4: a pos_t is refused on a drawing known not to be composed; unknown or composed does not refuse", () => {
+  const op = M.validateOp({ op: "override_dimension", at: EDGE_HOLE, kind: "pos_t", from: "outside", reason: r }).ok;
+  const words = "this drawing is drawn without rules, so a position through the thickness is measured from the model's zero face; set Thickness from on the type's rule";
+  assert.equal(M.HONESTY_WORDS.pos_t_not_composed, words);
+  assert.deepEqual(M.contextRefusal(op, { panel: true, composed: false }), { reason: `override_dimension: ${words}`, category: "scope", lives_in: "portal" });
+  assert.equal(M.contextRefusal(op, { panel: true, composed: null }), null, "unknown never refuses");
+  assert.equal(M.contextRefusal(op, { panel: null, composed: null }), null);
+  assert.equal(M.contextRefusal(op, { panel: true, composed: true }), null);
+  assert.equal(M.contextRefusal(op, null), null);
+  const posY = M.validateOp({ op: "override_dimension", at: HOLE, kind: "pos_y", from: "max", reason: r }).ok;
+  assert.equal(M.contextRefusal(posY, { panel: true, composed: false }), null, "pos_x / pos_y are not touched");
+  // A stored one is flagged, never removed.
+  assert.equal(M.inertOp(op, { panel: true, composed: false }), words);
+  assert.equal(M.inertOp(op, { panel: true, composed: true }), null);
+  const patch = { overrides: [{ at: HOLE, kind: "pos_y", from: "max" }, { at: EDGE_HOLE, kind: "pos_t", from: "outside" }] };
+  assert.deepEqual(M.inertInPatch(patch, { panel: true, composed: false }), [{ key: "overrides[1]", why: words }]);
+  assert.deepEqual(M.inertInPatch(patch, { panel: true, composed: null }), []);
+  assert.deepEqual(M.inertInPatch(patch, { panel: true, composed: true }), []);
+  assert.equal(patch.overrides.length, 2);
+});
+
+test("step 4: blast radius — thickness and edge_round govern their own rows; outline no longer takes the thickness rows", () => {
+  const dims = [
+    { sheet: 1, feature: "outline", kind: "W", value: 520, at: null },
+    { sheet: 1, feature: "outline:0", kind: "H", value: 2269, at: null },
+    { sheet: 2, feature: "outline", kind: "thickness", value: 18, view: "B-B", at: null },
+    { sheet: 2, feature: "outline:1", kind: "thickness", value: 18, view: "C-C", at: null },
+    { sheet: 3, feature: "rounds:0", kind: "edge_round", value: 1, view: "header", at: null },
+    { sheet: 3, feature: "rounds:1", kind: "corner_round", value: 3, at: null },
+  ];
+  const keys = (ops) => M.touchedEntities(ops, dims).map((t) => `${t.feature}|${t.kind}`);
+  assert.deepEqual(keys([{ op: "set_tolerance", kind: "thickness", tol: "±0.3", reason: r }]), ["outline|thickness", "outline:1|thickness"]);
+  assert.deepEqual(keys([{ op: "set_tolerance", kind: "outline", tol: "+0 -0.5", reason: r }]), ["outline|W", "outline:0|H"]);
+  assert.deepEqual(keys([{ op: "set_tolerance", kind: "edge_round", tol: "±0.3", reason: r }]), ["rounds:0|edge_round"]);
+  assert.deepEqual(keys([{ op: "remove_tolerance", kind: "edge_round", reason: r }]), ["rounds:0|edge_round"]);
+  const pdims = [
+    { sheet: 3, feature: "H47", kind: "pos_t", value: 13, at: EDGE_HOLE },
+    { sheet: 3, feature: "H49", kind: "pos_t", value: 5, at: { ...EDGE_HOLE, pos: [2309, 13] } },
+  ];
+  assert.deepEqual(M.touchedEntities([{ op: "override_dimension", at: EDGE_HOLE, kind: "pos_t", from: "outside", reason: r }], pdims).map((t) => t.feature), ["H47"]);
+});
+
+test("step 4: the template words say Board thickness and Edge round; a body without them reads as before", () => {
+  const before = { tolerances: { outline: "+0 -0.5" } };
+  const after = { tolerances: { outline: "+0 -0.5", thickness: "±0.3", edge_round: "±0.3" } };
+  assert.equal(M.describeTemplateBody(after).tolerances, "Outline +0 / −0.5 · Board thickness ±0.3 · Edge round ±0.3");
+  assert.equal(M.describeTemplateBody(before).tolerances, "Outline +0 / −0.5");
+  assert.deepEqual(M.diffTemplateBodies(before, after), ["+ Board thickness ±0.3", "+ Edge round ±0.3"]);
+  assert.deepEqual(M.diffTemplateBodies(after, { tolerances: { ...after.tolerances, thickness: "+0 -0.3" } }), ["Board thickness ±0.3 → +0 / −0.3"]);
+  assert.deepEqual(M.diffTemplateBodies(before, before), ["No differences."]);
 });

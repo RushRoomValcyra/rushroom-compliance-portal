@@ -703,6 +703,111 @@ test("the From form reads the rule behind the row (level, rule) above its select
 });
 
 // ---------------------------------------------------------------------------
+// Drawing Controls §5 step 4: a pos_t / pos_t_far row's From picks a face.
+test("step 4: the From form of a row through the thickness offers Inside face | Outside face and posts pos_t with the face", async () => {
+  const dom = makeDom();
+  const posted = [];
+  const src = `
+    ${grab("el")}
+    ${grab("setChildren")}
+    ${line("drEdgeWords")}
+    ${line("drDimKey")}
+    ${app.match(/\n    (const POS_FORM = .+;)\n/)[1]}
+    const core = window.PortalSpecCore;
+    const spec = { rule_names: {} };
+    const edgeNames = () => ({}), datumSide = () => "min", closeForm = () => {}, setMsg = () => {};
+    const drBusy = async (btn, fn) => fn();
+    const postOps = async (ops) => { posted.push(...ops); return true; };
+    let openRow = null;
+    ${grab("openFromForm", "    ")}
+    return openFromForm;
+  `;
+  const openFromForm = new Function("document", "window", "posted", src)(dom.document, { PortalSpecCore: SpecCore }, posted);
+  const form = (r) => {
+    const tbody = dom.document.createElement("tbody");
+    const tr = dom.document.createElement("tr");
+    tbody.appendChild(tr); dom.document.body.appendChild(tbody);
+    openFromForm(tr, r);
+    return tbody.querySelector("tr.dr-dim-form");
+  };
+  const at = { type: "hole", D: 2, axis: "X", pos: [2309, 5] };
+  const f = form({ sheet: 3, feature: "H47", kind: "pos_t", value: 13, at });
+  const sel = f.querySelector("select");
+  assert.deepEqual(sel.querySelectorAll("option").map((o) => [o.attrs.value, dom.text(o)]), [["inside", "Inside face"], ["outside", "Outside face"]]);
+  assert.equal(sel.querySelectorAll("option").find((o) => o.attrs.selected).attrs.value, "inside", "a pos_t row is from the inside face now");
+  assert.match(dom.text(f), /From/);
+  const apply = f.querySelectorAll("button").find((b) => dom.text(b) === "Apply");
+  sel._value = "outside"; sel.onchange();
+  assert.equal(apply.disabled, false);
+  await apply.onclick();
+  assert.deepEqual(posted, [{ op: "override_dimension", at, kind: "pos_t", from: "outside", reason: "" }]);
+  assert.ok(SpecCore.validateOp(posted[0]).ok, "the op the form posts is one the core admits");
+  const far = form({ sheet: 3, feature: "H47", kind: "pos_t_far", value: 5, at }).querySelector("select");
+  assert.equal(far.querySelectorAll("option").find((o) => o.attrs.selected).attrs.value, "outside", "a pos_t_far row is from the outside face now");
+});
+
+// The face words hold only on a composed drawing: without rules a pos_t row is
+// measured from the model's zero face, so a drawing not composed, or of unknown
+// composition (honesty null, or composed null), keeps the depth tolerance form.
+test("step 4: a pos_t row opens the From form only when the drawing is known to be composed", () => {
+  const isPosRowSrc = app.match(/\n    (const isPosRow = \(r\) => [\s\S]+?;)\n/)[1];
+  const make = (honesty) => new Function("state", `${app.match(/\n    (const POS_FORM = .+;)\n/)[1]}\n${isPosRowSrc}\nreturn isPosRow;`)({ honesty });
+  const at = { type: "hole", D: 2, axis: "X", pos: [2309, 5] };
+  for (const kind of ["pos_t", "pos_t_far"]) {
+    assert.equal(make({ composed: true })({ kind, at }), true, `${kind}: composed`);
+    assert.equal(make({ composed: false })({ kind, at }), false, `${kind}: drawn without rules`);
+    assert.equal(make({ composed: null })({ kind, at }), false, `${kind}: composition unknown`);
+    assert.equal(make(null)({ kind, at }), false, `${kind}: no honesty`);
+  }
+  // pos_x / pos_y keep their From form whatever the composition.
+  for (const honesty of [null, { composed: null }, { composed: false }, { composed: true }]) {
+    assert.equal(make(honesty)({ kind: "pos_y", at }), true);
+    assert.equal(make(honesty)({ kind: "pos_x_far", at }), true);
+  }
+});
+
+// DRAWINGS_TAB_UX's From and Strip rows say what the form does through the thickness.
+test("step 4: DRAWINGS_TAB_UX's From row names the face form, its gate and its op; the Strip row the pos_t swap", () => {
+  const ux = readFileSync(new URL("../docs/DRAWINGS_TAB_UX.md", import.meta.url), "utf8");
+  const row = (name) => ux.split("\n").find((l) => l.startsWith(`| **${name}**`)) || "";
+  const from = row("From");
+  assert.match(from, /`pos_t`, `pos_t_far`/);
+  assert.match(from, /\*\*Inside face\*\* · \*\*Outside face\*\*/);
+  assert.match(from, /kind: pos_t, from: inside \\\| outside/);
+  assert.match(from, /known to be composed \(`honesty\.composed === true`\)/);
+  assert.match(from, /unknown composition the row keeps its edge-bore depth tolerance form/);
+  assert.match(ux.split("\n").find((l) => l.startsWith("| Strip |")) || "", /`pos_t` ↔ `pos_t_far`/);
+});
+
+test("step 4: the words of a pos_t op, a tolerance that printed nowhere, and its Drop", () => {
+  const src = `
+    ${line("drNum")}
+    ${line("drAtWords")}
+    ${line("drEdgeWords")}
+    ${grab("drOpWords")}
+    const drUnmatchedWords = ${app.match(/\n  const drUnmatchedWords = ([\s\S]+?\);)\n/)[1]}
+    const drUnmatchedDropOp = ${app.match(/\n  const drUnmatchedDropOp = ([\s\S]+?\);)\n/)[1]}
+    return { drOpWords, drUnmatchedWords, drUnmatchedDropOp, drEdgeWords };
+  `;
+  const F = new Function("specCore", src)(() => SpecCore);
+  const at = { type: "hole", D: 2, axis: "X", pos: [2309, 5] };
+  assert.equal(F.drOpWords({ op: "override_dimension", at, kind: "pos_t", from: "outside" }), "pos_t from outside face on Ø2 at (2309, 5)");
+  assert.equal(F.drOpWords({ op: "override_dimension", at, kind: "pos_t", from: "inside" }), "pos_t from inside face on Ø2 at (2309, 5)");
+  assert.equal(F.drOpWords({ op: "override_dimension", at, kind: "pos_y", from: "max" }), "pos_y from top edge on Ø2 at (2309, 5)", "pos_y unchanged");
+  assert.equal(F.drEdgeWords("pos_x", "min"), "left edge");
+  const tolU = { at: null, kind: "edge_round", tolerance: true, reason: "the STEP has no edge round" };
+  assert.equal(F.drUnmatchedWords(tolU), "Edge round — the STEP has no edge round");
+  assert.equal(F.drUnmatchedWords({ at: null, kind: "thickness", tolerance: true, reason: "no section of this drawing dimensions the board thickness" }),
+    "Board thickness — no section of this drawing dimensions the board thickness");
+  assert.deepEqual(F.drUnmatchedDropOp(tolU, { tolerances: { edge_round: "±0.3" } }), { op: "remove_tolerance", kind: "edge_round", reason: "" });
+  assert.equal(F.drUnmatchedDropOp(tolU, { tolerances: { thickness: "±0.3" } }), null, "set on the type or the Base: no Drop");
+  assert.equal(F.drUnmatchedDropOp(tolU, null), null);
+  const ovU = { at, kind: "pos_t", reason: "this drawing is drawn without rules: a position through the thickness is measured from the model's zero face" };
+  assert.match(F.drUnmatchedWords(ovU), /^pos_t on Ø2 at \(2309, 5\) — this drawing is drawn without rules/);
+  assert.deepEqual(F.drUnmatchedDropOp(ovU, null), { op: "remove_override", at, kind: "pos_t", reason: "" });
+});
+
+// ---------------------------------------------------------------------------
 // Unmatched: a type rule that took nothing is a link to the rule.
 test("Unmatched: a type rule that took nothing is named as a link to it on the type page; Drop stays on overrides", async () => {
   const dom = makeDom();

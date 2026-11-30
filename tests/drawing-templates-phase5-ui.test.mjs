@@ -240,6 +240,13 @@ test("the portal learns phase 4's kinds: the touched key folds the thickness pai
   const tk = new Function("specCore", `${fn("drToleranceKindFor", "  ")}\n  }\n return drToleranceKindFor;`)(() => SpecCore);
   for (const k of ["pos_x_far", "ctq", "ctq_across", "pos_y_top"]) assert.equal(tk({ kind: k }), "hole_position", k);
   for (const k of ["pos_t", "pos_t_far"]) assert.equal(tk({ kind: k }), "edge_bore_depth", k);
+  // Drawing Controls §5 step 4: the board thickness row (feature outline:N) opens Board thickness, not Outline;
+  // an edge round row opens Edge round; the outline's own rows keep Outline.
+  assert.equal(tk({ kind: "thickness", feature: "outline:1" }), "thickness");
+  assert.equal(tk({ kind: "thickness", feature: "outline" }), "thickness");
+  assert.equal(tk({ kind: "edge_round", feature: "rounds:0" }), "edge_round");
+  assert.equal(tk({ kind: "W", feature: "outline" }), "outline");
+  assert.equal(tk({ kind: "corner_round", feature: "rounds:1" }), null, "a corner blend has no tolerance kind yet");
   assert.match(app, /el\("td", \{ class: "mono", title: kindWords\(r\.kind\) \|\| null \}/, "the Kind cell says the kind in words on hover");
   assert.match(app, /title: kindList\.map\(\(\[k, n\]\) => `\$\{kindWords\(k\)\} ×\$\{n\}`\)\.join\(", "\) \|\| null/, "and so does the selection chip");
   // the words follow THIS drawing's datums and edge names (describeRowKind's context)

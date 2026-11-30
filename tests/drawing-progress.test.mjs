@@ -108,7 +108,7 @@ test("unmatched pair rules: both report shapes read, Drop posts remove_pair, sho
   assert.match(u, /u\.rule === "pair" \|\| u\.kind === "pair"/, "folded into unmatched_overrides with kind pair");
   assert.match(u, /r\.unmatched_rules/, "or reported apart as unmatched_rules");
   assert.match(app, /\{ op: "remove_pair", D: Number\(u\.D\), cc: Number\(u\.cc\), reason: "" \}/);
-  assert.match(app, /editable && drUnmatchedDropOp\(u\) && \(!u\.pair \|\| drPatchHasPair\(headPatch\(\), u\)\)/, "no Drop on a template pair the core would refuse");
+  assert.match(app, /editable && drUnmatchedDropOp\(u, headPatch\(\)\) && \(!u\.pair \|\| drPatchHasPair\(headPatch\(\), u\)\)/, "no Drop on a template pair the core would refuse");
   assert.match(app, /const list = drUnmatched\(spec\?\.issue_job\?\.result\);/, "the rail: the issue's job");
   assert.match(app, /const unmatched = drUnmatched\(result\);/, "the strip: the candidate's job");
   assert.match(app, /unmatched\.map\(\(u\) => unmatchedLine\(u, stripErr\)\)/, "the strip's lines carry Drop");
@@ -123,17 +123,19 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v492 on both shells (api.js 433); CLAUDE.md at 492", () => {
+test("cache v493 on both shells and the spec core (api.js 433); CLAUDE.md at 493", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "492", `${f}: ${a}`);
+    // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "493", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
   // 492: release facts on paper (Drawing Controls step 3): the check line, the Hand row, the count select; supplier.js reads the check line.
   assert.equal((read("supplier.html").match(/assets\/supplier\.js\?v=(\d+)/) || [])[1], "492", "supplier.html: supplier.js");
   // Both cores moved with phase 8 (487, kept in step at 488): ownSettingsCount, ruleBehindRow, stripForType; as with the House style (485, 486).
   // 490: the honesty pass (VIEW_KIND_ARGS, viewContext, contextRefusal, inertInPatch); the rules core kept in step.
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=492/);
+  // 493: step 4's kinds and pos_t in the spec core; the rules core is untouched and stays 492.
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=493/);
   assert.match(read("index.html"), /template-rules-core\.mjs\?v=492/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
@@ -143,7 +145,8 @@ test("cache v492 on both shells (api.js 433); CLAUDE.md at 492", () => {
   // 490: the honesty pass (Drawing Controls step 2).
   // 491: Standard costs (Gateway migration 0077, Order Operations' item 0077): the BOM toolbar's admin button and assets/standard-costs.js.
   // 492: release facts on paper (Drawing Controls step 3).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=492/);
+  // 493: Drawing Controls step 4 (CLAUDE.md moved by the session, not the build agents).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=493/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

@@ -545,6 +545,12 @@ same hole and set the same property, see §3.6 and Open decision 7.
 position, the depths, groove width and depth); the type page shows every line as `from Base` or
 `overridden`, like rules. Why from the first build: shelf length, door size and a back panel's
 size in its groove are the chain items that differ per type, and composing them is one merge.
+*Since DRAWING_CONTROLS §5 step 4 (built 2026-11-30, not deployed):* the Base lines include
+**Board thickness** (`thickness`) and **Edge round** (`edge_round`, the tolerance only; the radius
+is measured). Neither has a default (DRAWING_CONTROLS §6 Q3 is open): with nothing set, nothing new
+prints. A type's override of a Base line is honoured by the engine (`drawset.py` merges type over
+Base, the patch over both) and shown in the type's words, but has no editor yet: a type sandbox
+takes rule operations only.
 
 **Why a type version pins its Base version** and does not float on "the current Base": a released
 issue must be reproducible from its pin; every pin column (issue, job, patch) holds one version
@@ -1645,7 +1651,7 @@ what changes is where they go when the engineer chooses a wider scope:
 | `set_datum`, `set_from_top_rule` | a rule's measure (`add_rule`, `set_rule`) | — |
 | `set_inside_face`, `name_edge`, `set_edge_band` | `set_edges` | `set_edges` (the default tests) |
 | `set_hole_rule`, `add_pair`, `add_ctq` and their removals | a rule | a rule (the standard hole names) |
-| `set_tolerance` | the type's override of a Base line | the line |
+| `set_tolerance` | the type's override of a Base line (honoured by the engine; no editor yet, DRAWING_CONTROLS §5 step 4) | the line (Board thickness and Edge round since step 4, no default) |
 | `set_sheet_plan` | — | the plan |
 | `set_house_style` (not a drawing operation; Base only, §5.6) | — (refused: not a type key) | the House style |
 | `set_house_style` `words.<id>` (Base only, §5.6 Words and legend) | — (refused: not a type key) | a House style word |

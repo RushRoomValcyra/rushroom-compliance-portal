@@ -448,3 +448,14 @@ test("static: the pins the earlier tests hold stay; the general part never impor
   assert.match(http, /"Cache-Control": "no-cache, no-transform"/);
   assert.match(http, /: keep-alive\\n\\n/);
 });
+
+// Drawing Controls §5 step 4: the prompt teaches the two tolerance kinds and the pos_t face (static; no network).
+test("step 4: the prompt carries the pos_t face line, the tolerance-kind rule and worked examples 13-15", () => {
+  const src = read("supabase/functions/portal-ai/handlers/drawing-spec.ts");
+  assert.match(src, /kind pos_t with from: inside \| outside names the face one edge bore's position through the thickness is measured from \(only on a drawing composed by a type's rules; a face hole has none\)/);
+  assert.match(src, /Board thickness and edge round are kind tolerances: set_tolerance kind thickness \/ edge_round; the radius R1 is measured, never typed\./);
+  assert.match(src, /a new dimension kind \(board thickness and edge round are not new: they are tolerance kinds\)/);
+  assert.match(src, /13\. Ask: "board thickness ±0\.3"\. → set_tolerance \{kind: "thickness", tol: "±0\.3"\}\./);
+  assert.match(src, /14\. Ask: "R1 ±0\.3" \(the edge round\)\. → set_tolerance \{kind: "edge_round", tol: "±0\.3"\}/);
+  assert.match(src, /15\. Marked: one row "Ø2 at \(2309, 5\) pos_t 13"\. Ask: "measure this edge bore from the outside face"\. → override_dimension \{at: <copied>, kind: "pos_t", from: "outside"\}\./);
+});

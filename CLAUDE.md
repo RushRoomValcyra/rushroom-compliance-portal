@@ -7,7 +7,7 @@ Compliance portal for Rushroom AB's LED furniture product.
   - `portal-api`    — auth, CRUD, tenants, accounts, BOM (the hot path; no heavy deps)
   - `portal-ai`     — every Anthropic action + document parsing (jszip, pdf-lib)
   - `portal-cellar` — EU CELLAR SPARQL + relation inference
-- DB: Supabase Postgres (35 tables). Schema in supabase/migrations/*.sql
+- DB: Supabase Postgres (36 tables). Schema in supabase/migrations/*.sql
 - AI: ALL calls use `claude-opus-4-8` via api.anthropic.com/v1/messages
 
 ## Commands I use to deploy
@@ -62,7 +62,7 @@ and never describe unexercised code as working. Run `/status` to see where every
                               plus "Discovered While Building" for ideas found mid-build
 - docs/DECISIONS.md         — architectural decisions log (Claude appends after /ship)
 
-## Database — 35 tables across 7 domains
+## Database — 36 tables across 7 domains
 Action plan: steps
 Documents: documents, document_versions, uploads
 Standards: standards, standard_versions
@@ -93,6 +93,8 @@ Decide and Save (0073, no new table; docs/DRAWING_TEMPLATES.md §5-§6): a type'
         one Save is ONE database function, drawing_template_save(); the Base is changed only on
         Drawing Templates (the Mac's flat_panel file and Promote at Template scope make no version)
 Custom fields (PROP-040): custom_spec_fields
+Standard costs (Order Operations 0077): standard_cost_versions
+        (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
 Manufacturing (PROP-030): family_routing_steps, work_orders,
         work_order_steps, work_order_components
 
@@ -104,6 +106,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=490 (app.js, viewer.js, styles.css; api.js ?v=433; drawing-spec-core.mjs and template-rules-core.mjs ?v=490)
+Frontend cache version: ?v=491 (app.js, viewer.js, styles.css; api.js ?v=433; drawing-spec-core.mjs and template-rules-core.mjs ?v=490; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

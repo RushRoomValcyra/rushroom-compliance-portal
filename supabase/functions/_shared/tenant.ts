@@ -51,6 +51,8 @@ export const TENANT_TABLES = new Set([
   "component_costs", "currency_rates", "cost_baselines",
   // PROP-073: full BOM cost reviews (migration 0047)
   "cost_reviews",
+  // Order Operations 0077: standard cost of delivery and installation (migration 0077)
+  "standard_cost_versions",
   // Every cost save, append-only (migration 0049)
   "component_cost_history",
   // PROP-0059: surgery template register (migration 0054)

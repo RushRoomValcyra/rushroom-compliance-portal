@@ -1,4 +1,4 @@
-/* Rushroom AB — Engineering & Compliance Platform: the supplier pick list (0066)
+/* Rushroom AB — Engineering & Compliance Platform: the supplier pick list (0076)
  *
  *   PortalSupplierPicker.create({ token, supplierId, supplierName, label })
  *     → { el, value() }   value(): { supplier_id, supplier_name }

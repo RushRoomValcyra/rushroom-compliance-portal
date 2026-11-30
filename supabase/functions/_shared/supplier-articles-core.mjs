@@ -16,7 +16,7 @@ const text = (value) => (typeof value === "string" ? value.trim() : "");
 /**
  * Builds the list from bom_components, component_metadata (the preferred
  * supplier and its article number), component_costs (who each price came
- * from) and the supplier register (0066). A supplier is one entry per article
+ * from) and the supplier register (0076). A supplier is one entry per article
  * however it is registered: by its register id when the part or price points
  * at one (or its typed name matches a register name or alias), otherwise by
  * its typed name ignoring case, with supplier_id null. Articles without any

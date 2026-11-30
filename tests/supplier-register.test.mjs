@@ -1,4 +1,4 @@
-// The one supplier register (0066): checks, linking typed names, the list an
+// The one supplier register (0076): checks, linking typed names, the list an
 // admin links, and the contract Order Operations reads.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -108,8 +108,8 @@ test("parts and prices pick the supplier from the register; typed saves link by 
   for (const action of ["listSupplierOptions", "addSupplier", "listTypedSupplierNames", "linkTypedSupplierName"]) {
     assert.ok(api.includes(`action === "${action}"`), `${action} is missing`);
   }
-  const m = read("supabase/migrations/0066_supplier_register.sql");
+  const m = read("supabase/migrations/0076_supplier_register.sql");
   for (const col of ["preferred_supplier_id", "supplier_id", "aliases", "ordering_method", "currency", "lead_time_days", "payment_terms_days"]) {
-    assert.ok(m.includes(col), `0066 lacks ${col}`);
+    assert.ok(m.includes(col), `0076 lacks ${col}`);
   }
 });

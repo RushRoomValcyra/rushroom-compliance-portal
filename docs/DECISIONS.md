@@ -1556,14 +1556,132 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 
 ---
 
+## 2026-11-26 — CAD and drawings can be deleted by an admin, with rules by state and a trace
+
+**Feature:** `previewDelete` / `deleteObject { kind: drawing | drawing_revision | cad_model | cad_revision, id, confirm }` and a Delete dialog on the issue group, the revision group, the CAD model and the drawing surface.
+**Decision:** Deletion is admin-only. A draft goes on a click; a released or superseded revision, or one a supplier has fetched, goes only after its letter is typed back (the drawing number for a whole drawing, DELETE for a whole model). The storage objects are removed first, the current pointer is handed on by the release rule, and one `platform_audit` row plus one history line per part record every letter, file name and sha. A whole drawing a surgery template points at is refused.
+**Why:** Until today nothing could be deleted and every removal was SQL by hand. The status model treated a released revision as immutable because it is what the supplier holds; that is right with auditors and wrong for a company of one in its first month. The typed letter keeps the pause where it matters and the audit keeps the trace the immutability was protecting; the preview states what the supplier will see afterwards so the retraction is a decision, not an accident.
+**Consequences:** Migration 0067 widens `bom_component_history_change_type_check` with the two events (the insert is non-fatal, so the CHECK goes first, as 0031-0033 warned). `docs/STATUS_MODEL.md` §5.5. The supplier's file events survive the file (FK SET NULL). A drawing issue made from a deleted CAD file keeps its issue and loses its "Made from" pointer, which the dialog says before the click.
+**Files changed:** `supabase/migrations/0067_delete_history_events.sql`, `supabase/functions/portal-api/index.ts`, `assets/app.js` (v466), `tests/cad-drawing-delete.test.mjs`, `docs/STATUS_MODEL.md`, `docs/ROADMAP.md`.
+
+---
+
+## 2026-11-26 — Dynamic drawings: the eleven open decisions, settled as recommended
+
+**Decision:** ziirvass took every recommendation of `docs/DYNAMIC_DRAWINGS.md` §9 as decided ("Yes, all eleven"): (1) layer-1 edits are staged into one patch seq and rendered on an explicit Render, the pending count visible, the seq shown as `proposed`; (2) views and sheets are addressed by the derived id in v1, validated against the last render's `derived`, with class matching later; (3) hole-position tolerance stays per kind — the house rule — and a per-hole ask is a refusal until it recurs; (4) `drawing_dimensions` stays unwritten, the sidecar is the dimension record until a consumer exists; (5) the legacy per-part specs migrate to `flat_panel` + patch one at a time, each at its next issue; (6) template versions are immutable registrations with no Draft/Released of their own; (7) a release while an iteration is open is warned, not blocked; (8) template drift at release is an amber fact, not a block; (9) `--png-dpi` is added and the portal uses 150 only if Phase 4 shows misses; (10) any Rushroom user may accept an iteration until roles exist; (11) the model pin follows CLAUDE.md (claude-opus-4-8) and is not a drawing-engine decision.
+
+**Why:** Each recommendation keeps the smallest surface that still holds the invariant the design rests on — the spec holds no value, drawset verifies every render, the engineer decides last — and defers what has no consumer or no second person yet (a dimensions table nobody reads, template approval in a company of one, per-hole position tolerance that would change the stack layout).
+
+**Consequences:** Phase 1 (drawset: patch, overrides, sidecars) starts; Phase 0 was built the same day (fusion_scripts under git, `DRAWSET_SUMMARY`, exit 3, `geometry_sha256`). Decision 5 means Side Panel Left's next issue is the proof case of §7 Phase 1 (e).
+
+**Files changed:** `docs/DYNAMIC_DRAWINGS.md` (§9 marked decided), `docs/ROADMAP.md`, `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-26 — An iterated draft keeps its letter: the file moves, the identity does not
+
+**Decision:** A render in mode `iterate` targets the drawing's current issue, which must be `draft`, and produces a **candidate**; nothing on `drawing_revisions` changes until the engineer presses Keep. Keep calls `replaceDraftRevisionFile` — the second and last writer of a `drawing_revisions` row's file beside `insertDrawingRevision` — which re-checks draft and current, swaps `storage_path`, `file_name`, `source_cad_file_id`, `source_sha256` and the pins, and writes audit `drawing_draft_file_replaced`. The letter stays. The source facts move with the file: a draft rendered from CAD Rev B may be re-rendered from Rev C and "Made from" then says Rev C. On a released or superseded issue the only action is New issue from CAD → next letter, carrying the accepted patch (DYNAMIC_DRAWINGS §3.7).
+
+**Why:** A letter is release-facing identity; a patch seq is editing history. Minting a letter per iteration would give the supplier-facing register twenty drafts for one drawing and leave non-current orphans that §5.1 could never release. Rendering straight into the draft was rejected too: the draft row is what the release modal, the BOM history and "Made from" describe, and a verification-passing but wrong proposal must never be "the drawing", even for the twenty seconds before the engineer looks. One extra click buys a row that is never half-true and a previous file that survives a wrong patch. It is the drawing counterpart of STATUS_MODEL §5.2 bullet 4 (a draft CAD revision's file is replaced by the next send).
+
+**Consequences:** `drawing_render_jobs.mode` (`issue` · `iterate`), `replaces_revision_id`; `acceptDrawingIteration` / `discardDrawingIteration`; `tests/drawing-render.test.mjs` asserts statically that iterate never inserts a letter and that exactly two helpers write a revision's file. STATUS_MODEL §5.2 gains the bullet. A release while an iteration is open is a warning, not a block (§9 decision 7).
+
+**Files changed:** `docs/DYNAMIC_DRAWINGS.md`, `docs/STATUS_MODEL.md`, `docs/DRAWING_RENDER.md`, `supabase/migrations/0068_drawing_spec_governance.sql`, `supabase/functions/portal-api/index.ts`, `tests/drawing-render.test.mjs`, `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-26 — Spec truth lives in the portal: immutable template versions plus an append-only patch
+
+**Decision:** The portal owns the drawing spec as a governed document; the Mac owns only the function that renders it. Every distinct YAML body the worker registers is kept as an immutable row of `drawing_spec_versions` (name, version, body, body_sha256; no UPDATE path), and the catalogue row only points at what the Mac offers now (`current_version_id`). The per-drawing edits are an overlay stored as a snapshot per step in `drawing_spec_patches` (`seq`, `parent_id`, `operations`, `patch`, `patch_sha256`, `origin`, `status`), linear per drawing, never a full spec; `drawings.spec_patch_id` is the accepted one. A render job is handed the body and the patch from these rows — never a name — and the issue pins `spec_version_id`, `spec_patch_id`, `render_job_id`, `dimension_list_sha256` and `geometry_sha256`. The patch is composed in the portal and merged in drawset; the portal never materialises an effective spec. A new template version never moves a drawing by itself: Rebase is an explicit `carry` row per drawing.
+
+**Why:** The YAML was on one laptop, not in git, and `registerDrawingSpecs` deletes catalogue rows the Mac stops offering — a controlled document needs an owner with history, tenancy and audit, which the portal already has and the Mac does not. OCP cannot run in an edge function, so drawset stays on the Mac. Materialising the merge in JavaScript would be a second copy of `derive_template` and `feature_rule` that drifts. A template edit is a potential mass change across 51 drawings and must be a visible decision, not a side effect of restarting the worker. The stale-worker guard follows from the same rule: a worker that cannot echo `patch_sha256` renders the unpatched template as a silent no-op, so `finishDrawingRender` fails such a job with "worker predates spec patches; restart it".
+
+**Consequences:** Migration 0068 (three tables, pins on revisions and jobs, `current_version_id` / `template` on the catalogue); `_shared/drawing-spec-core.mjs` (`validateOps`, `applySpecOps`, `canonicalSha`, `parseTolerance`, `diffDimensionLists`, `touchedEntities`) shared by portal-api, portal-ai and the tests; `registerDrawingSpecs` carries bodies; `pollDrawingRenderJob` hands canonical JSON strings and their shas, the worker echoes them. Template versions have no Draft/Released of their own (§9 decision 6). Artefacts live under `drawings/<drawing_id>/renders/<job_id>/` in `DOC_BUCKET`.
+
+**Files changed:** `docs/DYNAMIC_DRAWINGS.md`, `docs/DRAWING_RENDER.md`, `supabase/migrations/0068_drawing_spec_governance.sql`, `supabase/functions/_shared/tenant.ts`, `supabase/functions/_shared/drawing-spec-core.mjs`, `supabase/functions/portal-api/index.ts`, `tools/drawing-worker/worker.py`, `tests/drawing-spec-core.test.mjs`, `tests/tenant-tables.test.mjs`, `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-26 — One template plus a patch per drawing, not one spec per part
+
+**Decision:** Every new drawing is `flat_panel` (or a later template) at a pinned version plus a patch that holds only what that drawing differs in; the legacy per-part specs (`side_panel_left`, `_right`, `_shared`) register as versions with `kind = part_spec`, keep working untouched, and migrate to template + patch one at a time, each at its next issue (§9 decision 5). A patch may hold no printed value: tolerance fields are strings in the house grammar (`±n`, `+n -n`, `+n -0`, `0 -n`; `ISO 2768-[fmcv]` for `general`), a bare number in a tolerance or name field is refused, unknown keys are refused by name, and `title` / `drawing_number` / `issue` / `date` / `set_name` are portal facts the patch may not carry. The only numbers allowed are selectors and thresholds drawset already owns (`D`, `pos`, `only_at`, `cc`, `within`, `offset`, `scale`, `y_range` …); drawset prints what it measures in the STEP. Ops in, snapshot out: the operations are what the dialogue, the audit and the diff speak; the snapshot is what the worker needs and what an issue cites by sha; ops are never replayed.
+
+**Why:** "The spec should be a simple template, one per part is unreasonable" (ziirvass, 2026-11-26, after the Spec box offered side_panel_left to a fixed back panel). A full spec per drawing is 51 copies of the house content that drift apart; a patch is the diff an engineer actually means and a reviewer can read in one screen. Keeping values out of the patch keeps the invariant the whole engine rests on: drawset verifies every dimension against the STEP, so there is no field in which a wrong number could be typed and printed. `side_panel_left.patch.json` over `flat_panel` already equals the legacy spec in `geometry_sha256` with zero value changes (Phase 1 proof e).
+
+**Consequences:** `drawing_render_specs.template`; `SPEC_VOCAB` in `drawing-spec-core.mjs` is the closed set of operations the validator admits and the AI schema's enum is generated from; `OVERRIDE_KINDS` = dia, depth, groove_width, groove_depth, pocket_depth (no per-hole position tolerance in v1, §9 decision 3); scales ∈ {1, 2, 5, 10, 20}. A render modal offers templates to every part, marked "(template)".
+
+**Files changed:** `docs/DYNAMIC_DRAWINGS.md`, `docs/DRAWING_RENDER.md`, `supabase/functions/_shared/drawing-spec-core.mjs`, `supabase/migrations/0068_drawing_spec_governance.sql`, `tests/drawing-spec-core.test.mjs`, `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-26 — A dimension is addressed by its geometry, never by its index
+
+**Decision:** "Change the tolerance on one certain measurement" needs an address for one dimension, and `H12` is not one: it is a TopExp enumeration index that renumbers when the CAD changes. The address is geometric, the convention `features[].only_at` already uses — hole `{ type: "hole", axis, D, pos: [p0, p1] }` matched ±0.01 mm, groove `{ type: "groove", axis, offset }`, pocket `{ type: "pocket", at: [x, y] }` (floor centre) — plus a `kind`. drawset emits `at` on every dimension-list row and every entity in the sidecar; the browser resolves a clicked row or box to an address without ever showing `H12`; `diffDimensionLists` keys rows by `(at, kind)`. An override whose feature is no longer where it was is **reported as unmatched and the render still succeeds**. `at` travels in the sidecars, not in the hashed fields: `dimension_list_sha256` over the seven existing fields is unchanged (Issue B's a38c2186 stays the regression oracle), and `geometry_sha256` over sorted `(feature, kind, value)` is written beside it so "same geometry, different annotation" is a claim the diff can make.
+
+**Why:** A patch must survive a CAD revision as long as the feature is still there, and must say so plainly when it is not — after a CAD change the first render has to produce a new dimension list so the engineer has something to re-target against; failing the render there would leave nothing to click. Two fingerprints are needed because tol and text are hashed in the first, so it stops meaning "same drawing" the moment a tolerance is edited.
+
+**Consequences:** `dimensions.json` and `entities.json` sidecars on every render, uploaded by the worker and pinned via `render_job_id`; `unmatched_overrides` on the job result and, in Phase 6, on the release preview; `drawing_dimensions` stays unwritten (§9 decision 4) — the sidecar is the dimension record until a consumer exists; `touchedEntities(ops, dims)` shows the blast radius of a patch before the job runs.
+
+**Files changed:** `docs/DYNAMIC_DRAWINGS.md`, `docs/DRAWING_RENDER.md`, `supabase/functions/_shared/drawing-spec-core.mjs`, `supabase/functions/portal-api/index.ts`, `tools/drawing-worker/worker.py`, `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-27 — The drawing dialogue: the engineer chooses the scope; a template change is a promoted version proved on one drawing first; the Mac file is a mirror
+
+**Decision:** ziirvass took every recommendation of `docs/DRAWING_DIALOGUE.md` §9, one by one: (1) the portal holds the current template body and the worker mirrors it into `specs/<name>.yaml` (`.bak` kept); a hand edit on the Mac still registers as a new version; (2) after a promotion every other drawing on that template rebases one at a time, each a candidate with a diff and a Keep, the count per version visible in the register — no batch; (3) the per-callout datum `override_dimension { from }` covers `pos_x` and `pos_y` from the start; (4) with something marked, the scope row preselects *This callout*; (5) the prompt row sits under the selection chips in the Dimensions section; (6) a drawing on a legacy `part_spec` cannot use Template scope — it migrates to `flat_panel` first; (7) any Rushroom user may promote, as Keep and Release today. With them the design itself: the scope of a turn (this callout · this drawing · the template) is a control the engineer sets, never an inference the model makes; `set_sheet_plan { face_order }` is a derivation knob, not three hand ranges; a dimension measured from the other edge is a different dimension (`pos_y_top`, `pos_x_far`), so the diff and the geometry hash say so; a template-scope Apply writes a new immutable `drawing_spec_versions` row (`origin = portal`) and carries the asking drawing onto it before any other drawing sees "v2 available".
+
+**Why:** Whether fifty drawings change is not something a model should guess, and asking on every turn would be the same cost in the other direction. Promote inverts nothing decided on 2026-11-26 — truth already lived in the portal; the file on the Mac had stayed the author only because no one had asked to edit the template from the portal. Per-hole *position tolerance* stays code because it changes the stack layout; per-hole *datum* is a lookup into the from-top stack drawset already keeps, so the earlier exclusion was right for the one and wrong for the other. One rebase at a time because each is a verified, release-facing change to a document a supplier may hold.
+
+**Consequences:** Phase 5 grows from 3 to 5 days (drawset `plan` and `from`, migration 0069, `promoteDrawingSpecOps`, the worker mirror, the prompt row with its scope control; eleven proofs in DRAWING_DIALOGUE §8); the §10 out-of-scope line on template editing is struck; `OP_LEVEL` joins `SPEC_VOCAB` as a tested constant.
+
+**Files changed:** `docs/DRAWING_DIALOGUE.md`, `docs/DYNAMIC_DRAWINGS.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-28 — Drawing templates: a shared Base and a rule set per part type, authored on a reference CAD and tried in a sandbox
+
+**Decision:** A drawing template is a shared Base (title block, general tolerance, sheet layout, standard hole names) plus one rule set per part type (side panel, door, shelf, plinth, back panel, bottom, top …). A rule is a group of features plus how they are measured: datum per direction, c/c "can be" or "shall be", tolerances. Rules are added, edited and deleted on a reference drawing whose CAD the user picks from any part, and tried in a sandbox before they become the type's version through the preview across the type's drawings. Precedence: drawing > type > Base; within a type, list order (the later rule wins). Size variants and mirror images are one type. The eight follow-up questions were answered as recommended: per part type; a broken "shall be" c/c fails the drawing; vertical pairs first; tolerance per rule and per c/c; datum triangles with letters; a Base change moves every type in one preview and one Save; list order wins; Side Panel Left joins the type once its dimension list is proved equal.
+
+**Why:** Tolerance chains differ per part type, and datums differ within one panel, so one rule set with one datum per panel (the 2026-11-27 design, decision 10) cannot express how a side panel or a door is measured. The owner's words: "it is not one for all, and rules for parts are different due to tolerance chain effects. it has to be dynamic."
+
+**Consequences:** About 66.5 days in nine phases, 26.5 of them renderer work. Rules can be authored and their catch seen from phase 2; the sheets are drawn from them from phase 5. The 2026-11-27 test-part sandbox (decision 5) is replaced by a working copy on real CAD; the single-datum decision (10) is superseded. Design: `docs/DRAWING_TEMPLATES.md`.
+
+**Files changed:** `docs/DRAWING_TEMPLATES.md` (new), `docs/DECISIONS.md`.
+
+---
+
+## 2026-11-28 — Drawing template rules: one evaluator in the engine, "in a face" as a selector word, the feature cache keyed by format
+
+**Decision:** (1) Which holes a rule takes is computed only by the engine (`fusion_scripts/catch.py`), as a small job on the worker with no render; the browser and the API check shapes and words (`_shared/template-rules-core.mjs`) and never evaluate a selector. (2) "Drilled in" gains the value **in a face** (any hole in a face, whichever way it opens). (3) `cad_feature_cache` is keyed by CAD file, STEP sha and a features format number (`FEATURES_FORMAT`, the same constant in catch.py and render-job-core.mjs), not by the engine version. (4) The inside-face test "most blind holes" counts the raw features, before two-sided holes are merged.
+
+**Why:** (1) A second evaluator in the browser would answer faster and drift from the one that draws; a catch is about 1.2 s on the worker. (2) Without it the design's own seed rule 5, "any hole in a face within 60 of the top edge", also took the two Ø2 in the rear edge: 5 holes, not 3. With it the seven seed rules give exactly the design's counts on Side Panel Left Rev B (8, 9, 9, 4, 3, 1, 2; base default 19), pinned in `proofs/run_catch.py`. (3) Keyed by engine version, every engine commit would empty the cache and re-read every STEP. (4) Counted after the merge, Side Panel Shared reads 2 / 0 and passes silently; raw it reads 40 / 38 and fails by name, which is what §3.1 asks for.
+
+**Consequences:** A catch waits for the worker's poll (up to 5 s) and shows a bar. A change to what `step2d.features` returns must bump `FEATURES_FORMAT` in both places (a test compares them). Grooves, pockets and relations are not selectable yet.
+
+**Files changed:** `supabase/functions/_shared/template-rules-core.mjs`, `fusion_scripts/catch.py`, `docs/DRAWING_TEMPLATES.md`.
+
+---
+
+## 2026-11-29 — Order Operations gets a unit cost per planner BOM entry (resolver contract v3)
+
+**Decision:** `resolvePlannerBom` v3 sends one `unit_cost` per BOM entry — amount in minor units of the currency Order Operations asks for, the currency and `actual`/`estimated` — computed exactly as the BOM cost view computes it (`cost-math.mjs`: landed cost; an assembly kept as one line is the sum of its children; actual before estimate; today's rates). Nothing else of a cost leaves this portal: no supplier, quote, evidence, transport or customs detail. Costs still never reach the supplier page.
+
+**Why:** Mathias (2026-11-29): the BOM now carries costs, and each order Order Operations builds should show its COGS. Order Operations keeps the figure with its BOM snapshot, so an order's COGS stays as it was when its BOM was resolved. The portal owns costs and rates, so it converts; Order Operations does no currency arithmetic. This replaces the earlier rule that costs never reach Order Operations, which `listSupplierArticles` (contract v1, supplier prices for purchase orders) had already relaxed without a decision of its own.
+
+**Consequences:** `tests/cost-api.test.mjs` now guards the narrower rule: the resolver core does no cost work, and a v3 unit cost carries only `amount_minor`, `currency` and `kind`. A part without a cost or a rate gives `null`, which Order Operations shows as incomplete COGS rather than a wrong figure. A change to `landed()` or the roll-up changes the COGS of BOMs resolved afterwards, never of earlier ones.
+
+**Files changed:** `supabase/functions/_shared/bom-entry-costs-core.mjs`, `supabase/functions/_shared/planner-resolver-core.mjs`, `supabase/functions/portal-api/index.ts`, `supabase/functions/portal-api/handlers/costs.ts`, `docs/PLANNER_MAPPINGS.md`, `tests/bom-entry-costs.test.mjs`, `tests/planner-resolver.test.mjs`, `tests/cost-api.test.mjs`.
+
+---
+
 ## 2026-11-26 — One supplier register, in the Gateway
 
 **Decision (Matte, 2026-11-26):** The Gateway's `suppliers` table is the one supplier register. It holds who a supplier is (name, organisation number, country, currency), how it takes orders (email, web shop or other, with the address), its usual lead time and payment terms, and its contact; the portal logins of 0065 hang off the same row. A part's supplier (`component_metadata.preferred_supplier_id`) and a price's supplier (`component_costs.supplier_id`) point at it and are picked from a list with "+ New supplier…", never typed. Order Operations reads the register through the service action `listSupplierRegister` and keeps a copy for its purchase orders; it no longer adds or edits suppliers.
 
 **Why:** A supplier lived in four places: typed on each part, typed on each price, this register (logins only) and Order Operations' register (purchasing terms). They were matched by name, so "GQK" and "XIAMEN GQK Technology" were two suppliers, and Italiana Ferramenta was in SEK in Order Operations while its BOM price is in EUR. The Gateway defines the product and who it is bought from; Order Operations executes purchasing (decisions 0006 and 0012 there).
 
-**Consequences:** Migration 0066. Typed names stay on the rows: on a part the name follows the register, on a price it keeps what was typed (cost history is append-only). Names typed before the register are listed on Accounts → Suppliers for an admin to link once; the typed name becomes an alias so the quote reader, AI fill and cost import link it themselves next time. `listSupplierArticles` carries `supplier_id`. New actions: `listSupplierOptions`, `addSupplier`, `listTypedSupplierNames`, `linkTypedSupplierName`, `listSupplierRegister`.
+**Consequences:** Migration 0076. Typed names stay on the rows: on a part the name follows the register, on a price it keeps what was typed (cost history is append-only). Names typed before the register are listed on Accounts → Suppliers for an admin to link once; the typed name becomes an alias so the quote reader, AI fill and cost import link it themselves next time. `listSupplierArticles` carries `supplier_id`. New actions: `listSupplierOptions`, `addSupplier`, `listTypedSupplierNames`, `linkTypedSupplierName`, `listSupplierRegister`.
 
-**Files changed:** `supabase/migrations/0066_supplier_register.sql`, `supabase/functions/_shared/supplier-register-core.mjs`, `supabase/functions/_shared/supplier-articles-core.mjs`, `supabase/functions/portal-api/index.ts`, `supabase/functions/portal-api/handlers/costs.ts`, `assets/supplier-picker.js`, `assets/app.js`, `assets/cost-forms.js`, `assets/cost-view.js`, `index.html`, `supplier.html`, `docs/PLANNER_MAPPINGS.md`, `tests/supplier-register.test.mjs`, `CLAUDE.md`.
+**Files changed:** `supabase/migrations/0076_supplier_register.sql`, `supabase/functions/_shared/supplier-register-core.mjs`, `supabase/functions/_shared/supplier-articles-core.mjs`, `supabase/functions/portal-api/index.ts`, `supabase/functions/portal-api/handlers/costs.ts`, `assets/supplier-picker.js`, `assets/app.js`, `assets/cost-forms.js`, `assets/cost-view.js`, `index.html`, `supplier.html`, `docs/PLANNER_MAPPINGS.md`, `tests/supplier-register.test.mjs`, `CLAUDE.md`.
 
 ---

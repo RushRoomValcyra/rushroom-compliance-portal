@@ -33,11 +33,19 @@ test("handlers read through tdb with named columns", () => {
   assert.ok(!/select\("\*"\)|select\(\)/.test(handler), "select * in the cost handler");
 });
 
-test("cost code never reaches the supplier page or Order Operations", () => {
+// 2026-11-29 (docs/DECISIONS.md): Order Operations gets one unit cost per
+// planner BOM entry (resolver contract v3, for an order's COGS) and nothing
+// else of a cost: no supplier, quote, evidence, transport or customs detail.
+test("cost code never reaches the supplier page; Order Operations gets only a unit cost per BOM entry", () => {
   const supplier = read("supplier.html");
   assert.ok(!/cost-(forms|view)\.js/.test(supplier), "cost scripts are loaded on supplier.html");
   const resolver = read("supabase/functions/_shared/planner-resolver-core.mjs");
-  assert.ok(!/cost/i.test(resolver), "the planner resolver mentions cost");
+  assert.ok(!/import[^\n]*cost/i.test(resolver) && !/component_costs|currency_rates|landed\(/.test(resolver), "the planner resolver core does cost work");
+  const entryCosts = read("supabase/functions/_shared/bom-entry-costs-core.mjs");
+  const sent = entryCosts.match(/\? \{ (amount_minor[^}]*) \}/);
+  assert.ok(sent, "the unit cost sent to Order Operations is not found");
+  assert.deepEqual(sent[1].split(",").map((part) => part.trim().split(":")[0]), ["amount_minor", "currency", "kind"],
+    "a v3 unit cost carries only amount_minor, currency and kind");
   const index = read("index.html");
   for (const f of ["cost-forms.js", "cost-view.js"]) {
     assert.ok(index.indexOf(f) > 0 && index.indexOf(f) < index.indexOf("assets/app.js"), `${f} must load before app.js`);

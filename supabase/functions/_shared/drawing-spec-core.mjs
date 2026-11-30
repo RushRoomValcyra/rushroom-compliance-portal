@@ -1,0 +1,1417 @@
+/* Rushroom AB — Engineering & Compliance Platform: the drawing spec patch's
+ * pure rules (docs/DYNAMIC_DRAWINGS.md §3.3, §4.4, §5).
+ *
+ * Pure functions, no DOM, no network, no Deno/Node-only APIs (sha256 goes
+ * through globalThis.crypto.subtle, which Deno, Node ≥ 18 and the browser all
+ * have). ONE file for four users, so the vocabulary cannot drift apart:
+ *   - portal-api  (applyDrawingSpecOps: validateOps → applySpecOps, canonicalSha
+ *                  for patch_sha256 / spec_body_sha256, touchedEntities)
+ *   - portal-ai   (proposeDrawingSpecOps: the op enum of its JSON schema is
+ *                  Object.keys(SPEC_VOCAB); the proposal is re-validated here)
+ *   - the browser (diffDimensionLists for the compare strip)
+ *   - the tests   (tests/drawing-spec-core.test.mjs)
+ *
+ * The one rule everything here enforces: NO FIELD CAN HOLD A PRINTED VALUE.
+ * drawset prints what it measures in the STEP; a patch carries tolerances,
+ * names, datum rules and selectors only. A bare number in a tolerance or name
+ * field is refused; the only numbers admitted are the selectors and
+ * thresholds drawset already owns (D, pos, only_at, cc, within, offset,
+ * y_from_top_within, scale, y_range, *_shown, box, index, part).
+ *
+ * Ops in, snapshot out. An op carries intent and a reason (what the dialogue,
+ * the audit and the diff speak); the snapshot is what the worker hands drawset
+ * under `patch:` and what an issue cites by sha. The portal never merges the
+ * patch into the template — drawset does (apply_patch), so there is one copy
+ * of the derivation.
+ *
+ * Axes: drawset's hole axes are upper case (AX = 'XYZ'; feature_rule compares
+ * them exactly), so hole/at/through axes are normalised to upper case here.
+ * Datum axes (set_datum) are the lower-case keys datums.x / datums.y.
+ */
+
+// ---------------------------------------------------------------------------
+// Closed sets
+// ---------------------------------------------------------------------------
+export const TOLERANCE_KINDS = [
+  "general", "outline", "hole_position", "hole_depth", "edge_bore_depth",
+  "pocket_depth", "groove_width", "groove_depth", "counterbore_depth",
+];
+/** Per-dimension override kinds that take a tolerance or a name. No per-hole
+ *  position TOLERANCE (§4.3: ptol is per face sheet). */
+export const OVERRIDE_KINDS = ["dia", "depth", "groove_width", "groove_depth", "pocket_depth"];
+/** Per-dimension DATUM kinds (docs/DRAWING_DIALOGUE.md §4.2): `from` names the
+ *  edge one hole's position is measured from; drawset prints the row as
+ *  pos_y_top / pos_x_far when that edge is not the datum. No tol, no name.
+ *  The row kinds drawset prints for a hole (ROW_KIND_WORDS below says each in
+ *  words): pos, pos_x, pos_x_far, pos_y, pos_y_top, pos_t, pos_t_far (through
+ *  the thickness, from the inside / the outside face: drawing templates phase
+ *  4), cc, dia, depth, ctq (a relation in height), ctq_across (a relation across). */
+export const POS_OVERRIDE_KINDS = ["pos_x", "pos_y"];
+export const FACE_ORDERS = ["top_down", "bottom_up"];
+/** Where a change lives (DRAWING_DIALOGUE §3): the engineer's choice on the prompt row. */
+export const LEVELS = ["callout", "drawing", "template"];
+/** Why a proposal refuses an ask, and where the change actually lives (DYNAMIC_DRAWINGS §5.2, DRAWING_DIALOGUE §7). */
+export const REFUSAL_CATEGORIES = ["needs_code", "house_style", "value_in_spec", "not_in_step", "ambiguous", "relation", "scope"];
+export const LIVES_IN = ["drawset.py", "step2d.py", "door_dwg.py", "STEP", "house_rule", "portal", "base_house_style"];
+export const VIEW_KINDS = ["edge", "section", "groove_section", "detail", "cup_section"];
+export const SHEET_KINDS = ["overview", "face", "door_overview", "hinge_sheet", "part_sheet"];
+/** House scales. 2:1 and 5:1 are the integers 2 and 5 (drawset prints n:1 when S ≥ 1 on a detail). */
+export const SCALES = [1, 2, 5, 10, 20];
+export const EDGES = ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"];
+export const SIDES = ["min", "max"];
+export const HOLE_AXES = ["X", "Y", "Z"];
+export const DATUM_AXES = ["x", "y"];
+export const ORIENTS = ["portrait", "landscape"];
+export const FACES = ["inside", "outside"];
+export const CTQ_COLUMNS = ["rearmost", "frontmost"];
+/** Portal facts build_temp_spec writes; never a patch's business (§3.3). */
+export const PORTAL_FACT_KEYS = ["title", "drawing_number", "issue", "date", "set_name"];
+export const REASON_MAX = 160;
+export const PATCH_SCHEMA_VERSION = 1;
+
+// ---------------------------------------------------------------------------
+// Argument types used by SPEC_VOCAB. An arg's type is either one of these
+// strings or an array (an enum of admitted values).
+//   tol        tolerance string in the house grammar (ISO 2768-x only for general)
+//   text       free text, never a bare number (names, captions, labels)
+//   text_null  text or null (clears an edge band)
+//   number     finite number ≥ 0 (a selector or threshold drawset owns)
+//   integer    finite integer ≥ 1 (a sheet number, a part index)
+//   index      finite integer ≥ 0 (a view's groove / hole index)
+//   scale      one of SCALES
+//   at         a geometric address (§3.5)
+//   only_at    [[x, y], …]
+//   range      [a, b] numbers, a ≤ b
+//   id         a view id (A, B-B, cup) — text, never a bare number
+//   id_list    [id, …]
+//   labels     { z_min?: text, z_max?: text }
+//   through    { D, axis?, open_at?, index? } — the hole class a section cuts
+//   around     { D, index? } — the hole a detail is drawn around
+//   box        { x_from_datum, y_half } — a detail's window (selectors, not printed)
+//   ctq_end    { D, column }
+//   about      { D } — the hole class a pair sits symmetrically about
+// ---------------------------------------------------------------------------
+export const SPEC_VOCAB = Object.freeze({
+  set_tolerance:     { args: { kind: TOLERANCE_KINDS, tol: "tol" }, required: ["kind", "tol"] },
+  remove_tolerance:  { args: { kind: TOLERANCE_KINDS }, required: ["kind"] },
+  set_inside_face:   { args: { side: SIDES }, required: ["side"] },
+  set_datum:         { args: { axis: DATUM_AXES, side: SIDES }, required: ["axis", "side"] },
+  set_from_top_rule: { args: { within: "number" }, required: ["within"] },
+  name_edge:         { args: { edge: EDGES, name: "text" }, required: ["edge", "name"] },
+  set_edge_band:     { args: { edge: EDGES, text: "text_null" }, required: ["edge", "text"] },
+  set_hole_rule:     { args: { D: "number", axis: HOLE_AXES, name: "text", dia_tol: "tol", depth_tol: "tol", only_at: "only_at" }, required: ["D", "axis"] },
+  remove_hole_rule:  { args: { D: "number", axis: HOLE_AXES, only_at: "only_at" }, required: ["D", "axis"] },
+  set_sheet_plan:    { args: { face_order: FACE_ORDERS }, required: ["face_order"] },
+  override_dimension:{ args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS], tol: "tol", name: "text", from: SIDES }, required: ["at", "kind"] },
+  remove_override:   { args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS] }, required: ["at", "kind"] },
+  add_pair:          { args: { D: "number", cc: "number", about: "about" }, required: ["D", "cc"] },
+  remove_pair:       { args: { D: "number", cc: "number" }, required: ["D", "cc"] },
+  add_ctq:           { args: { a: "ctq_end", b: "ctq_end", within: "number", label: "text" }, required: ["a", "b", "within", "label"] },
+  remove_ctq:        { args: { label: "text" }, required: ["label"] },
+  set_view:          { args: { id: "id", scale: "scale", caption: "text", y_max_shown: "number", y_min_shown: "number", x_shown: "number", labels: "labels" }, required: ["id"] },
+  add_view:          { args: { kind: VIEW_KINDS, edge: EDGES, through: "through", normal: ["x"], groove: "index", around: "around", box: "box", scale: "scale", caption: "text", y_max_shown: "number", y_min_shown: "number", x_shown: "number", labels: "labels" }, required: ["kind"] },
+  remove_view:       { args: { id: "id" }, required: ["id"] },
+  set_sheet:         { args: { sheet: "integer", scale: "scale", orient: ORIENTS, y_range: "range", views: "id_list" }, required: ["sheet"] },
+  add_sheet:         { args: { kind: SHEET_KINDS, orient: ORIENTS, scale: "scale", y_range: "range", views: "id_list", face: FACES, part: "index" }, required: ["kind"] },
+  remove_sheet:      { args: { sheet: "integer" }, required: ["sheet"] },
+});
+export const OPS = Object.freeze(Object.keys(SPEC_VOCAB));
+
+/** The level CEILING of each op (DRAWING_DIALOGUE §3): an override is one
+ *  callout's business; views and sheets carry ids derived per part, so they
+ *  stay on the drawing; the rest may be promoted into the template. The scope
+ *  the engineer chooses is a ceiling, never a coercion: under Template an op
+ *  with a lower ceiling stays on the drawing and the card says so. */
+export const OP_LEVEL = Object.freeze({
+  set_tolerance: "template", remove_tolerance: "drawing", set_inside_face: "template", set_datum: "template", set_from_top_rule: "template",
+  name_edge: "template", set_edge_band: "template", set_hole_rule: "template", remove_hole_rule: "template",
+  set_sheet_plan: "template", add_pair: "template", remove_pair: "template", add_ctq: "template", remove_ctq: "template",
+  override_dimension: "callout", remove_override: "callout",
+  set_view: "drawing", add_view: "drawing", remove_view: "drawing",
+  set_sheet: "drawing", add_sheet: "drawing", remove_sheet: "drawing",
+});
+export const levelOf = (op) => OP_LEVEL[op && typeof op === "object" ? op.op : op] || null;
+/** The template body's own keys a promotion may write (never overrides, views or sheets: derived per part). */
+export const TEMPLATE_KEYS = Object.freeze(["tolerances", "datums", "plan", "edge_names", "edge_band", "features", "pairs", "ctq"]);
+
+/** What each view kind must carry besides `kind` (drawset reads these without a default). */
+export const VIEW_KIND_REQUIRED = Object.freeze({
+  edge: ["edge"],
+  section: ["through"],
+  groove_section: ["groove"],
+  detail: ["around", "box"],
+  cup_section: ["through"],
+});
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+const BARE_NUMBER = /^\s*[-+−]?\d+(?:[.,]\d+)?\s*(?:mm)?\s*$/i;
+/** "12", " 0.5 ", "-3", "12 mm" — a value, not a tolerance or a name. */
+export const isBareNumber = (v) => isNum(v) || (typeof v === "string" && BARE_NUMBER.test(v));
+const near = (a, b, eps = 0.01) => isNum(a) && isNum(b) && Math.abs(a - b) < eps;
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+// ---------------------------------------------------------------------------
+// Tolerance grammar — ±n | +n -n | +n -0 | 0 -n | ISO 2768-[fmcv]
+// ---------------------------------------------------------------------------
+const NUM = "\\d+(?:\\.\\d+)?";
+const RE_SYM = new RegExp(`^(?:\\u00b1|\\+/-|\\+-)\\s*(${NUM})$`);
+const RE_ASYM = new RegExp(`^(\\+?${NUM})\\s+[-\\u2212](${NUM})$`);
+const RE_ISO = /^ISO\s*2768\s*-\s*([fmcv])$/i;
+
+const stripNum = (s) => {
+  // "0.50" → "0.5", "0.0" → "0", "1.0" → "1"; leaves "0.3" alone.
+  if (!s.includes(".")) return s;
+  const t = s.replace(/0+$/, "").replace(/\.$/, "");
+  return t === "" ? "0" : t;
+};
+
+/**
+ * parseTolerance("+0.3 -0") → { ok: true, form: "asym", text: "+0.3 -0" }
+ * parseTolerance("±0.2")    → { ok: true, form: "sym",  text: "±0.2" }
+ * parseTolerance("ISO 2768-m", { general: true }) → { ok: true, form: "iso", text: "ISO 2768-m" }
+ * Anything else → { ok: false, reason }. A bare number is a value and is named as such.
+ * `text` is the canonical spelling drawset prints (ASCII minus, no stray spaces).
+ */
+export function parseTolerance(str, opts = {}) {
+  const general = !!(opts && opts.general);
+  if (typeof str !== "string") {
+    if (isNum(str)) return { ok: false, reason: `bare number ${str} is a value, not a tolerance; write ±n, +n -n, +n -0 or 0 -n` };
+    return { ok: false, reason: "tolerance must be a string in the house grammar (±n, +n -n, +n -0, 0 -n)" };
+  }
+  const s = str.trim().replace(/−/g, "-");
+  if (s === "") return { ok: false, reason: "tolerance is empty" };
+  if (isBareNumber(s)) return { ok: false, reason: `bare number "${str.trim()}" is a value, not a tolerance; write ±n, +n -n, +n -0 or 0 -n` };
+  let m = s.match(RE_SYM);
+  if (m) return { ok: true, form: "sym", text: `±${stripNum(m[1])}` };
+  m = s.match(RE_ASYM);
+  if (m) {
+    const plus = m[1].replace(/^\+/, "");
+    const text = `${plus === "0" || stripNum(plus) === "0" ? "+0" : "+" + stripNum(plus)} -${stripNum(m[2])}`;
+    return { ok: true, form: "asym", text };
+  }
+  m = s.match(RE_ISO);
+  if (m) {
+    if (!general) return { ok: false, reason: "ISO 2768 is the general tolerance only; a kind or a dimension takes ±n, +n -n, +n -0 or 0 -n" };
+    return { ok: true, form: "iso", text: `ISO 2768-${m[1].toLowerCase()}` };
+  }
+  return { ok: false, reason: `"${str.trim()}" is not a tolerance; write ±n, +n -n, +n -0 or 0 -n${general ? " or ISO 2768-[fmcv]" : ""}` };
+}
+
+// ---------------------------------------------------------------------------
+// Addresses (§3.5) — hole { type, axis, D, pos }, groove { type, axis, offset, edge? },
+// pocket { type, at: [x, y] }. Matched ±0.01 mm like drawset's at_match.
+// ---------------------------------------------------------------------------
+export const AT_TYPES = ["hole", "groove", "pocket"];
+
+function checkAt(at) {
+  if (!isObj(at)) return "at must be an object { type, … }";
+  if (!AT_TYPES.includes(at.type)) return `at.type must be one of ${AT_TYPES.join(", ")}`;
+  const allowed = at.type === "hole" ? ["type", "axis", "D", "pos"]
+    : at.type === "groove" ? ["type", "axis", "offset", "edge"]
+    : ["type", "at"];
+  for (const k of Object.keys(at)) if (!allowed.includes(k)) return `unknown key at.${k}`;
+  if (at.type === "hole") {
+    if (!isAxis(at.axis)) return "at.axis must be X, Y or Z";
+    if (!isNum(at.D) || at.D <= 0) return "at.D must be a positive number";
+    if (!Array.isArray(at.pos) || at.pos.length !== 2 || !at.pos.every(isNum)) return "at.pos must be [p0, p1]";
+  } else if (at.type === "groove") {
+    if (!isAxis(at.axis)) return "at.axis must be X, Y or Z";
+    if (!isNum(at.offset)) return "at.offset must be a number";
+    if (at.edge !== undefined && !SIDES.includes(at.edge)) return "at.edge must be min or max";
+  } else if (!Array.isArray(at.at) || at.at.length !== 2 || !at.at.every(isNum)) {
+    return "at.at must be [x, y] (the pocket's floor centre)";
+  }
+  return null;
+}
+const isAxis = (a) => typeof a === "string" && HOLE_AXES.includes(a.toUpperCase());
+const normAt = (at) => {
+  const o = clone(at);
+  if (o.axis) o.axis = String(o.axis).toUpperCase();
+  return o;
+};
+
+/** Two addresses point at the same feature (positions within 0.01 mm). */
+export function atEquals(a, b) {
+  if (!isObj(a) || !isObj(b) || a.type !== b.type) return false;
+  const ax = (o) => String(o.axis || "").toUpperCase();
+  if (a.type === "hole") {
+    return ax(a) === ax(b) && near(a.D, b.D)
+      && Array.isArray(a.pos) && Array.isArray(b.pos) && a.pos.length === 2 && b.pos.length === 2
+      && near(a.pos[0], b.pos[0]) && near(a.pos[1], b.pos[1]);
+  }
+  if (a.type === "groove") {
+    return ax(a) === ax(b) && near(a.offset, b.offset) && (a.edge == null || b.edge == null || a.edge === b.edge);
+  }
+  if (a.type === "pocket") {
+    return Array.isArray(a.at) && Array.isArray(b.at) && a.at.length === 2 && b.at.length === 2
+      && near(a.at[0], b.at[0]) && near(a.at[1], b.at[1]);
+  }
+  return false;
+}
+
+const onlyAtEquals = (a, b) => {
+  if (a == null && b == null) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((p, i) => near(p[0], b[i][0]) && near(p[1], b[i][1]));
+};
+
+// ---------------------------------------------------------------------------
+// Validation (§3.3 rules) — one op in, { ok: op } or { reason } out
+// ---------------------------------------------------------------------------
+function checkArg(name, type, v, ctx) {
+  // ctx = { op } so "tol" can know whether ISO is admitted.
+  if (Array.isArray(type)) {
+    if (type === HOLE_AXES) return isAxis(v) ? null : `${name} must be X, Y or Z`;
+    return type.includes(v) ? null : `${name} must be one of ${type.join(", ")}`;
+  }
+  switch (type) {
+    case "tol": {
+      const general = ctx.op === "set_tolerance" && ctx.kind === "general";
+      const p = parseTolerance(v, { general });
+      return p.ok ? null : `${name}: ${p.reason}`;
+    }
+    case "text":
+      if (typeof v !== "string") return isNum(v) ? `${name}: bare number ${v} is a value, not a name` : `${name} must be text`;
+      if (isBareNumber(v)) return `${name}: bare number "${v.trim()}" is a value, not a name`;
+      return null;
+    case "text_null":
+      if (v === null) return null;
+      return checkArg(name, "text", v, ctx);
+    case "id":
+      if (typeof v !== "string" || v.trim() === "") return `${name} must be a view id`;
+      if (isBareNumber(v)) return `${name}: "${v}" is not a view id`;
+      return null;
+    case "id_list":
+      if (!Array.isArray(v)) return `${name} must be a list of view ids`;
+      for (const x of v) { const r = checkArg(name + "[]", "id", x, ctx); if (r) return r; }
+      return null;
+    case "number":
+      return isNum(v) && v >= 0 ? null : `${name} must be a number ≥ 0`;
+    case "integer":
+      return Number.isInteger(v) && v >= 1 ? null : `${name} must be an integer ≥ 1`;
+    case "index":
+      return Number.isInteger(v) && v >= 0 ? null : `${name} must be an integer ≥ 0`;
+    case "scale":
+      return SCALES.includes(v) ? null : `${name} must be one of ${SCALES.join(", ")} (2:1 and 5:1 are 2 and 5)`;
+    case "at":
+      return checkAt(v);
+    case "only_at":
+      if (!Array.isArray(v) || v.length === 0) return `${name} must be [[x, y], …]`;
+      if (!v.every((p) => Array.isArray(p) && p.length === 2 && p.every(isNum))) return `${name} must be [[x, y], …]`;
+      return null;
+    case "range":
+      if (!Array.isArray(v) || v.length !== 2 || !v.every(isNum) || v[0] > v[1]) return `${name} must be [a, b] with a ≤ b`;
+      return null;
+    case "labels": {
+      if (!isObj(v)) return `${name} must be { z_min?, z_max? }`;
+      for (const k of Object.keys(v)) {
+        if (!["z_min", "z_max"].includes(k)) return `unknown key ${name}.${k}`;
+        const r = checkArg(`${name}.${k}`, "text", v[k], ctx); if (r) return r;
+      }
+      return null;
+    }
+    case "through": {
+      if (!isObj(v)) return `${name} must be { D, axis?, open_at?, index? }`;
+      for (const k of Object.keys(v)) if (!["D", "axis", "open_at", "index"].includes(k)) return `unknown key ${name}.${k}`;
+      if (!isNum(v.D) || v.D <= 0) return `${name}.D must be a positive number`;
+      if (v.axis !== undefined && !isAxis(v.axis)) return `${name}.axis must be X, Y or Z`;
+      if (v.open_at !== undefined && !SIDES.includes(v.open_at)) return `${name}.open_at must be min or max`;
+      if (v.index !== undefined && !(Number.isInteger(v.index) && v.index >= 0)) return `${name}.index must be an integer ≥ 0`;
+      return null;
+    }
+    case "around": {
+      if (!isObj(v)) return `${name} must be { D, index? }`;
+      for (const k of Object.keys(v)) if (!["D", "index"].includes(k)) return `unknown key ${name}.${k}`;
+      if (!isNum(v.D) || v.D <= 0) return `${name}.D must be a positive number`;
+      if (v.index !== undefined && !(Number.isInteger(v.index) && v.index >= 0)) return `${name}.index must be an integer ≥ 0`;
+      return null;
+    }
+    case "box": {
+      if (!isObj(v)) return `${name} must be { x_from_datum, y_half }`;
+      for (const k of Object.keys(v)) if (!["x_from_datum", "y_half"].includes(k)) return `unknown key ${name}.${k}`;
+      if (!isNum(v.x_from_datum) || !isNum(v.y_half)) return `${name} must be { x_from_datum, y_half } (numbers)`;
+      return null;
+    }
+    case "ctq_end": {
+      if (!isObj(v)) return `${name} must be { D, column }`;
+      for (const k of Object.keys(v)) if (!["D", "column"].includes(k)) return `unknown key ${name}.${k}`;
+      if (!isNum(v.D) || v.D <= 0) return `${name}.D must be a positive number`;
+      if (!CTQ_COLUMNS.includes(v.column)) return `${name}.column must be ${CTQ_COLUMNS.join(" or ")}`;
+      return null;
+    }
+    case "about": {
+      if (!isObj(v)) return `${name} must be { D }`;
+      for (const k of Object.keys(v)) if (k !== "D") return `unknown key ${name}.${k}`;
+      if (!isNum(v.D) || v.D <= 0) return `${name}.D must be a positive number`;
+      return null;
+    }
+    default:
+      return `internal: unknown arg type ${type}`;
+  }
+}
+
+/** Validate one op → { ok: normalisedOp } | { reason }. */
+export function validateOp(raw) {
+  if (!isObj(raw)) return { reason: "op must be an object" };
+  const name = raw.op;
+  if (typeof name !== "string" || !OPS.includes(name)) {
+    return { reason: `unknown op ${JSON.stringify(name === undefined ? null : name)}; the vocabulary is ${OPS.join(", ")}` };
+  }
+  const def = SPEC_VOCAB[name];
+  // Portal facts first, so the refusal says why rather than "unknown key".
+  for (const k of Object.keys(raw)) {
+    if (PORTAL_FACT_KEYS.includes(k)) return { reason: `${k} is a portal fact written at render time, not a patch field` };
+  }
+  for (const k of Object.keys(raw)) {
+    if (k === "op" || k === "reason") continue;
+    if (!(k in def.args)) return { reason: `unknown key ${k} for ${name}` };
+  }
+  if (!("reason" in raw) || typeof raw.reason !== "string") return { reason: `${name}: reason must be a string (may be empty)` };
+  if (raw.reason.length > REASON_MAX) return { reason: `${name}: reason longer than ${REASON_MAX} characters` };
+  for (const k of def.required) {
+    if (raw[k] === undefined) return { reason: `${name}: ${k} is required` };
+  }
+  const out = { op: name, reason: raw.reason };
+  const ctx = { op: name, kind: raw.kind };
+  for (const [k, type] of Object.entries(def.args)) {
+    if (raw[k] === undefined) continue;
+    const r = checkArg(k, type, raw[k], ctx);
+    if (r) return { reason: `${name}: ${r}` };
+    let v = clone(raw[k]);
+    if (type === "tol") v = parseTolerance(raw[k], { general: ctx.op === "set_tolerance" && ctx.kind === "general" }).text;
+    else if (type === HOLE_AXES) v = String(v).toUpperCase();
+    else if (type === "at") v = normAt(v);
+    else if (type === "through" && v.axis) v.axis = String(v.axis).toUpperCase();
+    out[k] = v;
+  }
+  // Cross-field rules
+  switch (name) {
+    case "override_dimension":
+      if (POS_OVERRIDE_KINDS.includes(out.kind)) {
+        // A datum per dimension, nothing else: the per-hole position TOLERANCE stays code (§9 decision 3).
+        if (out.from === undefined) return { reason: `override_dimension: kind ${out.kind} takes from (min or max: the edge the position is measured from)` };
+        if (out.tol !== undefined || out.name !== undefined) return { reason: `override_dimension: kind ${out.kind} takes from only; a per-hole position tolerance is code (face_sheet)` };
+        if (out.at.type !== "hole") return { reason: `override_dimension: kind ${out.kind} needs a hole address` };
+        break;
+      }
+      if (out.from !== undefined) return { reason: `override_dimension: from applies to pos_x and pos_y only` };
+      if (out.tol === undefined && out.name === undefined) return { reason: "override_dimension: give tol or name (or both)" };
+      if (out.name !== undefined && out.kind !== "dia") return { reason: "override_dimension: name only with kind dia (the callout names the hole, not its depth)" };
+      if ((out.kind === "groove_width" || out.kind === "groove_depth") && out.at.type !== "groove") return { reason: `override_dimension: kind ${out.kind} needs a groove address` };
+      if (out.kind === "pocket_depth" && out.at.type !== "pocket") return { reason: "override_dimension: kind pocket_depth needs a pocket address" };
+      if ((out.kind === "dia" || out.kind === "depth") && out.at.type !== "hole") return { reason: `override_dimension: kind ${out.kind} needs a hole address` };
+      break;
+    case "set_hole_rule":
+      if (out.name === undefined && out.dia_tol === undefined && out.depth_tol === undefined) return { reason: "set_hole_rule: give name, dia_tol or depth_tol" };
+      break;
+    case "add_view": {
+      const need = VIEW_KIND_REQUIRED[out.kind] || [];
+      for (const k of need) if (out[k] === undefined) return { reason: `add_view: a ${out.kind} view needs ${need.join(" and ")}` };
+      const allowed = ["kind", "scale", "caption", "labels", ...need,
+        ...(out.kind === "section" ? ["normal", "y_max_shown", "y_min_shown"] : []),
+        ...(out.kind === "groove_section" || out.kind === "cup_section" ? ["x_shown"] : [])];
+      for (const k of Object.keys(out)) {
+        if (k === "op" || k === "reason") continue;
+        if (!allowed.includes(k)) return { reason: `add_view: ${k} does not apply to a ${out.kind} view` };
+      }
+      break;
+    }
+    case "add_sheet":
+      if (out.kind === "face" && out.y_range === undefined) return { reason: "add_sheet: a face sheet needs y_range" };
+      if (out.kind === "part_sheet" && out.part === undefined) return { reason: "add_sheet: a part_sheet needs part" };
+      break;
+    default:
+      break;
+  }
+  return { ok: out };
+}
+
+/** validateOps(ops) → { ok: [normalised ops], rejected: [{ op, reason }] }. Never throws on bad input. */
+export function validateOps(ops) {
+  const ok = [], rejected = [];
+  if (!Array.isArray(ops)) return { ok, rejected: [{ op: ops, reason: "ops must be an array" }] };
+  for (const raw of ops) {
+    const r = validateOp(raw);
+    if (r.ok) ok.push(r.ok); else rejected.push({ op: raw, reason: r.reason });
+  }
+  return { ok, rejected };
+}
+
+// ---------------------------------------------------------------------------
+// The snapshot (§3.3 schema 1)
+// ---------------------------------------------------------------------------
+export function emptyPatch(base) {
+  return {
+    v: PATCH_SCHEMA_VERSION,
+    base: base === undefined ? null : clone(base),
+    tolerances: {}, datums: {}, plan: {}, edge_names: {}, edge_band: {},
+    features: [], pairs: [], ctq: [], overrides: [],
+    views: { set: {}, add: [], remove: [] },
+    sheets: { set: {}, add: [], remove: [] },
+  };
+}
+
+/** A full copy of `patch` with every schema-1 key present (so handlers never test for undefined). */
+function normalisePatch(patch) {
+  const p = emptyPatch(patch && patch.base !== undefined ? patch.base : null);
+  if (!isObj(patch)) return p;
+  for (const k of ["tolerances", "datums", "plan", "edge_names", "edge_band"]) if (isObj(patch[k])) p[k] = clone(patch[k]);
+  for (const k of ["features", "pairs", "ctq", "overrides"]) if (Array.isArray(patch[k])) p[k] = clone(patch[k]);
+  for (const k of ["views", "sheets"]) {
+    if (!isObj(patch[k])) continue;
+    if (isObj(patch[k].set)) p[k].set = clone(patch[k].set);
+    if (Array.isArray(patch[k].add)) p[k].add = clone(patch[k].add);
+    if (Array.isArray(patch[k].remove)) p[k].remove = clone(patch[k].remove);
+  }
+  // Keys schema 1 does not know (a hand-written _note, say) travel along untouched.
+  for (const k of Object.keys(patch)) if (!(k in p)) p[k] = clone(patch[k]);
+  return p;
+}
+
+const stripOp = (op, ...drop) => {
+  const o = {};
+  for (const [k, v] of Object.entries(op)) if (k !== "op" && k !== "reason" && !drop.includes(k)) o[k] = v;
+  return o;
+};
+const featureKey = (row, op) => near(row.D, op.D) && String(row.axis || "").toUpperCase() === String(op.axis || "").toUpperCase()
+  && onlyAtEquals(row.only_at, op.only_at);
+const pairKey = (row, op) => near(row.D, op.D) && near(row.cc, op.cc);
+
+/** One handler per op. Each returns null (applied) or a reason string (rejected, patch unchanged). */
+export const OP_HANDLERS = Object.freeze({
+  set_tolerance(p, op) { p.tolerances[op.kind] = op.tol; return null; },
+  // The patch stops saying anything about the kind; the template value applies again.
+  remove_tolerance(p, op) { if (!(op.kind in p.tolerances)) return `no ${op.kind} tolerance in this patch`; delete p.tolerances[op.kind]; return null; },
+  set_inside_face(p, op) { p.datums.inside_face = op.side; return null; },
+  set_datum(p, op) { p.datums[op.axis] = op.side; return null; },
+  set_from_top_rule(p, op) { p.datums.y_from_top_within = op.within; return null; },
+  set_sheet_plan(p, op) { p.plan.face_order = op.face_order; return null; },
+  name_edge(p, op) { p.edge_names[op.edge] = op.name; return null; },
+  set_edge_band(p, op) { p.edge_band[op.edge] = op.text; return null; },
+  set_hole_rule(p, op) {
+    const row = stripOp(op);
+    const i = p.features.findIndex((r) => featureKey(r, op));
+    const prev = p.features[i];
+    if (i < 0) p.features.push(row);
+    else p.features[i] = { ...prev, ...row, D: prev.D, axis: prev.axis, ...(prev.only_at ? { only_at: prev.only_at } : {}) };
+    return null;
+  },
+  remove_hole_rule(p, op) {
+    const n = p.features.length;
+    p.features = p.features.filter((r) => !featureKey(r, op));
+    return p.features.length === n ? `no hole rule for Ø${op.D} ${op.axis}${op.only_at ? " at " + JSON.stringify(op.only_at) : ""} in this patch` : null;
+  },
+  override_dimension(p, op) {
+    const row = stripOp(op);
+    const i = p.overrides.findIndex((r) => r.kind === op.kind && atEquals(r.at, op.at));
+    // The address that first registered the override stays the key; tol/name merge.
+    if (i < 0) p.overrides.push(row); else p.overrides[i] = { ...p.overrides[i], ...row, at: p.overrides[i].at };
+    return null;
+  },
+  remove_override(p, op) {
+    const n = p.overrides.length;
+    p.overrides = p.overrides.filter((r) => !(r.kind === op.kind && atEquals(r.at, op.at)));
+    return p.overrides.length === n ? `no ${op.kind} override at ${canonicalJson(op.at)} in this patch` : null;
+  },
+  add_pair(p, op) {
+    const row = stripOp(op);
+    const i = p.pairs.findIndex((r) => pairKey(r, op));
+    if (i < 0) p.pairs.push(row); else p.pairs[i] = { ...p.pairs[i], ...row };
+    return null;
+  },
+  remove_pair(p, op) {
+    const n = p.pairs.length;
+    p.pairs = p.pairs.filter((r) => !pairKey(r, op));
+    return p.pairs.length === n ? `no pair Ø${op.D} c/c ${op.cc} in this patch` : null;
+  },
+  add_ctq(p, op) {
+    const row = stripOp(op);
+    const i = p.ctq.findIndex((r) => r.label === op.label);
+    if (i < 0) p.ctq.push(row); else p.ctq[i] = row;
+    return null;
+  },
+  remove_ctq(p, op) {
+    const n = p.ctq.length;
+    p.ctq = p.ctq.filter((r) => r.label !== op.label);
+    return p.ctq.length === n ? `no CTQ labelled "${op.label}" in this patch` : null;
+  },
+  set_view(p, op) {
+    const knobs = stripOp(op, "id");
+    if (Object.keys(knobs).length === 0) return "set_view: nothing to set";
+    p.views.remove = p.views.remove.filter((id) => id !== op.id);
+    p.views.set[op.id] = { ...(p.views.set[op.id] || {}), ...knobs };
+    return null;
+  },
+  add_view(p, op) { p.views.add.push(stripOp(op)); return null; },
+  remove_view(p, op) {
+    delete p.views.set[op.id];
+    if (!p.views.remove.includes(op.id)) p.views.remove.push(op.id);
+    return null;
+  },
+  set_sheet(p, op) {
+    const knobs = stripOp(op, "sheet");
+    if (Object.keys(knobs).length === 0) return "set_sheet: nothing to set";
+    const key = String(op.sheet);
+    p.sheets.remove = p.sheets.remove.filter((n) => Number(n) !== op.sheet);
+    p.sheets.set[key] = { ...(p.sheets.set[key] || {}), ...knobs };
+    return null;
+  },
+  add_sheet(p, op) { p.sheets.add.push(stripOp(op)); return null; },
+  remove_sheet(p, op) {
+    delete p.sheets.set[String(op.sheet)];
+    if (!p.sheets.remove.some((n) => Number(n) === op.sheet)) p.sheets.remove.push(op.sheet);
+    return null;
+  },
+});
+
+/**
+ * applySpecOps(patch, ops) → { patch, rejected }. A new snapshot object (v: 1,
+ * base kept); the input is never mutated. Ops are validated first; a rejected
+ * op is reported with its reason and the rest are applied in order.
+ */
+export function applySpecOps(patch, ops) {
+  const out = normalisePatch(patch);
+  const { ok, rejected } = validateOps(ops);
+  for (const op of ok) {
+    const r = OP_HANDLERS[op.op](out, op);
+    if (r) rejected.push({ op, reason: r });
+  }
+  return { patch: out, rejected };
+}
+
+// ---------------------------------------------------------------------------
+// Promote (DRAWING_DIALOGUE §5): a template-scope turn writes a new template
+// BODY. Only the body's own keys (TEMPLATE_KEYS) change, by the same key-level
+// merge apply_patch does for them in drawset; views, sheets and overrides are
+// derived per part and never land here. This is not an "effective spec": the
+// result is a template body, itself an input, and drawset still derives
+// everything from it.
+// ---------------------------------------------------------------------------
+/**
+ * promoteTemplate(body, ops) → { body, promoted, kept, rejected }.
+ *   promoted: the admitted template-level ops, applied to the new body
+ *   kept:     admitted ops below the template ceiling (they stay on the drawing)
+ *   rejected: what the validator or a handler refused
+ * The input body is never mutated.
+ */
+export function promoteTemplate(body, ops) {
+  const src = isObj(body) ? body : {};
+  const out = clone(src);
+  const { ok, rejected } = validateOps(ops);
+  const promoted = [], kept = [];
+  // Seed a patch with the body's own keys so the one handler set edits them in place.
+  const seed = emptyPatch(null);
+  for (const k of ["tolerances", "datums", "plan", "edge_names", "edge_band"]) if (isObj(src[k])) seed[k] = clone(src[k]);
+  for (const k of ["features", "pairs", "ctq"]) if (Array.isArray(src[k])) seed[k] = clone(src[k]);
+  for (const op of ok) {
+    if (levelOf(op) !== "template") { kept.push(op); continue; }
+    const r = OP_HANDLERS[op.op](seed, op);
+    if (r) rejected.push({ op, reason: r }); else promoted.push(op);
+  }
+  for (const k of TEMPLATE_KEYS) {
+    const v = seed[k];
+    if (isObj(v) ? Object.keys(v).length || isObj(src[k]) : v.length || Array.isArray(src[k])) out[k] = clone(v);
+  }
+  return { body: out, promoted, kept, rejected };
+}
+
+/**
+ * stripPromoted(patch, promotedOps) → a new patch without what the promotion
+ * now carries in the body (so nothing is said twice when the drawing is
+ * carried onto the new version). Only keys the ops set are removed.
+ */
+export function stripPromoted(patch, promotedOps) {
+  const p = normalisePatch(patch);
+  for (const op of Array.isArray(promotedOps) ? promotedOps : []) {
+    if (!isObj(op)) continue;
+    switch (op.op) {
+      case "set_tolerance": delete p.tolerances[op.kind]; break;
+      case "set_inside_face": delete p.datums.inside_face; break;
+      case "set_datum": delete p.datums[op.axis]; break;
+      case "set_from_top_rule": delete p.datums.y_from_top_within; break;
+      case "set_sheet_plan": delete p.plan.face_order; break;
+      case "name_edge": delete p.edge_names[op.edge]; break;
+      case "set_edge_band": delete p.edge_band[op.edge]; break;
+      case "set_hole_rule": case "remove_hole_rule": p.features = p.features.filter((r) => !featureKey(r, op)); break;
+      case "add_pair": case "remove_pair": p.pairs = p.pairs.filter((r) => !pairKey(r, op)); break;
+      case "add_ctq": case "remove_ctq": p.ctq = p.ctq.filter((r) => r.label !== op.label); break;
+      default: break;
+    }
+  }
+  return p;
+}
+
+// ---------------------------------------------------------------------------
+// Canonical JSON and sha256
+// ---------------------------------------------------------------------------
+/** Keys sorted recursively, no whitespace, JSON.stringify semantics for values. Stable across runtimes. */
+export function canonicalJson(v) {
+  if (v === undefined) return undefined;
+  return canon(v);
+}
+function canon(v) {
+  if (Array.isArray(v)) return "[" + v.map((x) => { const s = canon(x); return s === undefined ? "null" : s; }).join(",") + "]";
+  if (v !== null && typeof v === "object") {
+    if (typeof v.toJSON === "function") return canon(v.toJSON());
+    const parts = [];
+    for (const k of Object.keys(v).sort()) {
+      const s = canon(v[k]);
+      if (s !== undefined) parts.push(JSON.stringify(k) + ":" + s);
+    }
+    return "{" + parts.join(",") + "}";
+  }
+  return JSON.stringify(v); // string, number (NaN/Infinity → null), boolean, null; undefined/function → undefined
+}
+
+/** sha256 hex. A string is hashed as given; anything else goes through canonicalJson first. */
+export async function canonicalSha(v) {
+  const text = typeof v === "string" ? v : canonicalJson(v);
+  const bytes = new TextEncoder().encode(text === undefined ? "" : text);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Dimension lists — rows { sheet, feature, kind, value, text, tol, view, at }
+// ---------------------------------------------------------------------------
+/** The compare key: the geometric address when the row has one, else the feature id; plus the kind. */
+export function dimKey(row) {
+  const head = row && row.at != null ? canonicalJson(row.at) : String(row && row.feature);
+  return head + "|" + (row && row.kind);
+}
+
+/** Rows by key. The same (at, kind) printed on two sheets gets #2, #3 … in (sheet, view) order. */
+function indexDims(rows) {
+  const groups = new Map();
+  for (const r of rows || []) {
+    const k = dimKey(r);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const m = new Map();
+  for (const [k, list] of groups) {
+    list.sort((a, b) => (Number(a.sheet) - Number(b.sheet)) || String(a.view || "").localeCompare(String(b.view || "")));
+    list.forEach((r, i) => m.set(i === 0 ? k : `${k}#${i + 1}`, r));
+  }
+  return m;
+}
+const valueEq = (a, b) => near(Number(a), Number(b), 1e-6);
+/** The row kinds one position moves between when it is measured from the other
+ *  side: a per-dimension datum override (drawset prints the far edge as the
+ *  second kind) and, through the thickness, a rule's "from the outside face". */
+export const POS_SWAP = Object.freeze({ pos_x: ["pos_x", "pos_x_far"], pos_y: ["pos_y", "pos_y_top"], pos_t: ["pos_t", "pos_t_far"] });
+/** The POS_SWAP families that are another FACE, not another edge (counted as face_swaps). */
+const FACE_SWAP_FAMILIES = ["pos_t"];
+
+/**
+ * diffDimensionLists(a, b) → { added, removed, value_changed, tol_changed, text_changed, same, swaps, counts }.
+ * Precedence per row: value > tol > text. Each entry carries the key and the
+ * row(s): added/removed { key, row }, changes { key, feature, kind, at, sheet, before, after }.
+ * swaps [{ at, from, to, before, after }]: one row gone and one new at the same
+ * address under the other kind of a POS_SWAP pair (from / to are the kinds).
+ */
+export function diffDimensionLists(a, b) {
+  const A = indexDims(a), B = indexDims(b);
+  const out = { added: [], removed: [], value_changed: [], tol_changed: [], text_changed: [], same: [], swaps: [] };
+  for (const [k, rb] of B) if (!A.has(k)) out.added.push({ key: k, row: rb });
+  for (const [k, ra] of A) {
+    const rb = B.get(k);
+    if (!rb) { out.removed.push({ key: k, row: ra }); continue; }
+    const e = { key: k, feature: rb.feature, kind: rb.kind, at: rb.at === undefined ? null : rb.at, sheet: rb.sheet, before: ra, after: rb };
+    if (!valueEq(ra.value, rb.value)) out.value_changed.push(e);
+    else if ((ra.tol || "") !== (rb.tol || "")) out.tol_changed.push(e);
+    else if ((ra.text || "") !== (rb.text || "")) out.text_changed.push(e);
+    else out.same.push(e);
+  }
+  // A per-dimension datum move prints the same hole from the other edge: one
+  // row gone and one row new at the same address, kinds swapped (pos_y →
+  // pos_y_top, pos_x → pos_x_far). Counted so the strip can say "measured
+  // from the other edge" instead of leaving an added/removed pair to read.
+  // The thickness pair (pos_t ↔ pos_t_far, a rule's "from the outside face")
+  // is counted apart: it is another face, not another edge.
+  let datum_swaps = 0, face_swaps = 0;
+  const used = new Set();
+  for (const rm of out.removed) {
+    const at = rm.row && rm.row.at;
+    if (!isObj(at)) continue;
+    const family = Object.keys(POS_SWAP).find((f) => POS_SWAP[f].includes(rm.row.kind));
+    if (!family) continue;
+    const other = POS_SWAP[family].find((k) => k !== rm.row.kind);
+    const match = (ad) => ad.row && ad.row.kind === other && atEquals(ad.row.at, at);
+    // Each added row pairs with at most one removed row: a row that went
+    // without a replacement stays removed and is said so.
+    const hit = out.added.find((ad) => !used.has(ad) && match(ad));
+    if (!hit) continue;
+    used.add(hit);
+    if (FACE_SWAP_FAMILIES.includes(family)) face_swaps++; else datum_swaps++;
+    out.swaps.push({ at, from: rm.row.kind, to: other, before: rm.row, after: hit.row });
+  }
+  out.counts = {
+    a: A.size, b: B.size,
+    added: out.added.length, removed: out.removed.length,
+    value_changed: out.value_changed.length, tol_changed: out.tol_changed.length,
+    text_changed: out.text_changed.length, same: out.same.length, datum_swaps, face_swaps,
+  };
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Row kinds and a diff in words (DRAWING_TEMPLATES §4.4 Compare; the drawing
+// surface's compare strip reads the same builders: one implementation)
+// ---------------------------------------------------------------------------
+/** A row kind in words; a key name is never printed (describeRowKind). */
+export const ROW_KIND_WORDS = Object.freeze({
+  pos: "position",
+  pos_x: "from the front edge", pos_x_far: "from the rear edge",
+  pos_y: "from the bottom edge", pos_y_top: "from the top edge",
+  pos_t: "from the inside face", pos_t_far: "from the outside face",
+  cc: "c/c", dia: "Ø", depth: "depth",
+  ctq: "relation in height", ctq_across: "relation across",
+});
+/** The edge kinds: which axis a position row runs along and whether it is printed from the far edge. */
+const EDGE_KINDS = Object.freeze({ pos_x: ["x", false], pos_x_far: ["x", true], pos_y: ["y", false], pos_y_top: ["y", true] });
+/** The words of a row kind, "dimension" for a kind this file does not know.
+ *  The engine prints pos_x / pos_y from the DATUM edge and pos_x_far /
+ *  pos_y_top from the opposite one, so the edge a row starts from depends on
+ *  the list it is in. `ctx` (optional) says which list:
+ *    datums     { x, y } "min" | "max" — the effective datum sides;
+ *    edge_names { "y_max": "hinge edge", … } — an edge's own name wins;
+ *    composed   true for a render with rules: front / bottom ARE the datum
+ *               edges there by definition, so the words never swap.
+ *  With no context, or the datums at min, the words are ROW_KIND_WORDS'. On a
+ *  list that is not composed with the y datum at max the pair reads the other
+ *  way round (x = max is refused by the engine there, so x never swaps). */
+export function describeRowKind(kind, ctx) {
+  const k = String(kind);
+  if (!Object.prototype.hasOwnProperty.call(ROW_KIND_WORDS, k)) return "dimension";
+  const edge = EDGE_KINDS[k];
+  if (edge && isObj(ctx)) {
+    const [axis, far] = edge;
+    const datum = isObj(ctx.datums) && ctx.datums[axis] === "max" ? "max" : "min";
+    const side = far ? (datum === "max" ? "min" : "max") : datum;
+    const name = isObj(ctx.edge_names) ? String(ctx.edge_names[`${axis}_${side}`] ?? "").trim() : "";
+    if (name) return `from ${name}`;
+    if (!ctx.composed && axis === "y" && datum === "max") return far ? ROW_KIND_WORDS.pos_y : ROW_KIND_WORDS.pos_y_top;
+  }
+  return ROW_KIND_WORDS[k];
+}
+const dimNum = (v) => (typeof v === "number" ? String(Math.round(v * 100) / 100) : String(v ?? ""));
+/** An address in words: "Ø5 at (37, 58.5)", "groove X at 12", "pocket at (40, 300)"; "" for none. */
+export function describeAt(at) {
+  if (!at || typeof at !== "object") return "";
+  if (at.type === "hole") return `Ø${dimNum(at.D)} at (${dimNum(at.pos?.[0])}, ${dimNum(at.pos?.[1])})`;
+  if (at.type === "groove") return `groove ${String(at.axis || "").toUpperCase()} at ${dimNum(at.offset)}`;
+  if (at.type === "pocket") return `pocket at (${dimNum(at.at?.[0])}, ${dimNum(at.at?.[1])})`;
+  return "";
+}
+const pluralWord = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+/** n rows of a kind as a noun phrase: "3 c/c", "2 positions from the rear edge", "1 diameter", "4 dimensions". */
+function kindCount(n, kind, ctx) {
+  const w = describeRowKind(kind, ctx);
+  if (w.startsWith("from ")) return `${pluralWord(n, "position")} ${w}`;
+  if (w === "c/c") return `${n} c/c`;
+  if (w === "Ø") return pluralWord(n, "diameter");
+  if (w === "relation in height") return `${pluralWord(n, "relation")} in height`;
+  if (w === "relation across") return `${pluralWord(n, "relation")} across`;
+  return pluralWord(n, w);
+}
+
+/** The compare strip's head segments, in order: [{ text, warn }]. The same
+ *  words the drawing surface printed inline before phase 5, plus the thickness
+ *  pair ("measured from the other face"). */
+export function describeDiffHead(diff) {
+  const c = (diff && diff.counts) || {};
+  const n = (v) => Number(v) || 0;
+  const head = [
+    { text: `${n(c.a)} → ${n(c.b)}`, warn: false },
+    { text: `${pluralWord(n(c.tol_changed), "tolerance")} changed`, warn: false },
+    { text: `${pluralWord(n(c.value_changed), "value")} changed`, warn: n(c.value_changed) > 0 },
+  ];
+  const swaps = n(c.datum_swaps), faces = n(c.face_swaps);
+  if (swaps) head.push({ text: `${pluralWord(swaps, "dimension")} measured from the other edge`, warn: false });
+  if (faces) head.push({ text: `${pluralWord(faces, "dimension")} measured from the other face`, warn: false });
+  const added = n(c.added) - swaps - faces, removed = n(c.removed) - swaps - faces;
+  if (added > 0 || removed > 0) head.push({ text: `+${added} added · ${removed} removed`, warn: true });
+  return head;
+}
+
+/** The differing rows in words, grouped, the largest group first, at most
+ *  `max` lines and then "and n more". Never a key name. `datums`, `edge_names`
+ *  and `composed` are describeRowKind's context, of the AFTER list. */
+export function describeDiffRows(diff, { max = 40, datums, edge_names, composed } = {}) {
+  const ctx = datums || edge_names || composed ? { datums, edge_names, composed } : undefined;
+  const d = diff || {};
+  const swaps = Array.isArray(d.swaps) ? d.swaps : [];
+  const swappedRows = new Set();
+  for (const s of swaps) { swappedRows.add(s.before); swappedRows.add(s.after); }
+  const groups = [];
+  const tally = (list, keyOf, lineOf) => {
+    const m = new Map();
+    for (const x of list) { const k = keyOf(x); if (!m.has(k)) m.set(k, { n: 0, x }); m.get(k).n++; }
+    for (const { n, x } of m.values()) groups.push({ n, line: lineOf(n, x) });
+  };
+  tally(swaps, (s) => String(s.to), (n, s) => `${pluralWord(n, "position")} now ${describeRowKind(s.to, ctx)}`);
+  tally((d.added || []).filter((e) => !swappedRows.has(e.row)), (e) => String(e.row && e.row.kind),
+    (n, e) => `${kindCount(n, e.row && e.row.kind, ctx)} added`);
+  tally((d.removed || []).filter((e) => !swappedRows.has(e.row)), (e) => String(e.row && e.row.kind),
+    (n, e) => `${kindCount(n, e.row && e.row.kind, ctx)} removed`);
+  const tolOf = (r) => (r && r.tol ? String(r.tol) : "no tolerance");
+  tally(d.tol_changed || [], (e) => `${e.kind}|${tolOf(e.before)}|${tolOf(e.after)}`,
+    (n, e) => `${kindCount(n, e.kind, ctx)}: ${tolOf(e.before)} → ${tolOf(e.after)}`);
+  groups.sort((x, y) => y.n - x.n);
+  const lines = groups.map((g) => g.line);
+  for (const e of d.value_changed || []) {
+    const where = describeAt(e.at) || (e.at && e.at.type === "outline" ? "outline" : "");
+    lines.push(`${where ? `${where} · ` : ""}${describeRowKind(e.kind, ctx)}: ${dimNum(e.before && e.before.value)} → ${dimNum(e.after && e.after.value)}`);
+  }
+  const texts = (d.text_changed || []).length;
+  if (texts) lines.push(`${pluralWord(texts, "text")} changed`);
+  const cap = Number.isInteger(max) && max > 0 ? max : 40;
+  if (lines.length <= cap) return lines;
+  return [...lines.slice(0, cap), `and ${lines.length - cap} more`];
+}
+
+/** The rows of the AFTER list a diff touched (added, swapped, changed), as
+ *  [{ sheet, feature, kind }], deduped: what a viewer lights amber. */
+export function diffTouchedKeys(diff) {
+  const d = diff || {};
+  const seen = new Set(), out = [];
+  const add = (r) => {
+    if (!r) return;
+    const k = `${r.sheet}|${r.feature}|${r.kind}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ sheet: r.sheet, feature: r.feature, kind: r.kind });
+  };
+  for (const e of d.added || []) add(e.row);
+  for (const k of ["value_changed", "tol_changed", "text_changed"]) for (const e of d[k] || []) add(e.after);
+  return out;
+}
+
+/** movedRows(a, b) → n: the rows that are the same dimension in both lists
+ *  (matched as a multiset on feature-or-address, kind, value, text and
+ *  tolerance) and stand on another sheet or in another view. The diff above
+ *  cannot see them: sheet and view are not part of a row's key. */
+export function movedRows(a, b) {
+  const idOf = (r) => [
+    r && r.at != null ? canonicalJson(r.at) : String(r && r.feature), String(r && r.kind),
+    String(Number.isFinite(Number(r && r.value)) ? Math.round(Number(r.value) * 1e6) / 1e6 : (r && r.value)),
+    String((r && r.text) || ""), String((r && r.tol) || ""),
+  ].join("|");
+  const placeOf = (r) => `${r && r.sheet}|${(r && r.view) || ""}`;
+  const pool = new Map();
+  for (const r of Array.isArray(a) ? a : []) {
+    const k = idOf(r);
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push(placeOf(r));
+  }
+  const left = [];
+  for (const r of Array.isArray(b) ? b : []) {
+    const places = pool.get(idOf(r));
+    if (!places || !places.length) continue;
+    const i = places.indexOf(placeOf(r));
+    // The same row in the same place is taken first, so a pair that only swapped order is not "moved".
+    if (i >= 0) places.splice(i, 1); else left.push(r);
+  }
+  let moved = 0;
+  for (const r of left) {
+    const places = pool.get(idOf(r));
+    if (places && places.length) { places.pop(); moved++; }
+  }
+  return moved;
+}
+
+// ---------------------------------------------------------------------------
+// On and Live head (DRAWING_TEMPLATES §7): two questions one row used to answer.
+//   On        which version is this drawing's file made with? The version
+//             pinned on its current issue; for a draft, the base of its
+//             accepted patch.
+//   Live head what does the next change build on? The newest patch row of the
+//             current issue that is not discarded or failed.
+// ---------------------------------------------------------------------------
+export const DEAD_PATCH_STATUSES = Object.freeze(["discarded", "failed"]);
+const seqOf = (p) => Number(p && p.seq) || 0;
+export const OPEN_PATCH_STATUSES = Object.freeze(["proposed", "candidate"]);
+/** The newest patch row (by seq) that is not discarded or failed, else null. Input order is irrelevant.
+ *  An OPEN row (proposed or candidate) counts only when it belongs to the
+ *  current issue's chain — a step left open on an earlier issue (released past
+ *  the amber warning, never Kept, never Discarded) is not what the next change
+ *  builds on:
+ *    accepted  the row drawings.spec_patch_id names: an open row at or below its seq is left over;
+ *    since     the current issue's created_at: an open row made before it is left over.
+ *  Rows of any other status are never filtered; with no options every live row counts. */
+export function liveHead(patches, { accepted, since } = {}) {
+  const floor = accepted ? seqOf(accepted) : null;
+  const from = since ? Date.parse(since) : NaN;
+  let best = null;
+  for (const p of Array.isArray(patches) ? patches : []) {
+    if (!p || DEAD_PATCH_STATUSES.includes(p.status)) continue;
+    if (OPEN_PATCH_STATUSES.includes(p.status)) {
+      if (floor != null && seqOf(p) <= floor) continue;
+      const made = Date.parse(p.created_at);
+      if (Number.isFinite(from) && Number.isFinite(made) && made < from) continue;
+    }
+    if (!best || seqOf(p) > seqOf(best)) best = p;
+  }
+  return best;
+}
+/** The row with the highest seq of ANY status, else null: seq numbering and the
+ *  parent_seq guard read this (seq is unique per drawing, dead rows keep theirs). */
+export function chainTail(patches) {
+  let best = null;
+  for (const p of Array.isArray(patches) ? patches : []) {
+    if (!p) continue;
+    if (!best || seqOf(p) > seqOf(best)) best = p;
+  }
+  return best;
+}
+/** On: the spec version id the drawing's file is made with, or null.
+ *  `revision` { status, spec_version_id } | null (the current issue), `accepted`
+ *  the patch row drawings.spec_patch_id names, `jobVersionId` the issue's render
+ *  job's version, `catalogueVersionId` the current version of drawings.render_spec.
+ *  A released or superseded issue is its pin: an accepted or open carry never moves it. */
+export function onVersionId({ revision, jobVersionId, accepted, catalogueVersionId } = {}) {
+  const rev = isObj(revision) ? revision : null;
+  const draft = !rev || String(rev.status || "draft") === "draft";
+  if (draft) return (accepted && accepted.spec_version_id) ?? (rev && rev.spec_version_id) ?? jobVersionId ?? catalogueVersionId ?? null;
+  return rev.spec_version_id ?? jobVersionId ?? catalogueVersionId ?? null;
+}
+/** The version the next change builds on: the live head's base, else On. */
+export function headVersionId({ head, on } = {}) {
+  return (head && head.spec_version_id) ?? on ?? null;
+}
+/** The version a proposed or rendered step would move the drawing to, when it is not the one it is on; else null. */
+export function pendingVersionId({ head, on } = {}) {
+  if (!head || !["proposed", "candidate"].includes(head.status)) return null;
+  const v = head.spec_version_id ?? null;
+  return v && v !== (on ?? null) ? v : null;
+}
+/** How many drawings are On each version: { "<version>": n }.
+ *  drawings [{ id, current_revision_id, spec_patch_id }], revisions { id: { status, spec_version_id } },
+ *  accepted { patchId: { spec_version_id } }, versionNumbers { versionId: n }. A drawing on a version
+ *  outside versionNumbers (or on none) is not counted. */
+export function countOnVersions({ drawings, revisions, accepted, versionNumbers } = {}) {
+  const revs = isObj(revisions) ? revisions : {};
+  const acc = isObj(accepted) ? accepted : {};
+  const nums = isObj(versionNumbers) ? versionNumbers : {};
+  const counts = {};
+  for (const d of Array.isArray(drawings) ? drawings : []) {
+    if (!d) continue;
+    const vid = onVersionId({
+      revision: d.current_revision_id ? revs[d.current_revision_id] ?? null : null,
+      accepted: d.spec_patch_id ? acc[d.spec_patch_id] ?? null : null,
+    });
+    if (!vid || !Object.prototype.hasOwnProperty.call(nums, vid)) continue;
+    const k = String(nums[vid]);
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  return counts;
+}
+
+// ---------------------------------------------------------------------------
+// touchedEntities — which dimension rows an op would change (the blast radius
+// shown before the render job runs)
+// ---------------------------------------------------------------------------
+const THICKNESS_AXIS = "Z";
+const isHoleRow = (r) => isObj(r.at) && r.at.type === "hole";
+const holeAxis = (r) => String(r.at.axis || "").toUpperCase();
+// ctq / ctq_across: a relation's row is a position row (the page opens the hole-position form for it).
+const POS_KINDS = ["pos", "pos_x", "pos_x_far", "pos_y", "pos_y_top", "cc", "twin", "ends_in", "from", "to", "ctq", "ctq_across"];
+
+/** Rows a kind-level tolerance governs. `general` governs the title block, not a row. */
+function rowsForToleranceKind(kind, dims) {
+  switch (kind) {
+    case "general": return [];
+    case "outline": return dims.filter((r) => r.feature === "outline" || (isObj(r.at) && r.at.type === "outline"));
+    case "hole_position": return dims.filter((r) => isHoleRow(r) && POS_KINDS.includes(r.kind));
+    case "hole_depth": return dims.filter((r) => isHoleRow(r) && r.kind === "depth" && holeAxis(r) === THICKNESS_AXIS);
+    case "edge_bore_depth": return dims.filter((r) => isHoleRow(r) && r.kind === "depth" && holeAxis(r) !== THICKNESS_AXIS);
+    case "counterbore_depth": return dims.filter((r) => isHoleRow(r) && /cbore|counterbore/.test(String(r.kind)));
+    case "pocket_depth": case "groove_width": case "groove_depth":
+      return dims.filter((r) => r.kind === kind);
+    default: return [];
+  }
+}
+
+function rowsForOp(op, dims) {
+  switch (op.op) {
+    case "override_dimension": case "remove_override": {
+      const kinds = POS_SWAP[op.kind] || [op.kind];
+      return dims.filter((r) => kinds.includes(r.kind) && atEquals(r.at, op.at));
+    }
+    case "set_sheet_plan":
+      return []; // the bands move between sheets; no printed dimension changes
+    case "set_tolerance": case "remove_tolerance":
+      return rowsForToleranceKind(op.kind, dims);
+    case "set_hole_rule": case "remove_hole_rule": {
+      const kinds = op.op === "remove_hole_rule" ? ["dia", "depth"]
+        : [...(op.name !== undefined || op.dia_tol !== undefined ? ["dia"] : []), ...(op.depth_tol !== undefined ? ["depth"] : [])];
+      return dims.filter((r) => isHoleRow(r) && kinds.includes(r.kind) && near(r.at.D, op.D) && holeAxis(r) === String(op.axis).toUpperCase()
+        && (!op.only_at || op.only_at.some((p) => near(p[0], r.at.pos[0]) && near(p[1], r.at.pos[1]))));
+    }
+    case "set_datum":
+      return dims.filter((r) => isHoleRow(r) && (op.axis === "x" ? ["pos_x", "pos_x_far", "pos"] : ["pos_y", "pos_y_top", "pos"]).includes(r.kind));
+    case "set_inside_face":
+      return dims.filter((r) => isHoleRow(r) && r.kind === "depth");
+    case "set_from_top_rule":
+      return dims.filter((r) => isHoleRow(r) && ["pos_y", "pos_y_top"].includes(r.kind));
+    case "set_view": case "remove_view":
+      return dims.filter((r) => r.view === op.id || String(r.view || "").endsWith(" " + op.id));
+    case "set_sheet": case "remove_sheet":
+      return dims.filter((r) => Number(r.sheet) === op.sheet);
+    default:
+      return []; // name_edge, set_edge_band, pairs, ctq, add_view, add_sheet print nothing that exists yet
+  }
+}
+
+/** touchedEntities(ops, dims) → [{ feature, kind, at, sheet }], deduped, in dimension-list order. */
+export function touchedEntities(ops, dims) {
+  const rows = Array.isArray(dims) ? dims : [];
+  const { ok } = validateOps(Array.isArray(ops) ? ops : []);
+  const seen = new Set(), out = [];
+  for (const op of ok) {
+    for (const r of rowsForOp(op, rows)) {
+      const k = `${r.sheet}|${r.feature}|${r.kind}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ feature: r.feature, kind: r.kind, at: r.at === undefined ? null : r.at, sheet: r.sheet });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// A template body in words (docs/DRAWING_TEMPLATES.md §4.5, §6). The Base page
+// and History never show YAML or a key name: each body is read into phrases
+// { subject, value }, printed "subject value", and two bodies are compared by
+// those phrases, not by keys.
+// ---------------------------------------------------------------------------
+export const TOLERANCE_WORDS = Object.freeze({
+  outline: "Outline", hole_position: "Hole positions", hole_depth: "Depth of holes in the face",
+  edge_bore_depth: "Depth of holes in an edge", pocket_depth: "Pocket depth",
+  groove_width: "Groove width", groove_depth: "Groove depth", counterbore_depth: "Counterbore depth",
+});
+export const FACE_ORDER_WORDS = Object.freeze({ bottom_up: "bottom band first", top_down: "top band first" });
+/** Keys a body carries that are per-render facts or later-phase content; they
+ *  are neither described nor counted as "other settings". */
+const TEMPLATE_META_KEYS = Object.freeze(["date", "issue", "group", "title", "set_name", "template", "parts", "change", "ctq", "pairs", "features"]);
+/** Keys the phrases describe (plan only through face_order; style per key). */
+const DESCRIBED_KEYS = Object.freeze(["owner", "designed_by", "tolerances", "plan", "style"]);
+
+// ---------------------------------------------------------------------------
+// House style on the Base (HOUSE_STYLE contract §1, docs/DRAWING_TEMPLATES.md
+// "House style"): arrow size, text size and three line weights, in pt, the
+// engine's own units. Absent = every default = today's drawings, exactly. Only
+// the Base body carries it (set_house_style in a Base sandbox); a part type and
+// a drawing's patch never do. The words below are shared with the engine
+// (tests/fixtures/house-style-contract.json) and must not drift.
+// ---------------------------------------------------------------------------
+export const HOUSE_STYLE_KEYS = Object.freeze(["arrow", "line_hidden", "line_thin", "line_visible", "text"]);
+export const HOUSE_STYLE_DEFAULTS = Object.freeze({ arrow: 5, text: 6.2, line_visible: 0.55, line_thin: 0.25, line_hidden: 0.25 });
+export const HOUSE_STYLE_BOUNDS = Object.freeze({
+  arrow: Object.freeze({ min: 3, max: 10, decimals: 1, unit: "pt" }),
+  text: Object.freeze({ min: 5.0, max: 8.0, decimals: 1, unit: "pt" }),
+  line_visible: Object.freeze({ min: 0.35, max: 1.0, decimals: 2, unit: "pt" }),
+  line_thin: Object.freeze({ min: 0.13, max: 0.5, decimals: 2, unit: "pt" }),
+  line_hidden: Object.freeze({ min: 0.13, max: 0.5, decimals: 2, unit: "pt" }),
+});
+export const HOUSE_STYLE_WORDS = Object.freeze({ arrow: "Arrow", text: "Text", line_visible: "Visible", line_thin: "Thin", line_hidden: "Hidden" });
+
+// The House style words (WORDS + LEGEND contract §1): a closed list of four printed
+// words the Base may rename, and nothing more. They live in style.words, apart from
+// the five numbers: HOUSE_STYLE_KEYS, DEFAULTS and BOUNDS stay numeric, and so does
+// effectiveHouseStyle. A word never grows (at most its default's length), holds no
+// digit or tolerance character, is no word the drawings already print, and two ids
+// never print the same text. The engine draws a legend ("d = depth") on every sheet
+// that prints a renamed word. Shared with the engine through the same fixture.
+export const HOUSE_WORD_KEYS = Object.freeze(["depth", "groove", "interrupted", "see_sheet"]);
+export const HOUSE_WORD_DEFAULTS = Object.freeze({ depth: "depth", groove: "groove", interrupted: "interrupted", see_sheet: "see sheet" });
+export const HOUSE_WORD_RESERVED = Object.freeze(["and", "at", "both", "bottom", "centre", "channel", "cl", "ctq", "datums", "depth", "detail", "drilling", "edge", "ends", "face", "faces", "from", "front", "full", "groove", "hinge", "in", "inside", "interrupted", "into", "left", "length", "open", "out", "outside", "pocket", "r", "rear", "right", "routing", "runs", "section", "see", "see sheet", "sheet", "slot", "the", "through", "to", "top", "view", "wide", "x", "y"]);
+// A letter is a Unicode letter below U+0530 (Latin, IPA, Greek, Cyrillic): above it, which code points
+// are letters depends on the Unicode version (this JS 17, the engine's Python 15.1), and the drawing
+// font has none of them. "\u21A7" is out: the drawing font (Inter) has no glyph for it (engine words_glyph).
+const HOUSE_WORD_CHARS = /^(?:(?=[\u0000-\u052F])\p{L}|\.| (?! ))+$/u;
+/** A word as compared for E10 and E11: lower case, one trailing "." removed. */
+const normalWord = (v) => { const l = v.toLowerCase(); return l.endsWith(".") ? l.slice(0, -1) : l; };
+
+/** The first error of one word value (§1.4 checks 1-8), or null. Its own default is the default. */
+function houseWordError(k, v) {
+  const d = HOUSE_WORD_DEFAULTS[k];
+  if (v === d) return null;
+  if (typeof v !== "string") return `style: words.${k} must be text`;
+  if (v === "") return `style: words.${k} is empty`;
+  if (v.startsWith(" ") || v.endsWith(" ")) return `style: words.${k} starts or ends with a space`;
+  const n = [...d].length;
+  if ([...v].length > n) return `style: words.${k} is longer than ${d} (at most ${n} characters)`;
+  if (!HOUSE_WORD_CHARS.test(v)) return `style: words.${k} may hold only Latin, Greek or Cyrillic letters, single spaces and "."`;
+  if (/[\u00D8\u00F8]/.test(v)) return `style: words.${k} must not hold \u00D8`;
+  if (/^[A-Z]$/.test(v)) return `style: words.${k} "${v}" reads as a view or datum letter`;
+  const norm = normalWord(v);
+  if (norm !== d && HOUSE_WORD_RESERVED.includes(norm)) return `style: words.${k} "${v}" is a word the drawings already print`;
+  return null;
+}
+
+/** Digits after the point of a number as JS writes it ("8.25" → 2, "1e-7" → 7). */
+function decimalsOf(v) {
+  const s = String(v);
+  const m = s.match(/^-?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i);
+  if (!m) return Infinity;
+  const frac = m[2] ? m[2].length : 0;
+  const exp = m[3] ? Number(m[3]) : 0;
+  return Math.max(0, frac - exp);
+}
+
+/** validateHouseStyle(obj, opts) → { ok: true, error: null } | { ok: false, error: <§1.4 words> }.
+ *  null / undefined = absent = ok. Order: object → each key sorted (unknown → number →
+ *  decimals → bounds) → relations on the effective values. The first error wins.
+ *  opts.sameLater: skip E11 (two ids print the same word) — only for a word operation that
+ *  another word operation directly follows in the same list (applyBaseOps), whose last one checks it. */
+export function validateHouseStyle(obj, opts = {}) {
+  if (obj === null || obj === undefined) return { ok: true, error: null };
+  if (!isObj(obj)) return { ok: false, error: "style: not an object" };
+  for (const k of Object.keys(obj).sort()) {
+    if (k === "words") {
+      // Sorts after every numeric key, so each numeric error comes first.
+      const w = obj.words;
+      if (!isObj(w)) return { ok: false, error: "style: words must be an object" };
+      const ids = Object.keys(w).sort();
+      for (const id of ids) if (!HOUSE_WORD_KEYS.includes(id)) return { ok: false, error: `style: unknown word ${id}` };
+      for (const id of ids) { const err = houseWordError(id, w[id]); if (err) return { ok: false, error: err }; }
+      continue;
+    }
+    if (!HOUSE_STYLE_KEYS.includes(k)) return { ok: false, error: `style: unknown key ${k}` };
+    const v = obj[k];
+    if (!isNum(v)) return { ok: false, error: `style: ${k} must be a number` };
+    const b = HOUSE_STYLE_BOUNDS[k];
+    if (decimalsOf(v) > b.decimals) return { ok: false, error: `style: ${k} takes at most ${b.decimals} decimals` };
+    if (v < b.min || v > b.max) return { ok: false, error: `style: ${k} ${String(v)} is outside ${String(b.min)}\u2013${String(b.max)} pt` };
+  }
+  const e = effectiveHouseStyle(obj);
+  if (e.line_thin > e.line_visible) return { ok: false, error: "style: line_thin must not be heavier than line_visible" };
+  if (e.line_hidden > e.line_visible) return { ok: false, error: "style: line_hidden must not be heavier than line_visible" };
+  // No two ids print the same text (E11), pairs in id order; <v> is the first id's value as written.
+  if (isObj(opts) && opts.sameLater) return { ok: true, error: null };
+  const w = effectiveHouseWords(obj);
+  for (let i = 0; i < HOUSE_WORD_KEYS.length; i++) {
+    for (let j = i + 1; j < HOUSE_WORD_KEYS.length; j++) {
+      const a = HOUSE_WORD_KEYS[i], b = HOUSE_WORD_KEYS[j];
+      if (normalWord(w[a]) === normalWord(w[b])) return { ok: false, error: `style: words.${a} and words.${b} both print "${w[a]}"` };
+    }
+  }
+  return { ok: true, error: null };
+}
+
+/** effectiveHouseWords(styleObj) → all four word ids, the defaults filled in (a value that is not text reads as its default). */
+export function effectiveHouseWords(styleObj) {
+  const src = isObj(styleObj) && isObj(styleObj.words) ? styleObj.words : {};
+  const out = {};
+  for (const k of HOUSE_WORD_KEYS) out[k] = typeof src[k] === "string" ? src[k] : HOUSE_WORD_DEFAULTS[k];
+  return out;
+}
+
+/** houseWordLegend(styleObj) → one line per renamed id, in id order: ["d = depth", "s. = see sheet"]; [] when none. */
+export function houseWordLegend(styleObj) {
+  const w = effectiveHouseWords(styleObj);
+  return HOUSE_WORD_KEYS.filter((k) => w[k] !== HOUSE_WORD_DEFAULTS[k]).map((k) => `${w[k]} = ${HOUSE_WORD_DEFAULTS[k]}`);
+}
+
+/** effectiveHouseStyle(obj) → all five keys, the defaults filled in (a key that is not a number reads as its default). */
+export function effectiveHouseStyle(obj) {
+  const src = isObj(obj) ? obj : {};
+  const out = {};
+  for (const k of Object.keys(HOUSE_STYLE_DEFAULTS)) out[k] = isNum(src[k]) ? src[k] : HOUSE_STYLE_DEFAULTS[k];
+  return out;
+}
+
+/** canonicalHouseStyle(obj) → the keys whose value differs from the default, sorted, then words
+ *  (the renamed ids, sorted) when any; null when none is left. */
+export function canonicalHouseStyle(obj) {
+  const e = effectiveHouseStyle(obj);
+  const out = {};
+  for (const k of HOUSE_STYLE_KEYS) if (e[k] !== HOUSE_STYLE_DEFAULTS[k]) out[k] = e[k];
+  const w = effectiveHouseWords(obj);
+  const words = {};
+  for (const k of HOUSE_WORD_KEYS) if (w[k] !== HOUSE_WORD_DEFAULTS[k]) words[k] = w[k];
+  if (Object.keys(words).length) out.words = words;
+  return Object.keys(out).length ? out : null;
+}
+
+/** "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt" (effective values),
+ *  then " · words d = depth, s. = see sheet" only when a word is renamed. */
+export function houseStyleWords(obj) {
+  const e = effectiveHouseStyle(obj);
+  const legend = houseWordLegend(obj);
+  return `House style · arrow ${String(e.arrow)} · text ${String(e.text)} pt · lines ${String(e.line_visible)} / ${String(e.line_thin)} / ${String(e.line_hidden)} pt`
+    + (legend.length ? ` · words ${legend.join(", ")}` : "");
+}
+
+/** The Base page's House style line for a body (its Lines tab, after Sheets). Kept apart from
+ *  describeTemplateBody so that function's five lines stay as pinned. */
+export function describeHouseStyle(body) {
+  return houseStyleWords(isObj(body) ? body.style : null);
+}
+
+/** One line per key whose effective value differs: "House style: Arrow 5 → 8", then one per
+ *  renamed word: "House style: depth → d". Absent ↔ all-defaults: none. */
+export function diffHouseStyle(fromStyle, toStyle) {
+  const a = effectiveHouseStyle(fromStyle), b = effectiveHouseStyle(toStyle);
+  const lines = [];
+  for (const k of Object.keys(HOUSE_STYLE_DEFAULTS)) if (a[k] !== b[k]) lines.push(`House style: ${HOUSE_STYLE_WORDS[k]} ${String(a[k])} \u2192 ${String(b[k])}`);
+  // Then one line per word id whose effective word changed: "House style: depth → d".
+  const wa = effectiveHouseWords(fromStyle), wb = effectiveHouseWords(toStyle);
+  for (const k of HOUSE_WORD_KEYS) if (wa[k] !== wb[k]) lines.push(`House style: ${wa[k]} \u2192 ${wb[k]}`);
+  return lines;
+}
+
+/** The keys of a rule body (a type's, and the Base's own rules): worded per rule by
+ *  diffRuleBodies in template-rules-core.mjs, so diffTemplateBodies skips them. */
+const RULE_BODY_KEYS = Object.freeze(["rules", "edges", "edge_band", "off"]);
+
+/** "+a -b" → "+a / −b" (U+2212 minus); anything else as written. */
+function tolWords(raw) {
+  const s = String(raw).trim();
+  const m = s.match(/^\+(\S+)\s+-(\S+)$/);
+  return m ? `+${m[1]} / −${m[2]}` : s;
+}
+const filled = (v) => v !== null && v !== undefined && String(v).trim() !== "";
+
+/** The phrases of a body, grouped: { title_block, tolerances, sheets, edges }. */
+function templatePhrases(body) {
+  const b = isObj(body) ? body : {};
+  const tol = isObj(b.tolerances) ? b.tolerances : {};
+  const plan = isObj(b.plan) ? b.plan : {};
+  const title_block = [];
+  if (filled(b.owner)) title_block.push({ subject: "Owner", value: String(b.owner).trim() });
+  if (filled(b.designed_by)) title_block.push({ subject: "Designed by", value: String(b.designed_by).trim() });
+  if (filled(tol.general)) title_block.push({ subject: "General tolerance", value: String(tol.general).trim() });
+  const tolerances = [];
+  for (const kind of TOLERANCE_KINDS) {
+    if (kind === "general" || !filled(tol[kind])) continue;
+    tolerances.push({ subject: TOLERANCE_WORDS[kind], value: tolWords(tol[kind]) });
+  }
+  const sheets = [];
+  if (FACE_ORDER_WORDS[plan.face_order]) sheets.push({ subject: "Face sheets", value: FACE_ORDER_WORDS[plan.face_order] });
+  sheets.push({ subject: "Views and scales per part", value: "" });
+  // Phase 1: the edges are today's derivation for every body (§3.1 defaults).
+  const edges = [{ subject: "Front edge", value: "as modelled" }, { subject: "Inside face", value: "most blind holes" }];
+  // Always present: the effective house style (absent = today's defaults).
+  const house_style = [{ subject: "House style", value: houseStyleWords(b.style).slice("House style · ".length) }];
+  return { title_block, tolerances, sheets, edges, house_style };
+}
+const phraseText = (p) => (p.value ? `${p.subject} ${p.value}` : p.subject);
+const joinPhrases = (list) => list.map(phraseText).join(" · ");
+
+/** describeTemplateBody(body) → { title_block, tolerances, sheets, edges, rules }:
+ *  four lines of words joined by " · ", and the rules (none in phase 1). */
+export function describeTemplateBody(body) {
+  const g = templatePhrases(body);
+  return {
+    title_block: joinPhrases(g.title_block),
+    tolerances: joinPhrases(g.tolerances),
+    sheets: joinPhrases(g.sheets),
+    edges: joinPhrases(g.edges),
+    rules: [],
+  };
+}
+
+/** diffTemplateBodies(from, to) → string[]: "+ phrase", "− phrase",
+ *  "subject a → b", then "<n> other settings changed" for top-level keys
+ *  outside the described set (datums count here); ["No differences."] when
+ *  nothing differs. */
+export function diffTemplateBodies(fromBody, toBody) {
+  const flat = (body) => { const g = templatePhrases(body); return [...g.title_block, ...g.tolerances, ...g.sheets, ...g.edges]; };
+  const from = flat(fromBody), to = flat(toBody);
+  const fromBy = new Map(from.map((p) => [p.subject, p]));
+  const toBy = new Map(to.map((p) => [p.subject, p]));
+  const lines = [];
+  for (const p of to) {
+    const was = fromBy.get(p.subject);
+    if (!was) lines.push(`+ ${phraseText(p)}`);
+    else if (was.value !== p.value) lines.push(`${p.subject} ${was.value} → ${p.value}`);
+  }
+  for (const p of from) if (!toBy.has(p.subject)) lines.push(`− ${phraseText(p)}`);
+  const a = isObj(fromBody) ? fromBody : {}, b = isObj(toBody) ? toBody : {};
+  // The house style per key, on effective values: absent and all-defaults read the same.
+  lines.push(...diffHouseStyle(a.style, b.style));
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  let other = 0;
+  for (const k of keys) {
+    if (TEMPLATE_META_KEYS.includes(k)) continue;
+    if (k === "plan") {
+      // face_order is described; any other plan setting counts once.
+      const rest = (v) => { const o = isObj(v) ? { ...v } : {}; delete o.face_order; return canonicalJson(o); };
+      if (rest(a.plan) !== rest(b.plan)) other++;
+      continue;
+    }
+    if (k === "tolerances") {
+      // The kinds in TOLERANCE_KINDS are described; each other kind that differs counts.
+      const ta = isObj(a.tolerances) ? a.tolerances : {}, tb = isObj(b.tolerances) ? b.tolerances : {};
+      for (const kind of new Set([...Object.keys(ta), ...Object.keys(tb)])) {
+        if (TOLERANCE_KINDS.includes(kind)) continue;
+        if (canonicalJson(ta[kind] === undefined ? null : ta[kind]) !== canonicalJson(tb[kind] === undefined ? null : tb[kind])) other++;
+      }
+      continue;
+    }
+    if (DESCRIBED_KEYS.includes(k)) continue;
+    // A rule body's own keys are worded by diffRuleBodies (template-rules-core.mjs), never counted here.
+    if (RULE_BODY_KEYS.includes(k)) continue;
+    if (canonicalJson(a[k] === undefined ? null : a[k]) !== canonicalJson(b[k] === undefined ? null : b[k])) other++;
+  }
+  if (other) lines.push(`${other} other settings changed`);
+  return lines.length ? lines : ["No differences."];
+}
+
+// ---------------------------------------------------------------------------
+// Drawing Templates phase 8 (docs/DRAWING_TEMPLATES.md §7): what a drawing
+// says of its own, the rule behind a dimension row, the Drawings tab's chips.
+// ---------------------------------------------------------------------------
+/** Own settings (§7, decision D11): the leaves of a drawing's accepted patch.
+ *  Every key but `v` and `base`: an array counts its length, a plain object its
+ *  key count, any other non-null value 1. No patch → 0. */
+export function ownSettingsCount(patch) {
+  if (!isObj(patch)) return 0;
+  let n = 0;
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === "v" || k === "base" || v === null || v === undefined) continue;
+    if (Array.isArray(v)) n += v.length;
+    else if (isObj(v)) n += Object.keys(v).length;
+    else n += 1;
+  }
+  return n;
+}
+
+const RULE_LEVEL_WORDS = Object.freeze({ type: "type", base: "Base", drawing: "drawing" });
+/** The rule behind one dimension row of a composed render, in words:
+ *  "from the bottom edge · Pin pairs, front · type". `row` a sidecar row
+ *  ({ kind, level, rule }); `ruleNames` rule id → name (the job's result.rules).
+ *  A row without `level` (a render before rules, a multi-part set) → null. */
+export function ruleBehindRow(row, ruleNames) {
+  if (!isObj(row) || row.level === undefined || row.level === null || row.level === "") return null;
+  const level = String(row.level);
+  const names = isObj(ruleNames) ? ruleNames : {};
+  let rule;
+  if (row.rule === null || row.rule === undefined || row.rule === "") rule = level === "drawing" ? "this drawing" : "Base default";
+  else rule = String(names[row.rule] ?? row.rule);
+  return [describeRowKind(row.kind, { composed: true }), rule, RULE_LEVEL_WORDS[level] ?? level].join(" · ");
+}
+
+/** The Drawings tab's chips over its rows (§7): { all, drafts_behind,
+ *  released_behind, not_previewed, rebase_drafts }. `rows` [{ state, status,
+ *  effect, can_rebase }] as getDrawingTemplate answers them. */
+export function drawingStateChips(rows) {
+  const list = (Array.isArray(rows) ? rows : []).filter(isObj);
+  const draft = (r) => String(r.status || "draft") === "draft";
+  const DRAFT_BEHIND = ["draft_behind", "draft_available_type", "base_behind"];
+  const RELEASED_BEHIND = ["released_changes", "released_same"];
+  return {
+    all: list.length,
+    drafts_behind: list.filter((r) => draft(r) && (DRAFT_BEHIND.includes(r.state) || r.state === "type_changed")).length,
+    released_behind: list.filter((r) => !draft(r) && (RELEASED_BEHIND.includes(r.state) || r.state === "type_changed")).length,
+    not_previewed: list.filter((r) => r.effect === "not_previewed").length,
+    rebase_drafts: list.filter((r) => draft(r) && r.can_rebase === true).length,
+  };
+}

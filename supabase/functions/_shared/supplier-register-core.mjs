@@ -1,4 +1,4 @@
-// Pure core of the supplier register (0066): checking a supplier's fields,
+// Pure core of the supplier register (0076): checking a supplier's fields,
 // linking a typed name to the register, and the list of typed names an admin
 // still has to link. No HTTP, secrets, database or tenant access.
 

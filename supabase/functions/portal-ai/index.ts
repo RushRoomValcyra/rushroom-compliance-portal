@@ -25,9 +25,15 @@ import { suggestPlannerComponent } from "./handlers/planner-component-suggest.ts
 import { suggestPlannerKey } from "./handlers/planner-key-suggest.ts";
 import { batchSuggestComponents } from "./handlers/planner-batch-suggest.ts";
 import { scanBomAnomalies } from "./handlers/bom-anomaly-scan.ts";
+import { proposeDrawingSpecOps } from "./handlers/drawing-spec.ts";
 import { normaliseExtractedLines } from "../_shared/cost-math.mjs";
+import { sheetTextFromXlsxParts } from "../_shared/xlsx-text.mjs";
 import { eq } from "../_shared/auth.ts";
-import { usagePeriod, buildComplianceGraph, loadClassificationItems } from "../_shared/domain.ts";
+import { usagePeriod, buildComplianceGraph, loadClassificationItems, LIFECYCLE_PHASES, COMPLIANCE_SCOPES, isUuid } from "../_shared/domain.ts";
+import {
+  SEVERITIES, DOCUMENT_DRAFT_SCHEMA, STANDARD_META_SCHEMA, FILE_META_SCHEMA,
+  COMPONENT_META_SCHEMA, FINDINGS_SCHEMA,
+} from "../_shared/ai-schemas.ts";
 
 const TEXT_CAP = 40000; // per-file char cap fed to the model
 
@@ -37,12 +43,14 @@ const usageOf = (j: any) => ({
   input_tokens: j?.usage?.input_tokens ?? 0,
   output_tokens: j?.usage?.output_tokens ?? 0,
   cache_read_input_tokens: j?.usage?.cache_read_input_tokens ?? 0,
+  cache_creation_input_tokens: j?.usage?.cache_creation_input_tokens ?? 0,
 });
 const addUsage = (a: any, b: any) => ({
   model: a.model || b?.model || SCAN_MODEL,
   input_tokens: (a.input_tokens || 0) + (b?.input_tokens ?? 0),
   output_tokens: (a.output_tokens || 0) + (b?.output_tokens ?? 0),
   cache_read_input_tokens: (a.cache_read_input_tokens || 0) + (b?.cache_read_input_tokens ?? 0),
+  cache_creation_input_tokens: (a.cache_creation_input_tokens || 0) + (b?.cache_creation_input_tokens ?? 0),
 });
 
 // --- Stage 4: plan entitlements, feature gating & AI metering --------------
@@ -70,9 +78,13 @@ async function extractDocx(bytes: Uint8Array): Promise<string> {
 }
 async function extractXlsx(bytes: Uint8Array): Promise<string> {
   const zip = await JSZip.loadAsync(bytes);
-  const shared = (await zip.file("xl/sharedStrings.xml")?.async("string")) ?? "";
-  const cells = [...shared.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((m) => xmlDecode(m[1]).trim()).filter(Boolean);
-  return cells.join(" · ");
+  const sharedStringsXml = (await zip.file("xl/sharedStrings.xml")?.async("string")) ?? "";
+  const sheetNames = Object.keys(zip.files)
+    .filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
+    .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
+  const sheetXmls: string[] = [];
+  for (const name of sheetNames) sheetXmls.push((await zip.file(name)?.async("string")) ?? "");
+  return sheetTextFromXlsxParts({ sharedStringsXml, sheetXmls });
 }
 function toBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -165,10 +177,13 @@ serve({
     const meterAi = async (aj: any) => {
       try {
         const u = usageOf(aj);
-        if (!((u.input_tokens || 0) + (u.output_tokens || 0))) return;
+        // With cache marks most of the input is reported as cache reads or
+        // writes (docs/ASK_THREAD.md §5.2): a row is skipped only when all four are 0.
+        if (!((u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0))) return;
         await db.from("ai_usage_events").insert({
           organization_id: organizationId, period: usagePeriod(), action,
           input_tokens: u.input_tokens || 0, output_tokens: u.output_tokens || 0,
+          cache_read_input_tokens: u.cache_read_input_tokens || 0, cache_creation_input_tokens: u.cache_creation_input_tokens || 0,
         });
       } catch { /* metering must never break an action */ }
     };
@@ -1361,6 +1376,15 @@ You must never invent an internal drawing number or revision letter for the reci
   if (action === "scanBomAnomalies") {
     return await scanBomAnomalies(body, {
       role, tdb, apiKey: ANTHROPIC_API_KEY, model: SCAN_MODEL, meterAi,
+    });
+  }
+
+  // Dynamic drawings, layer 2 (docs/DRAWING_DIALOGUE.md): prose plus marked
+  // entities → a proposal over the closed vocabulary. SCAN_MODEL: a plausible
+  // wrong tolerance is the PROP-039 failure, not a metadata task.
+  if (action === "proposeDrawingSpecOps") {
+    return await proposeDrawingSpecOps(body, {
+      role, tdb, db, apiKey: ANTHROPIC_API_KEY, timer, model: SCAN_MODEL, docBucket: DOC_BUCKET, meterAi, session,
     });
   }
 

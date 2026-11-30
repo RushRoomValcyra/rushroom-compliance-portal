@@ -5,7 +5,9 @@
 // numbers a user sees and the numbers a baseline stores come from one place.
 //
 // Rushroom role only — every action checks it. supplier.html loads the same
-// app.js, and costs must never reach a supplier (or Order Operations).
+// app.js, and costs must never reach a supplier. Order Operations gets one unit
+// cost per planner BOM entry from resolvePlannerBom v3 (bom-entry-costs-core.mjs,
+// decided 2026-11-29) and none of these actions.
 import { json } from "../../_shared/http.ts";
 import { supplierForTypedName } from "../../_shared/supplier-register-core.mjs";
 
@@ -249,7 +251,7 @@ function validateCost(b: any): string | null {
   return null;
 }
 
-// Who a price is from (0066). A supplier picked from the register gives its id
+// Who a price is from (0076). A supplier picked from the register gives its id
 // and its name; a typed name (AI fill, quote reader, cost import) links itself
 // when it matches a register name or alias, and otherwise stays typed for an
 // admin to link on the Suppliers tab.

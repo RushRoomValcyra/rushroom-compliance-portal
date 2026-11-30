@@ -61,7 +61,7 @@
       const trans = el("input", { class: "up-text", type: "number", min: "0", max: "1000", step: "any", value: c.transport_pct ?? "", "aria-label": `${title} transport %`, style: "width:6rem" });
       const customs = el("input", { class: "up-text", type: "number", min: "0", max: "100", step: "any", value: c.customs_pct ?? "", "aria-label": `${title} customs %`, style: "width:6rem" });
       const quoted = el("input", { class: "up-text", type: "date", value: c.quoted_on || "", "aria-label": `${title} date` });
-      // Picked from the supplier register (0066), never typed.
+      // Picked from the supplier register (0076), never typed.
       const supplier = window.PortalSupplierPicker.create({ token, supplierId: c.supplier_id || null, supplierName: c.supplier_name || "", label: `${title} supplier` });
       const note = el("input", { class: "up-text", type: "text", maxlength: "500", value: c.source_note || "", placeholder: "e.g. quote no. 4711, line 3", style: "width:100%;box-sizing:border-box" });
       // The answer the inputs exist for: landed unit cost in SEK, with the

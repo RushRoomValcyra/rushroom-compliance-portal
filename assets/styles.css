@@ -540,6 +540,28 @@ details.phase { scroll-margin-top: calc(var(--header-h, 64px) + 3.5rem); } /* cl
 .up-progress { flex: 1; height: 10px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
 .up-progress-bar { height: 100%; width: 0; background: var(--accent); border-radius: 999px; }
 .up-progress-pct { min-width: 3.2ch; text-align: right; font-size: var(--fs-sm); font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+/* the drawings engine's bar (drProgress, DRAWINGS_TAB_UX §13.11): the same row,
+   inline beside the button that started a short action, red when it failed */
+.dr-progress { margin: 0.35rem 0; transition: opacity 0.35s; }
+.dr-progress.is-inline { display: inline-flex; width: 8rem; flex: 0 0 8rem; gap: 0.4rem; margin: 0 0 0 0.4rem; vertical-align: middle; }
+.dr-progress.is-inline .up-progress { height: 6px; }
+.dr-progress.is-inline .up-progress-pct { font-size: var(--fs-xs); }
+.dr-progress-word { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.dr-progress-word:empty { display: none; }
+.dr-progress.is-error .up-progress-bar { background: var(--red); }
+.dr-progress.is-error .up-progress-pct, .dr-progress.is-error .dr-progress-word { color: var(--red); }
+.dr-progress.is-leaving { opacity: 0; }
+.dr-loading .dr-progress { max-width: 16rem; margin: 0.6rem auto 0; }
+/* while the work runs the bar carries a moving sheen, so a long stage whose
+   number has eased close to its band's cap still visibly lives */
+.dr-progress[aria-busy="true"] .up-progress-bar { position: relative; overflow: hidden; }
+.dr-progress[aria-busy="true"] .up-progress-bar::after {
+  content: ""; position: absolute; inset: 0; width: 60%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent);
+  animation: dr-progress-sheen 1.4s linear infinite;
+}
+@keyframes dr-progress-sheen { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+@media (prefers-reduced-motion: reduce) { .dr-progress[aria-busy="true"] .up-progress-bar::after { animation-duration: 4s; } }
 /* disabled action buttons (until the file has finished uploading) */
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn:disabled:hover { background: var(--panel-2); }
@@ -864,12 +886,233 @@ details.phase { scroll-margin-top: calc(var(--header-h, 64px) + 3.5rem); } /* cl
 .drawing-rev.is-active { border-color: var(--accent); background: var(--panel); font-weight: 600; }
 .drawing-rev-name { font-weight: 600; }
 
+/* ---- dynamic drawings, layer 1 (docs/DYNAMIC_DRAWINGS.md §6) -------------
+   The Dimensions table, the one-row form under a clicked row, the Patch lines,
+   the Spec line, and the compare split with its strip. Amber is a warning
+   only: a row the patch touched, a changed value, a moved geometry, an
+   unmatched override, a refusal. Everything else copies the rail. */
+.drawing-file-target { min-width: 0; }
+.dr-dims-filter { display: flex; align-items: center; gap: 0.5rem; }
+.dr-dims-filter .up-text { min-height: 32px; padding: 0.2rem 0.5rem; flex: 1; min-width: 0; font-size: var(--fs-sm); }
+.dr-dims-wrap { max-height: 40vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.dr-dims { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); }
+.dr-dims th, .dr-dims td { padding: 0.2rem 0.4rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.dr-dims th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
+.dr-dims .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dr-dims .wrap { white-space: normal; }
+.dr-dims .mono { font-family: var(--mono, monospace); }
+.dr-history { display: flex; flex-direction: column; gap: 0.2rem; align-items: flex-start; }
+.dr-history-line { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.dr-strip dd.is-warn { color: var(--amber); }
+.dr-dim.is-clickable { cursor: pointer; }
+.dr-dim.is-clickable:hover { background: var(--panel-2); }
+.dr-dim.is-open { background: var(--panel-2); }
+.dr-dim.is-touched td { color: var(--amber); }
+.dr-dim-form td { padding: 0.35rem 0.4rem; background: var(--panel-2); white-space: normal; }
+.dr-row { display: flex; align-items: flex-end; gap: 0.5rem; flex-wrap: wrap; }
+.dr-row .form-row { gap: 0.15rem; margin: 0; }
+.dr-row .up-text { min-height: 32px; padding: 0.2rem 0.5rem; width: 7rem; font-size: var(--fs-sm); }
+.dr-row .form-label { font-size: var(--fs-xs); white-space: nowrap; }
+.dr-row .btn-xs { min-height: 32px; }
+.dr-refused { color: var(--amber); font-size: var(--fs-xs); }
+.dr-error { color: var(--red); font-size: var(--fs-xs); }
+.dr-patch-lines { display: flex; flex-direction: column; gap: 0.2rem; font-size: var(--fs-xs); }
+.dr-patch-line { display: flex; align-items: center; gap: 0.4rem; }
+.dr-patch-line .btn-xs { margin-left: auto; min-height: 24px; padding: 0 0.45rem; }
+.dr-spec-line { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; font-size: var(--fs-sm); }
+.dr-link { background: none; border: 0; padding: 0; font: inherit; font-size: var(--fs-sm); color: var(--accent); cursor: pointer; text-decoration: underline; }
+.dr-history-wrap { max-height: 60vh; }
+.drawing-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; }
+.drawing-split-pane { min-width: 0; }
+.drawing-split-pane .viewer-frame { height: 60vh; }
+.drawing-split-cap { font-size: var(--fs-sm); color: var(--muted); padding: 0.3rem 0.5rem 0; }
+.dr-strip { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.6rem 0.8rem; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+.dr-strip-head { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; font-weight: 600; }
+.dr-strip .is-warn { color: var(--amber); }
+.dr-strip-actions { display: flex; gap: 0.4rem; margin-top: 0.2rem; }
+
+/* ---- the sheet (Phase 4, DYNAMIC_DRAWINGS §6 "The sheet") ----------------
+   The render's PNG per sheet with the entities sidecar as an SVG overlay in
+   paper mm (viewBox = the sheet size; strokes do not scale). Linked boxes
+   outline faintly, hover and selection in the accent, a touched box amber. */
+.sheet-viewer { display: flex; flex-direction: column; min-width: 0; }
+.sheet-bar { align-items: center; padding: 0.4rem 0.6rem 0; }
+.sheet-bar .spacer { flex: 1; }
+.sheet-stage { overflow: auto; background: var(--panel-2); height: 70vh; }
+.drawing-split-pane .sheet-stage { height: 60vh; }
+.sheet-page { position: relative; display: inline-block; line-height: 0; }
+.sheet-page.is-fit { display: block; width: 100%; }
+.sheet-img { display: block; user-select: none; -webkit-user-drag: none; }
+.sheet-page.is-fit .sheet-img { width: 100%; height: auto; }
+.sheet-svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+.sheet-frame { fill: none; stroke: var(--accent); stroke-opacity: 0.35; stroke-width: 1px; pointer-events: none; }
+.sheet-ent { fill: transparent; stroke: transparent; stroke-width: 1px; }
+.sheet-ent.is-linked { stroke: rgba(94, 224, 143, 0.4); cursor: pointer; }
+.sheet-ent.is-hover { stroke: var(--accent); fill: rgba(94, 224, 143, 0.12); }
+.sheet-ent.is-selected { stroke: var(--accent); stroke-width: 2px; fill: rgba(94, 224, 143, 0.2); }
+.sheet-ent.is-touched { stroke: var(--amber); stroke-width: 2px; fill: rgba(255, 201, 77, 0.2); }
+.sheet-marquee { fill: rgba(94, 224, 143, 0.1); stroke: var(--accent); stroke-width: 1px; stroke-dasharray: 3 2; pointer-events: none; }
+.dr-selection { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; font-size: var(--fs-xs); }
+.dr-selection .btn-xs { min-height: 24px; padding: 0 0.45rem; }
+/* The dialogue (DRAWING_DIALOGUE §6): Scope · Ask · Send, then the proposal card. */
+.dr-prompt { display: flex; flex-direction: column; gap: 0.35rem; }
+.dr-prompt .dr-prompt-field { flex: 1; min-width: 0; }
+.dr-prompt .dr-prompt-field .up-text { width: 100%; }
+.dr-scope { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.dr-scope-btn { font: inherit; font-size: var(--fs-xs); min-height: 32px; padding: 0 0.6rem; border: 0; border-right: 1px solid var(--border); background: var(--panel-2); color: var(--muted); cursor: pointer; white-space: nowrap; }
+.dr-scope-btn:last-child { border-right: 0; }
+.dr-scope-btn.is-active { background: var(--accent); color: #fff; }
+.dr-scope-btn:disabled { opacity: 0.45; cursor: default; }
+.dr-card { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); font-size: var(--fs-xs); }
+.dr-card-summary { font-size: var(--fs-sm); }
+.dr-card-h { font-weight: 600; margin-top: 0.2rem; }
+.dr-card-ops { display: flex; flex-direction: column; gap: 0.2rem; }
+.dr-card-op { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; cursor: pointer; }
+.dr-card-op input { margin: 0; }
+.dr-level { font-size: var(--fs-xs); font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.dr-card-q { color: var(--muted); }
+.dr-card-actions { display: flex; gap: 0.4rem; margin-top: 0.2rem; }
+/* The Ask thread (docs/ASK_THREAD.md §5.4, DRAWINGS_TAB_UX §13.12): placement
+   only. The engineer's line is a .dr-card at the right, the reply a
+   .dr-card-summary at the left; the badges are .dr-level; the chips are the
+   patch-status chips. */
+.dr-prompt textarea.up-text { resize: none; }
+.dr-ask-chips { display: inline-flex; align-items: center; gap: 0.4rem; margin-left: auto; min-height: 32px; white-space: nowrap; }
+.dr-ask { display: flex; flex-direction: column; gap: 0.35rem; }
+.dr-ask-x { display: flex; flex-direction: column; gap: 0.3rem; }
+.dr-ask-me { flex-direction: row; flex-wrap: wrap; align-items: center; align-self: flex-end; max-width: 80%; }
+.dr-ask-reply { align-self: flex-start; white-space: pre-wrap; }
+.dr-ask-earlier { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.35rem; }
+.dr-ask .dr-link { align-self: flex-start; }
+.dr-card-h-scope { display: flex; align-items: center; gap: 0.4rem; }
+.dr-card-h-scope .dr-card-scope { margin-left: auto; }
+.dr-request-row { flex-wrap: nowrap; }
+.dr-request-row .up-text { flex: 1; min-width: 0; width: auto; }
+/* Phase 6: amber facts on the rail and in the release modal (never blocks). */
+.drawing-rail-h.is-warn, .drawing-meta .is-warn { color: var(--amber); }
+.dr-dim.is-selected td { background: rgba(94, 224, 143, 0.1); }
+/* Drawing Templates, phase 1 (DRAWINGS_TAB_UX §14): the register's chips copy
+   the category chips (bomChip), the pages copy the drawing surface. */
+.dtpl-chips, .dtpl-type-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.dtpl-type-chips { margin-top: 0.4rem; }
+.dtpl-row { cursor: pointer; }
+.dtpl-badge {
+  font-size: var(--fs-2xs); padding: 1px 6px; border-radius: 4px; white-space: nowrap; flex-shrink: 0;
+  background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+}
+.dtpl-pick { flex-shrink: 0; margin: 0; }
+.dtpl-line { font-size: var(--fs-sm); margin: 0.3rem 0; }
+.dtpl-line.is-warn { color: var(--amber); }
+.dtpl-form-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.dtpl-label { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; }
+.dtpl-file .dtpl-tabs { position: static; }
+.dtpl-ref { padding: 0.6rem 0.8rem 0; }
+.dtpl-ref:empty { display: none; }
+.dtpl-pane { padding: 0.6rem 0.8rem 0.8rem; }
+.dtpl-lines { gap: 0.45rem 1rem; }
+.dtpl-compare { margin-top: 0.6rem; }
+.dtpl-diff { margin: 0.3rem 0 0; padding-left: 0; list-style: none; font-size: var(--fs-sm); }
+.dtpl-diff li { padding: 0.15rem 0; }
+/* Drawing Templates, phase 2 (DRAWING_TEMPLATES §4.4): the sandbox's amber
+   head, the [Sandbox ▾] list, rule rows, the hand row (copies .dr-row), the
+   candidate chips, the rings on the sheet. Amber is a warning or the sandbox. */
+.dtpl-sb-head { background: var(--amber-bg); border: 1px solid var(--amber-bd); border-radius: 10px; padding: 0.4rem 0.6rem; }
+.dtpl-sb-head .drawing-title { color: var(--amber); }
+.dtpl-menu-wrap { position: relative; display: inline-block; }
+.dtpl-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 60; min-width: 260px;
+  display: flex; flex-direction: column; gap: 0.2rem; padding: 0.3rem;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+}
+.dtpl-menu-item {
+  display: flex; align-items: baseline; gap: 0.45rem; width: 100%; text-align: left; white-space: nowrap;
+  padding: 0.35rem 0.55rem; border-radius: 6px; cursor: pointer; min-height: 32px;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font: inherit; font-size: var(--fs-sm);
+}
+.dtpl-menu-item:hover { border-color: var(--accent); color: var(--accent); }
+.dtpl-edges dd { margin: 0; }
+.dtpl-edge-dd { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.dtpl-pencil { min-height: 24px; padding: 0 0.45rem; }
+.dtpl-rules { display: flex; flex-direction: column; }
+.dtpl-rule {
+  display: grid; grid-template-columns: 1.5rem minmax(8rem, 1fr) minmax(10rem, 2fr) minmax(10rem, 2fr) 3rem auto;
+  gap: 0.2rem 0.6rem; align-items: baseline; padding: 0.3rem 0.4rem; border-bottom: 1px solid var(--border); font-size: var(--fs-sm);
+}
+.dtpl-rule.is-clickable { cursor: pointer; }
+.dtpl-rule.is-clickable:hover { background: var(--panel-2); }
+.dtpl-rule.is-selected { background: rgba(94, 224, 143, 0.1); }
+.dtpl-rule.is-dragging { opacity: 0.5; }
+.dtpl-rule.is-drop { box-shadow: inset 0 2px 0 var(--accent); }
+.dtpl-rule[draggable="true"] { cursor: grab; }
+.dtpl-rule-below { grid-column: 2 / -1; color: var(--muted); font-size: var(--fs-xs); }
+.dtpl-rule-acts { display: flex; gap: 0.3rem; justify-content: flex-end; }
+.dtpl-rule-acts .btn-xs { min-height: 24px; padding: 0 0.45rem; }
+/* Phase 8: the Drawings tab's row acts (Rebase, Keep, Discard, New issue): the rule rows' small buttons. */
+.dtpl-dw td .btn-xs { min-height: 24px; padding: 0 0.45rem; }
+/* Phase 8: the On words toned by effect, on the Drawings tab and in the register's Template cell. */
+.dtpl-dw .is-warn, #drawings-panel td.is-warn { color: var(--amber); }
+.dtpl-count { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.dtpl-count.is-warn { color: var(--amber); }
+.dtpl-base { font-weight: 600; border-bottom: 0; }
+.dtpl-add { margin: 0.4rem 0; }
+.dtpl-hand-wrap { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 0.6rem; margin: 0.3rem 0; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; }
+.dtpl-hand .up-text { width: auto; }
+.dtpl-hand .dtpl-name { width: 9rem; }
+.dr-row .dtpl-num { width: 4.2rem; }
+.dtpl-terms, .dtpl-extras { display: flex; align-items: flex-end; gap: 0.35rem; flex-wrap: wrap; }
+.dtpl-extras:empty { display: none; }
+.dtpl-term { display: inline-flex; align-items: flex-end; gap: 0.2rem; padding: 0.15rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+.dtpl-term .btn-xs { min-height: 28px; padding: 0 0.4rem; }
+.dtpl-hand .dtpl-menu { right: auto; left: 0; }
+.dtpl-specifics-f { flex: 1 1 16rem; }
+.dtpl-hand .dtpl-specifics { width: 100%; }
+.dtpl-cands { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.dtpl-cands:empty { display: none; }
+.dtpl-cand {
+  font: inherit; font-size: var(--fs-xs); padding: 0.15rem 0.55rem; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+}
+.dtpl-cand:hover { border-color: var(--accent); color: var(--accent); }
+.dtpl-mark { display: flex; flex-direction: column; gap: 0.1rem; margin-bottom: 0.3rem; font-size: var(--fs-xs); }
+.dtpl-mark-n {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 1.2rem; height: 1.2rem; border-radius: 999px;
+  background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-bd); font-weight: 700; font-size: var(--fs-2xs);
+}
+.dtpl-mark-by { padding-left: 1.6rem; }
+.dtpl-catch-acts { margin-top: 0.3rem; }
+.dtpl-try .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dtpl-try .is-warn, .dtpl-try tr.is-warn td { color: var(--amber); }
+/* Phase 5: the render line above the sheet, the cap over a shown sheet, the
+   Render cell of a Try on row. The amber is the strip's (.dr-strip .is-warn). */
+.dtpl-render { padding: 0.6rem 0.8rem 0; font-size: var(--fs-sm); }
+.dtpl-render:empty { display: none; }
+.dtpl-render .is-warn, .dtpl-cap .is-warn, .dtpl-verify dd.is-warn { color: var(--amber); }
+.dtpl-cap { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--muted); padding-bottom: 0.3rem; }
+.dtpl-behind { margin-left: 0.6rem; font-weight: 600; }
+.dtpl-add .btn + .btn { margin-left: 0.4rem; }
+.dtpl-try-render { white-space: nowrap; }
+.dtpl-try-render .btn-xs { margin-left: 0.5rem; min-height: 24px; padding: 0 0.45rem; }
+.dtpl-try-render .dr-progress { margin-left: 0.5rem; }
+.dtpl-dropped { text-decoration: line-through; color: var(--muted); }
+/* Phase 6: the preview of a put-forward sandbox, above the sheet. Its table is the
+   Try on table (.dtpl-try); muted once the rules moved after the preview; a Base
+   change groups its rows by part type. */
+.dtpl-pv { padding: 0.6rem 0.8rem 0; font-size: var(--fs-sm); }
+.dtpl-pv.is-muted tbody { opacity: 0.45; }
+tr.dtpl-pv-group { cursor: pointer; font-weight: 600; background: var(--panel-2); }
+.sheet-ring { fill: none; stroke: var(--accent); stroke-width: 2px; pointer-events: none; }
+.sheet-ring.is-base { stroke: var(--muted); stroke-dasharray: 3 2; }
+.sheet-ring.is-mark { stroke: var(--amber); stroke-width: 2.5px; }
+.sheet-ring-label { font-size: 4px; font-weight: 700; fill: var(--amber); pointer-events: none; }
+
 @media (max-width: 900px) {
   /* The rail below the drawing, not beside it — a 300px column next to a
      shrinking viewer leaves neither usable. */
   .drawing-surface { grid-template-columns: minmax(0, 1fr); }
   .drawing-file { min-height: 45vh; }
   .drawing-file .viewer-frame { height: 55vh; }
+  .drawing-file .sheet-stage { height: 55vh; }
+  .drawing-split { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Rendered Word document — light "paper" for readability */

@@ -67,9 +67,18 @@ export const TENANT_TABLES = new Set([
   // 0062, docs/DRAWING_RENDER.md): the job log the worker polls per org, and
   // the spec catalogue it registers.
   "drawing_render_jobs", "drawing_render_specs",
+  // Dynamic drawings (migration 0068, docs/DYNAMIC_DRAWINGS.md §5.5): the
+  // template bodies, the per-drawing patch chain, and every dialogue turn.
+  "drawing_spec_versions", "drawing_spec_patches", "drawing_spec_turns",
   // Supplier portal (migration 0065, docs/SUPPLIER_PORTAL.md): the supplier
   // company, its per-part access, and the audit of every file URL it was given.
   "suppliers", "supplier_components", "supplier_file_events",
+  // Drawing Templates phase 1 (migration 0070, docs/DRAWING_TEMPLATES.md §10.1):
+  // the part types and the queue of portal-born renders that write no drawing.
+  "part_types", "drawing_template_items",
+  // Drawing Templates phase 2 (migration 0071): the sandbox of a type's rules,
+  // the holes marked on parts, and the STEP feature cache the catch reads.
+  "drawing_template_changes", "drawing_template_marks", "cad_feature_cache",
 ]);
 export function makeTdb(orgId: string) {
   const stamp = (rows: any) => Array.isArray(rows)

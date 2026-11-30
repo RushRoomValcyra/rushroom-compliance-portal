@@ -7,16 +7,18 @@ Compliance portal for Rushroom AB's LED furniture product.
   - `portal-api`    — auth, CRUD, tenants, accounts, BOM (the hot path; no heavy deps)
   - `portal-ai`     — every Anthropic action + document parsing (jszip, pdf-lib)
   - `portal-cellar` — EU CELLAR SPARQL + relation inference
-- DB: Supabase Postgres (29 tables). Schema in supabase/migrations/*.sql
+- DB: Supabase Postgres (35 tables). Schema in supabase/migrations/*.sql
 - AI: ALL calls use `claude-opus-4-8` via api.anthropic.com/v1/messages
 
 ## Commands I use to deploy
-Deploy edge functions: supabase functions deploy portal-ai --no-verify-jwt
-                       supabase functions deploy portal-cellar --no-verify-jwt
-                       supabase functions deploy portal-api --no-verify-jwt
+Deploy edge functions: supabase functions deploy portal-ai --no-verify-jwt --use-api
+                       supabase functions deploy portal-cellar --no-verify-jwt --use-api
+                       supabase functions deploy portal-api --no-verify-jwt --use-api
                        (heavy functions FIRST — the frontend routes to them once pushed;
-                        a _shared/ change requires redeploying all three)
-Apply DB migration:    supabase db push
+                        a _shared/ change requires redeploying all three;
+                        --use-api bundles server-side: without it the CLI waits on Docker,
+                        which is usually not running here; from an agent add --yes)
+Apply DB migration:    supabase db push --remote   (the bare command targets the local stack; from an agent add --yes)
 Deploy frontend:       merge to main (Netlify publishes it; pull requests get a deploy preview)
 Bump cache:            increment ?v=N on every asset tag in index.html (and supplier.html if present)
 
@@ -60,7 +62,7 @@ and never describe unexercised code as working. Run `/status` to see where every
                               plus "Discovered While Building" for ideas found mid-build
 - docs/DECISIONS.md         — architectural decisions log (Claude appends after /ship)
 
-## Database — 29 tables across 7 domains
+## Database — 35 tables across 7 domains
 Action plan: steps
 Documents: documents, document_versions, uploads
 Standards: standards, standard_versions
@@ -77,6 +79,19 @@ Links (PROP-011): requirement_links, document_statements
 Categories (PROP-038): part_categories
 Drawings (PROP-045): drawings, drawing_revisions,
         drawing_components, drawing_dimensions
+Spec governance (dynamic drawings, 0068): drawing_spec_versions,
+        drawing_spec_patches, drawing_spec_turns
+        (docs/DYNAMIC_DRAWINGS.md; template + patch pinned on every issue;
+         an iterated draft keeps its letter, STATUS_MODEL §5.2)
+Drawing templates (0070-0071, docs/DRAWING_TEMPLATES.md): part_types,
+        drawing_template_items (the queue: reference, features, catch),
+        drawing_template_changes (a type's sandbox), drawing_template_marks,
+        cad_feature_cache (raw STEP features per file + sha)
+Decide and Save (0073, no new table; docs/DRAWING_TEMPLATES.md §5-§6): a type's versions live in
+        drawing_spec_versions (base_version_id pins the Base; change_id, saved_by_label, coverage,
+        restored_from_version_id); a preview row is a drawing_template_items row of purpose preview;
+        one Save is ONE database function, drawing_template_save(); the Base is changed only on
+        Drawing Templates (the Mac's flat_panel file and Promote at Template scope make no version)
 Custom fields (PROP-040): custom_spec_fields
 Manufacturing (PROP-030): family_routing_steps, work_orders,
         work_order_steps, work_order_components
@@ -89,6 +104,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=464 (app.js)
+Frontend cache version: ?v=489 (app.js, viewer.js, styles.css; api.js ?v=433; drawing-spec-core.mjs and template-rules-core.mjs ?v=488)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

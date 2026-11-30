@@ -1,9 +1,47 @@
 // Domain helpers needed by BOTH the lightweight portal-api and the heavy
-// functions. Each takes `tdb` as a parameter, so they carry no client state and
-// stay tenant-scoped by whatever the caller passes in.
+// functions. Tenant data is read through the `tdb` the caller passes in, so it
+// stays tenant-scoped; `db` is used only for the EU directive registry, which is
+// platform-wide (eu_directives, directive_relations).
+
+import { db } from "./env.ts";
 
 /** Billing/usage period key, 'YYYY-MM'. */
 export const usagePeriod = () => new Date().toISOString().slice(0, 7);
+
+// Compliance coverage for a directive: we tie a directive to the standards in the
+// register whose DOMAIN (category) or code matches the directive's short name, then
+// count clause-level interpretations by status. No matching standards → not assessed
+// (coverage_pct = null → grey node).
+export async function coverageForDirective(tdb: any, dir: any): Promise<{ total_clauses: number; covered_clauses: number; coverage_pct: number | null; pending_count: number; deviation_count: number; standard_ids: string[] }> {
+  const zero = { total_clauses: 0, covered_clauses: 0, coverage_pct: null as number | null, pending_count: 0, deviation_count: 0, standard_ids: [] as string[] };
+  try {
+    const shortU = String(dir.short_name || "").toUpperCase();
+    if (!shortU) return zero;
+    const { data: stds } = await tdb("standards").select("id, code, category, reg_type, title");
+    const related = (stds || []).filter((s: any) => {
+      const hay = `${s.category || ""} ${s.code || ""} ${s.title || ""}`.toUpperCase();
+      return hay.includes(shortU);
+    });
+    const relIds = related.map((s: any) => s.id);
+    if (!relIds.length) return zero;
+    const { data: vers } = await tdb("standard_versions").select("id, standard_id, created_at").in("standard_id", relIds).order("created_at", { ascending: false });
+    const latestByStd = new Map<string, string>();
+    for (const v of vers || []) if (!latestByStd.has(v.standard_id)) latestByStd.set(v.standard_id, v.id);
+    const versionIds = [...latestByStd.values()];
+    if (!versionIds.length) return { ...zero, standard_ids: relIds };
+    const { data: clauses } = await tdb("standard_clauses").select("id").in("standard_version_id", versionIds);
+    const clauseIds = (clauses || []).map((c: any) => c.id);
+    const total = clauseIds.length;
+    if (!total) return { ...zero, standard_ids: relIds };
+    const { data: interps } = await tdb("as_operates_interpretations").select("compliance_status, clause_id").in("clause_id", clauseIds);
+    const statusByClause = new Map<string, string>();
+    for (const it of interps || []) statusByClause.set(it.clause_id, it.compliance_status);
+    let covered = 0, deviation = 0;
+    for (const st of statusByClause.values()) { if (st === "compliant") covered++; else if (st === "deviation") deviation++; }
+    const pending = total - covered - deviation;
+    return { total_clauses: total, covered_clauses: covered, coverage_pct: Math.round((covered / total) * 100), pending_count: pending, deviation_count: deviation, standard_ids: relIds };
+  } catch { return zero; }
+}
 
 export async function buildComplianceGraph(tdb: any, scope: string, passportId: string | null): Promise<{ nodes: any[]; edges: any[]; gaps: any[] }> {
   let directives: any[] = [];
@@ -103,3 +141,10 @@ export async function loadClassificationItems(tdb: any): Promise<any[]> {
   }
   return items;
 }
+
+// Compliance Status classification axes (lifecycle phase x scope). portal-api
+// validates writes against them; portal-ai constrains the model's proposals.
+export const LIFECYCLE_PHASES = ["pre_launch", "monitoring"];
+export const COMPLIANCE_SCOPES = ["company", "product_services"];
+
+export const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);

@@ -1,4 +1,4 @@
--- 0066_supplier_register.sql — one supplier register for parts, prices and purchasing
+-- 0076_supplier_register.sql — one supplier register for parts, prices and purchasing
 -- ============================================================================
 -- Decided by Matte 2026-11-26 (Valcyra Operations, "Create one supplier
 -- register"). Until now a supplier lived in three places: typed on a part
@@ -56,6 +56,6 @@ CREATE INDEX IF NOT EXISTS idx_component_costs_supplier
   ON component_costs (organization_id, supplier_id) WHERE supplier_id IS NOT NULL;
 
 COMMENT ON COLUMN component_metadata.preferred_supplier_id IS
-  'The part''s supplier in the register (0066). preferred_supplier_name follows its name.';
+  'The part''s supplier in the register (0076). preferred_supplier_name follows its name.';
 COMMENT ON COLUMN component_costs.supplier_id IS
-  'Who this price came from, in the register (0066). supplier_name keeps what was typed when it was saved.';
+  'Who this price came from, in the register (0076). supplier_name keeps what was typed when it was saved.';

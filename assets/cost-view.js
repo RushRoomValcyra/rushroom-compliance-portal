@@ -351,7 +351,7 @@
       const saveBtn = el("button", { class: "btn btn-sm btn-primary", type: "button" }, "Save filled rows");
 
       const makeRow = (r) => {
-        // Picked from the supplier register (0066), never typed.
+        // Picked from the supplier register (0076), never typed.
         r.picker = window.PortalSupplierPicker.create({ token, supplierId: r.supplier_id, supplierName: r.supplier_name, label: `${r.name || "Part"} supplier` });
         const inp = (key, type, extra = {}) => el("input", { class: "up-text", type, value: r[key], style: "width:100%;font-size:0.8125rem", ...extra,
           onchange: (ev) => { r[key] = ev.target.value; } });

@@ -48,6 +48,7 @@
       "suggestPlannerKey",          // key name for a BOM component
       "batchSuggestComponents",     // PROP-075
       "scanBomAnomalies",           // PROP-076
+      "proposeDrawingSpecOps",      // dynamic drawings, layer 2 (DRAWING_DIALOGUE)
     ]),
     "portal-cellar": new Set([
       "addDirective", "syncDirectiveRelations", "inferDirectiveRelations",
@@ -71,6 +72,89 @@
     try { data = await res.json(); } catch { /* ignore */ }
     if (!res.ok) { const e = new Error(data.error || `Request failed (HTTP ${res.status})`); e.code = data.code; e.status = res.status; e.body = data; throw e; }
     return data;
+  }
+
+  // --- one action that answers as it goes (docs/ASK_THREAD.md §3.8) ---------
+  // The same POST to the same URL. A refusal, or a function that does not
+  // stream yet, is read exactly as call() reads it. A 200 text/event-stream is
+  // read piece by piece: decoded across piece boundaries (Ø is two bytes),
+  // cut into events at blank lines (LF or CRLF), `:` comments dropped, each
+  // event handed to onEvent(name, data). Resolves with the data of `answer`,
+  // rejects with the data of `error` (code "stream"), and with code "dropped"
+  // when the stream ends with neither, when the connection fails before the
+  // headers, or when a 5xx comes back that is not the function's JSON: in each
+  // the Send may be stored, and only the thread can say.
+  async function callStream(payload, onEvent) {
+    const dropped = (message) => { const e = new Error(message); e.code = "dropped"; e.status = 0; e.body = {}; return e; };
+    let res;
+    try {
+      res = await fetch(urlFor(payload && payload.action), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch (ex) {
+      throw dropped(String((ex && ex.message) || "The connection was lost before the answer"));
+    }
+    const type = (res.headers && typeof res.headers.get === "function" ? res.headers.get("Content-Type") : "") || "";
+    if (!res.ok || !/^text\/event-stream/i.test(type) || !res.body || typeof res.body.getReader !== "function") {
+      let data = {}, read = false;
+      try { data = await res.json(); read = true; } catch { /* ignore */ }
+      if (!res.ok && !read && res.status >= 500) throw dropped(`Request failed (HTTP ${res.status})`);
+      if (!res.ok) { const e = new Error(data.error || `Request failed (HTTP ${res.status})`); e.code = data.code; e.status = res.status; e.body = data; throw e; }
+      return data;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "", answer, failed = null, done = false;
+    const dispatch = (block) => {
+      let name = "message";
+      const lines = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (!line || line.startsWith(":")) continue;
+        const i = line.indexOf(":");
+        const field = i < 0 ? line : line.slice(0, i);
+        const value = i < 0 ? "" : line.slice(i + 1).replace(/^ /, "");
+        if (field === "event") name = value;
+        else if (field === "data") lines.push(value);
+      }
+      if (!lines.length) return;
+      const raw = lines.join("\n");
+      let data = raw;
+      try { data = JSON.parse(raw); } catch { /* a plain string */ }
+      if (name === "answer") { answer = data; done = true; }
+      else if (name === "error") { failed = data && typeof data === "object" ? data : { error: String(data) }; done = true; }
+      if (typeof onEvent === "function") { try { onEvent(name, data); } catch { /* the page's own fault stays the page's */ } }
+    };
+    const drain = () => {
+      for (;;) {
+        const m = /\r?\n\r?\n/.exec(buf);
+        if (!m) return;
+        const block = buf.slice(0, m.index);
+        buf = buf.slice(m.index + m[0].length);
+        dispatch(block);
+      }
+    };
+    try {
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        buf += decoder.decode(value, { stream: true });
+        drain();
+        if (done) break;
+      }
+      buf += decoder.decode();
+      drain();
+      if (!done && buf.trim()) dispatch(buf);
+    } catch { /* the connection broke: read as dropped below */ }
+    if (done) { try { reader.cancel(); } catch { /* ignore */ } }
+    if (failed) {
+      const e = new Error(failed.error || "Request failed");
+      e.status = Number(failed.status) || 0; e.body = failed; e.code = "stream";
+      throw e;
+    }
+    if (answer !== undefined) return answer;
+    throw dropped("The connection was lost before the answer");
   }
 
   const API = {
@@ -374,6 +458,8 @@
 
     // Generic escape hatch for actions not yet named on this object.
     post: (token, action, body = {}) => call({ action, token, ...body }),
+    // The same, for the one action that streams (proposeDrawingSpecOps with stream: true).
+    postStream: (token, action, body = {}, onEvent) => callStream({ action, token, ...body }, onEvent),
   };
 
   window.PortalAPI = API;

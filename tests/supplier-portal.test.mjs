@@ -199,7 +199,8 @@ test("supplierFileUrl and a supplier's drawingFileUrl both go through issueSuppl
   const dfu = actionBlock("drawingFileUrl");
   assert.ok(dfu.includes('await issueSupplierFile(tdb, session, scope, "drawing", revision_id, { inline: true })'));
   // The supplier branch returns before the Rushroom path signs anything.
-  assert.ok(dfu.indexOf("issueSupplierFile") < dfu.indexOf("createSignedUrl(rev.storage_path"));
+  // (Step 3: Rushroom's path signs `path`, the stored file or a superseded issue's SUPERSEDED copy.)
+  assert.ok(dfu.indexOf("issueSupplierFile") < dfu.indexOf("createSignedUrl(path"));
 });
 
 // ---------------------------------------------------------------------------
@@ -293,7 +294,9 @@ test("removeSupplierUser unlinks and disables, only inside the caller's organiza
 // ---------------------------------------------------------------------------
 const ai = read("supabase/functions/portal-ai/index.ts");
 // Every action the supplier page and its Documents/Standards tabs call.
+// checkDrawingIssue (Drawing Controls step 3): the check line a sheet's QR opens; scoped, never a file.
 const SUPPLIER_READS = ["orgContext", "supplierHome", "supplierFileUrl", "supplierBatchFileUrls", "listDrawings", "getDrawing", "drawingFileUrl",
+  "checkDrawingIssue",
   "listSupplierComponents", "getSupplierBomRoots", "getBom", "getComponentDocuments",
   "data", "standards", "uploads", "listRequirementLinksForDocumentVersions"];
 const SUPPLIER_WRITES = ["setStatus", "uploadUrl", "recordUpload", "docUploadUrl", "addDocument",

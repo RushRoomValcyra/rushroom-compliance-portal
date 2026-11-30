@@ -133,6 +133,25 @@ test("every release path goes through releaseRevisionRow (so all get the zero-fi
   assert.deepEqual(hand, [], "a hand-written release outside releaseRevisionRow");
 });
 
+test("step 3: a stamped issue is released only by its release job's finish, through releaseRevisionRow; the flip path is unchanged", () => {
+  const set = actionBlock("setDrawingRevisionStatus");
+  // The job path inserts a release job and returns before the row is touched.
+  const job = set.slice(set.indexOf('if (plan.plan === "job")'), set.indexOf("const r = await releaseRevisionRow("));
+  assert.match(job, /mode: "release"/);
+  assert.match(job, /return json\(\{ ok: true, queued: true,/);
+  assert.doesNotMatch(job, /tdb\("drawing_revisions"\)\.update/, "the job path writes no revision row");
+  // The flip path (hand uploads, issues drawn before step 3) is the old one: releaseRevisionRow with no options.
+  assert.match(set, /const r = await releaseRevisionRow\(tdb, session, "drawing_revisions", "drawing", revisions, rev\);/);
+  // The finish: the guard, then releaseRevisionRow with the request's time and person and the stamped file.
+  const fin = actionBlock("finishDrawingRender");
+  const rel = fin.slice(fin.indexOf('if (job.mode === "release") {'));
+  assert.ok(rel.indexOf("releaseFinishGuard(") < rel.indexOf("await releaseRevisionRow("));
+  assert.match(rel, /at: job\.requested_at, by,/);
+  // releaseRevisionRow keeps releaseCheck first, and a caller's time and person override the stamp's.
+  const body = functionBody("releaseRevisionRow");
+  assert.match(body, /transitionStamp\("released", session, opts \? \{ at: opts\.at \?\? null, by: opts\.by \?\? null \} : undefined\)/);
+});
+
 test("the drawing revision rows carry storage_path, and getDrawing strips it again", () => {
   const fields = src.match(/const DRAWING_REV_FIELDS =\s*"([^"]*)"\s*\+\s*"([^"]*)"/);
   assert.ok(fields, "DRAWING_REV_FIELDS not found");

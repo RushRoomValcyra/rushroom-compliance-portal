@@ -434,6 +434,12 @@
     // which also wires the tab bar.
     try { await P.renderApi(ROLE, "#steps-panel"); }
     catch (ex) { console.error("renderApi", ex); }
+    // The check line a sheet's QR opens (STEP3 contract §4): one line above the parts and drawings.
+    if (!preview && P.runCheck) {
+      const r = await P.runCheck(ROLE);
+      const mount = $("#parts-panel");
+      if (r && mount) mount.parentNode.insertBefore(P.checkLineEl(r), mount);
+    }
     const h = app.querySelector("h2, h3"); if (h) { h.setAttribute("tabindex", "-1"); h.focus(); }
   }
 

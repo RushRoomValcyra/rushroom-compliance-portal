@@ -25,12 +25,19 @@ export const STEPS = [
   { key: "download", label: "Download STEP" },
   { key: "render",   label: "Render" },
   { key: "verify",   label: "Verify" },
+  // Step 3 (DRAWING_CONTROLS §5): the release facts are stamped onto a copy of the drawn PDF (drawstamp.py).
+  { key: "stamp",    label: "Stamp" },
   { key: "upload",   label: "Upload PDF" },
   { key: "register", label: "Register issue" },
 ];
 export const STEP_KEYS = STEPS.map((s) => s.key);
-/** Reported by the worker with reportDrawingRenderStep (steps 2–5). */
-export const WORKER_STEP_KEYS = ["download", "render", "verify", "upload"];
+/** Reported by the worker with reportDrawingRenderStep (steps 2–6). */
+export const WORKER_STEP_KEYS = ["download", "render", "verify", "stamp", "upload"];
+/** The modes whose sheets are stamped (issue, iterate) or that only stamp (release). */
+export const STAMP_MODES = ["issue", "iterate", "release"];
+/** What a release job does not do, and why (its steps start skipped with these words). */
+export const RELEASE_SKIPPED = Object.freeze({ render: "a release draws nothing", verify: "the issue was verified when it was drawn" });
+export const NOT_STAMPED = "only an issue is stamped";
 /** Set by the portal: `claim` by the poll, `register` by finishDrawingRender. */
 export const PORTAL_STEP_KEYS = ["claim", "register"];
 export const STEP_STATUSES = ["pending", "running", "passed", "failed", "skipped"];
@@ -46,9 +53,14 @@ export const RUN_TIMEOUT_MS = 900_000;
 export const CLAIM_TIMEOUT_ERROR = "no drawing worker picked the job up";
 export const RUN_TIMEOUT_ERROR = "worker stopped reporting";
 
-/** All six steps, pending, in contract order. */
-export function newSteps() {
-  return STEPS.map((s) => ({ key: s.key, label: s.label, status: "pending", detail: null, at: null, data: null }));
+/** All seven steps in contract order, pending. With a mode: a job that is not stamped (sandbox, preview,
+ *  features, catch) has `stamp` skipped from the start, and a release job has `render` and `verify` skipped, so
+ *  no step stays pending on a finished job. No mode = every step pending. */
+export function newSteps(mode) {
+  const skip = !mode ? {} : mode === "release" ? RELEASE_SKIPPED : STAMP_MODES.includes(mode) ? {} : { stamp: NOT_STAMPED };
+  return STEPS.map((s) => s.key in skip
+    ? { key: s.key, label: s.label, status: "skipped", detail: skip[s.key], at: null, data: null }
+    : { key: s.key, label: s.label, status: "pending", detail: null, at: null, data: null });
 }
 
 /** A step list that may be missing or partial brought to the full six, in

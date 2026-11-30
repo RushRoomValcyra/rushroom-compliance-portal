@@ -1336,8 +1336,9 @@ too once the Base carries a style.
 
 #### Words and legend
 
-`style.words` (optional, inside `style`) renames a closed list of four printed words, and nothing
-more. It is not one of the five numbers: `HOUSE_STYLE_KEYS`, defaults and bounds stay numeric, and
+`style.words` (optional, inside `style`) renames a closed list of seven printed words and signs
+(four since v486; `through`, `c/c` and the count sign since Drawing Controls step 3, built
+2026-11-30, not deployed), and nothing more. It is not one of the five numbers: `HOUSE_STYLE_KEYS`, defaults and bounds stay numeric, and
 so does the effective style. The words have their own constants (`HOUSE_WORD_KEYS`,
 `HOUSE_WORD_DEFAULTS`, `HOUSE_WORD_RESERVED`; engine `WORD_KEYS`, `WORD_DEFAULTS`, `WORD_RESERVED`).
 
@@ -1347,15 +1348,23 @@ so does the effective style. The words have their own constants (`HOUSE_WORD_KEY
 | `groove` | groove | the groove note ("groove full length in the rear edge"), "runs out into the … groove" |
 | `interrupted` | interrupted | ", interrupted at …" on the groove note |
 | `see_sheet` | see sheet | the overview bracket, the door set's hinge line |
+| `through` | through | a through hole's row text ("Ø8 through") |
+| `cc` | c/c | the centre-to-centre callout of a pair or a row ("c/c 32") |
+| `count` | x | the count prefix ("4x Ø5"): a closed choice, `x` or `×`, never a word |
 
-These four are the words that are in no hashed dimension field, are read by no verification
+The first four are the words that are in no hashed dimension field, are read by no verification
 step, never stand directly after a number (where the tolerance parser reads) and stand one space
-from the next number. Kept out, in short: `through` and `into the` (row text, hashed and linked),
-`c/c` (verified by literal), `wide` and `both faces` (straight after a number), the `2x` count
-prefix, edge and face words (verified literals and the recipient's language), SECTION / VIEW /
-DETAIL captions and title-block labels (house constants), feature names (Slot, Pocket …; can be
-added later) and the datum letters. `through` and `c/c` need a display word kept apart from the
-key word first; that is a later step.
+from the next number. `through` and `c/c` are in since step 3 because the engine now keeps the
+**display word apart from the key word**: the row text that is hashed, linked, verified and read by
+run_plan keeps the key word (`through`, `c/c`, the numbers), and only the printed text takes the
+display word. So a rename never moves `dl` (the dimension-list hash), and a paper copy rendered
+under a renamed word carries the same `dl` as the default render. `count` is a sign, not a word:
+it takes `x` or `×` only (`style: words.count must be "x" or "×"`), is never in the legend and is
+outside E11. Still kept out: `into the`, `wide` and `both faces` (straight after a number), edge
+and face words (verified literals), SECTION / VIEW / DETAIL captions and title-block labels (house
+constants), feature names (Slot, Pocket …; can be added later) and the datum letters. Language and
+decimal separator per recipient are declined (Q2 "No Polish.", Drawing Controls §6). Every PNG pin
+moved once in step 3, for the title-block form 2 (Drawing Controls §5 step 3), not for the words.
 
 **Limits on a word** (per id, ids sorted; a value equal to its default is the default and no other
 check runs): text (E3); not empty (E4); no space at either end (E5); at most the default's length
@@ -1388,13 +1397,16 @@ or null for back to the default (no new op; one House style key per operation on
 CHANGE, replay and Bring-up path). A numeric Set carries the stored words. Bring up blocks a word
 the newer Base renamed as well.
 
-**The Words row**: under the same House style heading, after the numeric row: four boxes in id
-order, labelled with the default words (depth · groove · interrupted · see sheet), one Set; an
-empty box or the default is sent as null. The Base page line gains " · words d = depth, s. = see
-sheet" only when a word is renamed; History, Compare and CHANGE say "House style: depth → d".
+**The Words row**: under the same House style heading, after the numeric row: six boxes in id
+order, labelled outside the box with the default words (depth · groove · interrupted · see sheet ·
+through · c/c), then one select labelled `count` with `4x` (x) and `4×` (×), one Set; an empty box
+or the default is sent as null, one `set_house_style words.<id>` per changed box, all or nothing.
+The Base page line gains " · words d = depth, s. = see sheet" only when a word is renamed, and
+" · count ×" when the count sign is ×; History, Compare and CHANGE say "House style: depth → d",
+"c/c → cc", "x → ×".
 
 **The legend** is drawn by the engine on every sheet that prints a renamed word: one line per word
-found on that sheet, "d = depth", in id order, no heading, at the House style text size. It goes
+found on that sheet, "d = depth", in id order (no line for the count sign), no heading, at the House style text size. It goes
 in the first place whose pixels are proven blank (the legend as drawn, grown by 1 mm), 2 mm inside
 the sheet frame: top left, then top right, then bottom left, never in the title block. With no free place the render fails by name ("the House
 style legend (d = depth) has no free place …", kind `layout`). The engine also checks that no

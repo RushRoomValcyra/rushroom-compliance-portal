@@ -13,9 +13,11 @@ const F = JSON.parse(readFileSync(new URL("./fixtures/house-style-contract.json"
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
 test("fixture: word ids, defaults and the reserved list are the core's; the numeric constants carry no word", () => {
-  assert.deepEqual([...S.HOUSE_WORD_KEYS], ["depth", "groove", "interrupted", "see_sheet"]);
+  assert.deepEqual([...S.HOUSE_WORD_KEYS], ["depth", "groove", "interrupted", "see_sheet", "through", "cc", "count"]);
   assert.deepEqual({ ...S.HOUSE_WORD_DEFAULTS }, F.word_defaults);
-  assert.deepEqual([...S.HOUSE_WORD_KEYS], Object.keys(F.word_defaults).sort());
+  assert.deepEqual([...S.HOUSE_WORD_KEYS], Object.keys(F.word_defaults), "the fixture lists the ids in id order");
+  assert.deepEqual([...S.HOUSE_WORD_LEGEND_KEYS], ["depth", "groove", "interrupted", "see_sheet", "through", "cc"], "count is a sign, not a word");
+  assert.deepEqual([...S.HOUSE_COUNT_SIGNS], ["x", "\u00D7"]);
   assert.deepEqual([...S.HOUSE_WORD_RESERVED], F.word_reserved);
   assert.deepEqual([...F.word_reserved], [...F.word_reserved].sort(), "reserved list sorted");
   assert.ok(Object.isFrozen(S.HOUSE_WORD_DEFAULTS) && Object.isFrozen(S.HOUSE_WORD_RESERVED) && Object.isFrozen(S.HOUSE_WORD_KEYS));
@@ -204,7 +206,10 @@ test("page: the words row follows the numeric row under the same heading; one Se
   assert.match(fn, /v === "" \|\| v === SC\.HOUSE_WORD_DEFAULTS\[k\] \? null : v/, "empty or the default is sent as null");
   assert.match(fn, /\(box\.value\.trim\(\) \|\| SC\.HOUSE_WORD_DEFAULTS\[k\]\) !== now\[k\]/, "an empty box is its default word when Set compares");
   assert.match(fn, /SC\.HOUSE_WORD_KEYS\.map/, "the boxes in id order");
-  assert.match(fn, /dtplField\(SC\.HOUSE_WORD_DEFAULTS\[k\], box\)/, "labels outside the boxes are the default words");
+  assert.match(fn, /dtplField\(label\(k\), box\)/, "labels outside the boxes");
+  assert.match(fn, /const label = \(k\) => \(k === "count" \? "count" : SC\.HOUSE_WORD_DEFAULTS\[k\]\)/, "the default words label the six boxes, count its select");
+  assert.match(fn, /if \(k === "count"\) return \[k, dtplSelect\("count", \(SC\.HOUSE_COUNT_SIGNS/, "count is a select of the closed choice");
+  assert.match(fn, /\[v, `4\$\{v\}`\]/, "the options read 4x and 4\u00D7");
   assert.match(fn, /box\.style\.width = "5rem"/);
   assert.match(fn, /el\("div", \{ class: "dr-row dtpl-style" \}/);
   assert.equal((fn.match(/dtplSbApply\(/g) || []).length, 1);

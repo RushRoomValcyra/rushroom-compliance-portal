@@ -23,7 +23,8 @@ test("worker accepts mode sandbox and refuses an unknown mode at claim, before d
   assert.match(w, /return "Unknown mode %s" % mode/);
   assert.match(w, /return "Sandbox takes no patch"/);
   const drive = w.slice(w.indexOf("# ---- drive"));
-  assert.ok(drive.indexOf("claim_refusal(job, mode)") < drive.indexOf("for key in STEPS"), "the refusal comes before the first step");
+  // Step 3: issue and iterate run STAMPED_STEPS (stamp between verify and upload); sandbox keeps STEPS.
+  assert.ok(drive.indexOf("claim_refusal(job, mode)") < drive.indexOf("for key in (STAMPED_STEPS if mode in STAMP_MODES else STEPS)"), "the refusal comes before the first step");
 });
 
 test("sandbox never calls docUploadUrl and uploads its PDF as sandbox.pdf", () => {
@@ -34,7 +35,8 @@ test("sandbox never calls docUploadUrl and uploads its PDF as sandbox.pdf", () =
   assert.equal(calls.length, 1, "one docUploadUrl call");
   const guard = up.slice(0, up.indexOf('portal.call("docUploadUrl"'));
   assert.match(guard, /if mode == "issue":\s*\n(?:\s*#.*\n)*\s*r = $/, "docUploadUrl only under mode issue");
-  assert.match(up, /if mode in \("iterate", "sandbox"\):\s*\n(?:\s*#.*\n)*\s*st\["storage_path"\] = art\["pdf"\]/, "storage_path is the artefact PDF");
+  // Step 3: an iterate's candidate is its DRAFT-stamped copy when stamped; a sandbox has none, so its own PDF.
+  assert.match(up, /if mode in \("iterate", "sandbox"\):\s*\n(?:\s*#.*\n)*\s*st\["storage_path"\] = art\.get\("pdf_draft"\) or art\["pdf"\]/, "storage_path is the artefact PDF");
 });
 
 test("a failed verdict is a result in sandbox: verify reported failed, the job goes on, verify_ok false", () => {

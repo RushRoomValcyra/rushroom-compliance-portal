@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as Sim from "./helpers/ask-thread-sim.mjs";
 
 const skip = Sim.canRunTs ? false : "this node cannot import .ts (type stripping)";
-const LINE = 'Arrow size, text size, line weights and the printed words (the House style words such as "depth", and the legend that explains a renamed word) are the Base\'s House style. At callout and drawing scope refuse any ask to change them, or to add, move or remove a legend: category house_style, lives_in base_house_style, detail "Drawing Templates → Base → House style".';
+const LINE = 'Arrow size, text size, line weights and the printed words (the House style words such as "depth", "through", "c/c" and the count sign in "4x", and the legend that explains a renamed word) are the Base\'s House style. At callout and drawing scope refuse any ask to change them, or to add, move or remove a legend: category house_style, lives_in base_house_style, detail "Drawing Templates → Base → House style".';
 const NOTES_LINE = "No hole table, no NOTES block; only the House style legend of the words the Base renames, filled arrows";
 const REFUSAL = { request: "bigger arrows", category: "house_style", lives_in: "base_house_style", detail: "Drawing Templates → Base → House style" };
 

@@ -1311,8 +1311,15 @@ export const HOUSE_STYLE_WORDS = Object.freeze({ arrow: "Arrow", text: "Text", l
 // digit or tolerance character, is no word the drawings already print, and two ids
 // never print the same text. The engine draws a legend ("d = depth") on every sheet
 // that prints a renamed word. Shared with the engine through the same fixture.
-export const HOUSE_WORD_KEYS = Object.freeze(["depth", "groove", "interrupted", "see_sheet"]);
-export const HOUSE_WORD_DEFAULTS = Object.freeze({ depth: "depth", groove: "groove", interrupted: "interrupted", see_sheet: "see sheet" });
+// Step 3 (DRAWING_CONTROLS §5, 2026-11-30): through, c/c and the count prefix join them. through and cc follow the
+// same rules (cc is reachable as "c/c" only as its default: "/" is no word character); count is a closed choice,
+// "x" or "×" (U+00D7), takes no part in E11 and prints no legend line. English only (Q2 "No Polish.").
+export const HOUSE_WORD_KEYS = Object.freeze(["depth", "groove", "interrupted", "see_sheet", "through", "cc", "count"]);
+export const HOUSE_WORD_DEFAULTS = Object.freeze({ depth: "depth", groove: "groove", interrupted: "interrupted", see_sheet: "see sheet", through: "through", cc: "c/c", count: "x" });
+/** The ids that are words (E11 and the legend): every id but the count sign. */
+export const HOUSE_WORD_LEGEND_KEYS = Object.freeze(HOUSE_WORD_KEYS.filter((k) => k !== "count"));
+/** The count prefix's two signs: "4x Ø8" or "4× Ø8". */
+export const HOUSE_COUNT_SIGNS = Object.freeze(["x", "\u00D7"]);
 export const HOUSE_WORD_RESERVED = Object.freeze(["and", "at", "both", "bottom", "centre", "channel", "cl", "ctq", "datums", "depth", "detail", "drilling", "edge", "ends", "face", "faces", "from", "front", "full", "groove", "hinge", "in", "inside", "interrupted", "into", "left", "length", "open", "out", "outside", "pocket", "r", "rear", "right", "routing", "runs", "section", "see", "see sheet", "sheet", "slot", "the", "through", "to", "top", "view", "wide", "x", "y"]);
 // A letter is a Unicode letter below U+0530 (Latin, IPA, Greek, Cyrillic): above it, which code points
 // are letters depends on the Unicode version (this JS 17, the engine's Python 15.1), and the drawing
@@ -1326,6 +1333,7 @@ function houseWordError(k, v) {
   const d = HOUSE_WORD_DEFAULTS[k];
   if (v === d) return null;
   if (typeof v !== "string") return `style: words.${k} must be text`;
+  if (k === "count") return HOUSE_COUNT_SIGNS.includes(v) ? null : 'style: words.count must be "x" or "\u00D7"';
   if (v === "") return `style: words.${k} is empty`;
   if (v.startsWith(" ") || v.endsWith(" ")) return `style: words.${k} starts or ends with a space`;
   const n = [...d].length;
@@ -1379,16 +1387,16 @@ export function validateHouseStyle(obj, opts = {}) {
   // No two ids print the same text (E11), pairs in id order; <v> is the first id's value as written.
   if (isObj(opts) && opts.sameLater) return { ok: true, error: null };
   const w = effectiveHouseWords(obj);
-  for (let i = 0; i < HOUSE_WORD_KEYS.length; i++) {
-    for (let j = i + 1; j < HOUSE_WORD_KEYS.length; j++) {
-      const a = HOUSE_WORD_KEYS[i], b = HOUSE_WORD_KEYS[j];
+  for (let i = 0; i < HOUSE_WORD_LEGEND_KEYS.length; i++) {
+    for (let j = i + 1; j < HOUSE_WORD_LEGEND_KEYS.length; j++) {
+      const a = HOUSE_WORD_LEGEND_KEYS[i], b = HOUSE_WORD_LEGEND_KEYS[j];
       if (normalWord(w[a]) === normalWord(w[b])) return { ok: false, error: `style: words.${a} and words.${b} both print "${w[a]}"` };
     }
   }
   return { ok: true, error: null };
 }
 
-/** effectiveHouseWords(styleObj) → all four word ids, the defaults filled in (a value that is not text reads as its default). */
+/** effectiveHouseWords(styleObj) → all seven word ids, the defaults filled in (a value that is not text reads as its default). */
 export function effectiveHouseWords(styleObj) {
   const src = isObj(styleObj) && isObj(styleObj.words) ? styleObj.words : {};
   const out = {};
@@ -1396,10 +1404,11 @@ export function effectiveHouseWords(styleObj) {
   return out;
 }
 
-/** houseWordLegend(styleObj) → one line per renamed id, in id order: ["d = depth", "s. = see sheet"]; [] when none. */
+/** houseWordLegend(styleObj) → one line per renamed id, in id order: ["d = depth", "s. = see sheet"]; [] when none.
+ *  The count sign prints no legend line. */
 export function houseWordLegend(styleObj) {
   const w = effectiveHouseWords(styleObj);
-  return HOUSE_WORD_KEYS.filter((k) => w[k] !== HOUSE_WORD_DEFAULTS[k]).map((k) => `${w[k]} = ${HOUSE_WORD_DEFAULTS[k]}`);
+  return HOUSE_WORD_LEGEND_KEYS.filter((k) => w[k] !== HOUSE_WORD_DEFAULTS[k]).map((k) => `${w[k]} = ${HOUSE_WORD_DEFAULTS[k]}`);
 }
 
 /** effectiveHouseStyle(obj) → all five keys, the defaults filled in (a key that is not a number reads as its default). */
@@ -1424,12 +1433,14 @@ export function canonicalHouseStyle(obj) {
 }
 
 /** "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt" (effective values),
- *  then " · words d = depth, s. = see sheet" only when a word is renamed. */
+ *  then " · words d = depth, s. = see sheet" only when a word is renamed, and " · count ×" when the count is ×. */
 export function houseStyleWords(obj) {
   const e = effectiveHouseStyle(obj);
   const legend = houseWordLegend(obj);
+  const count = effectiveHouseWords(obj).count;
   return `House style · arrow ${String(e.arrow)} · text ${String(e.text)} pt · lines ${String(e.line_visible)} / ${String(e.line_thin)} / ${String(e.line_hidden)} pt`
-    + (legend.length ? ` · words ${legend.join(", ")}` : "");
+    + (legend.length ? ` · words ${legend.join(", ")}` : "")
+    + (count !== HOUSE_WORD_DEFAULTS.count ? ` · count ${count}` : "");
 }
 
 /** The Base page's House style line for a body (its Lines tab, after Sheets). Kept apart from

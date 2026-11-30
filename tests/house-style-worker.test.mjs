@@ -37,13 +37,13 @@ sys.path.insert(0, ".")
 import worker
 d = tempfile.mkdtemp(prefix="hs-version-")
 os.makedirs(os.path.join(d, "specs"))
-for f in ("drawset.py", "door_dwg.py", "house_style.py", "catch.py", "specs/flat_panel.yaml"):
+for f in ("drawset.py", "door_dwg.py", "house_style.py", "title_form.py", "drawstamp.py", "catch.py", "specs/flat_panel.yaml"):
     open(os.path.join(d, f), "w").write("# v1\\n")
 g = lambda *a: subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
 g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "v1")
 cfg = {"drawset_dir": d}
 out = {"clean": worker.drawset_version(cfg)}
-for f in ("house_style.py", "door_dwg.py", "drawset.py", "specs/flat_panel.yaml", "catch.py"):
+for f in ("house_style.py", "door_dwg.py", "drawset.py", "title_form.py", "drawstamp.py", "specs/flat_panel.yaml", "catch.py"):
     p = os.path.join(d, f)
     open(p, "w").write("# v2\\n")
     out[f] = worker.drawset_version(cfg)
@@ -60,7 +60,8 @@ test("drawset_version: an uncommitted edit to house_style.py or door_dwg.py stam
   assert.equal(r.status, 0, `python exited ${r.status}\n${r.stdout}\n${r.stderr}`);
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
   assert.match(got.clean, /^git [0-9a-f]+$/, "a clean checkout stamps the bare hash");
-  for (const f of ["house_style.py", "door_dwg.py", "drawset.py", "specs/flat_panel.yaml"]) {
+  // Step 3: title_form.py (the title block drawset draws) and drawstamp.py (the release facts) are render files too.
+  for (const f of ["house_style.py", "door_dwg.py", "drawset.py", "title_form.py", "drawstamp.py", "specs/flat_panel.yaml"]) {
     assert.equal(got[f], `${got.clean}-dirty`, `${f} edited`);
   }
   assert.equal(got["catch.py"], got.clean, "catch.py counts only for the jobs that name it (also)");

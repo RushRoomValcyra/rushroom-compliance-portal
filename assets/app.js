@@ -17432,11 +17432,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const SC = specCore();
       if (!SC || !SC.effectiveHouseWords) return [];
       const now = SC.effectiveHouseWords((S.sb.body || {}).style);
+      // count is a closed choice (x or ×), the six others are words (STEP3 contract §6.4).
       const boxes = SC.HOUSE_WORD_KEYS.map((k) => {
+        if (k === "count") return [k, dtplSelect("count", (SC.HOUSE_COUNT_SIGNS || ["x", "\u00D7"]).map((v) => [v, `4${v}`]), now[k])];
         const box = dtplInput(SC.HOUSE_WORD_DEFAULTS[k], now[k]);
         box.style.width = "5rem";
         return [k, box];
       });
+      const label = (k) => (k === "count" ? "count" : SC.HOUSE_WORD_DEFAULTS[k]);
       const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
       // An empty box means the default word, so clearing a box that already shows it changes nothing.
       const changed = () => boxes.filter(([k, box]) => (box.value.trim() || SC.HOUSE_WORD_DEFAULTS[k]) !== now[k]);
@@ -17454,7 +17457,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         box.addEventListener("input", sync);
         box.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
       }
-      return [el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(SC.HOUSE_WORD_DEFAULTS[k], box)), set])];
+      return [el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(label(k), box)), set])];
     }
 
     // ---- History: Proof and Restore (§6) ----
@@ -17776,7 +17779,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   // revision with a STEP file) and the drawing surface ("New issue from CAD").
   // The render runs on the engineer's Mac; the portal shows the job's six steps
   // the way the test agent shows its twelve, polled every 2 s.
-  const DR_STEP_LABELS = { claim: "Claim", download: "Download", render: "Render", verify: "Verify", upload: "Upload", register: "Register" };
+  const DR_STEP_LABELS = { claim: "Claim", download: "Download", render: "Render", verify: "Verify", stamp: "Stamp", upload: "Upload", register: "Register" };
   const DR_STEP_KEYS = Object.keys(DR_STEP_LABELS);
   const DR_GLYPH = {
     pending: ["·", "var(--muted,#8b93a1)"], running: ["…", "var(--text,#333)"],
@@ -17788,7 +17791,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   const drLive = (job) => !!job && DR_LIVE.includes(job.status);
   const drUnwrapJob = (res) => (res && res.job !== undefined ? res.job : res) || null;
   const drUnwrapJobs = (res) => Array.isArray(res) ? res : (res?.jobs || res?.drawing_render_jobs || []);
-  const drResultText = (job) => job.status === "done" ? `Issue ${job.issue || ""} rendered`.replace("  ", " ")
+  const drResultText = (job) => job.status === "done" ? `Issue ${job.issue || ""} ${job.mode === "release" ? "released" : "rendered"}`.replace("  ", " ")
     : job.status === "timed_out" ? "Timed out: no drawing worker picked the job up"
     : job.status === "cancelled" ? "Cancelled"
     : `Failed: ${job.error || "no reason recorded"}`;
@@ -17906,8 +17909,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   // the steps share the rest by weight (the render itself is the long one),
   // a running step creeps through its band with its own τ, a gap between two
   // steps creeps into the next band's first half.
-  const DR_STAGE_WEIGHT = { claim: 1, download: 2, render: 6, verify: 2, upload: 2, register: 1 };
-  const DR_STAGE_TAU = { claim: 3000, download: 5000, render: 25000, verify: 8000, upload: 6000, register: 3000 };
+  const DR_STAGE_WEIGHT = { claim: 1, download: 2, render: 6, verify: 2, stamp: 1, upload: 2, register: 1 };
+  const DR_STAGE_TAU = { claim: 3000, download: 5000, render: 25000, verify: 8000, stamp: 4000, upload: 6000, register: 3000 };
   const DR_QUEUE_TOP = 8;
   function drJobStage(j) {
     if (!j) return null;
@@ -17921,6 +17924,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // A sandbox job (a part type's reference) writes no drawing: its last step finishes.
     const word = (k) => (k === "register" && j.mode === "iterate" ? "Candidate"
       : k === "register" && j.mode === "sandbox" ? "Finishing"
+      : k === "register" && j.mode === "release" ? "Release"
       : (byKey[k]?.label || DR_STEP_LABELS[k] || k));
     const st = (b) => (byKey[b.key] || {}).status || "pending";
     const over = bands.filter((b) => st(b) === "passed" || st(b) === "skipped");
@@ -17984,7 +17988,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         // An iterate job registers no issue: its last step is the candidate
         // (DYNAMIC_DRAWINGS §6, DRAWINGS_TAB_UX §13.4) from the first poll on,
         // and the compare strip says the rest.
-        const label = key === "register" && j.mode === "iterate" ? "Candidate ready" : (s.label || DR_STEP_LABELS[key] || key);
+        const label = key === "register" && j.mode === "iterate" ? "Candidate ready"
+          : key === "register" && j.mode === "release" ? "Release" : (s.label || DR_STEP_LABELS[key] || key);
         return el("div", { style: "display:flex;align-items:baseline;gap:0.5rem;padding:0.1rem 0;font-size:0.8125rem" }, [
           el("span", { style: `width:1.1rem;text-align:center;font-weight:700;color:${color};flex-shrink:0` }, glyph),
           el("span", { style: `min-width:5.5rem;${s.status === "skipped" ? "color:var(--muted,#8b93a1)" : ""}` }, label),
@@ -19922,6 +19927,40 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   // happen; a refusal stands where the Release button would be. `kind` is
   // "cad" | "drawing", `revisionId` the revision row to release. A field the
   // server did not send renders "—".
+  /** The drawing's Hand row (STEP3 contract §5, §8.5): Hand · Mirror · Set, one row, labels outside the boxes.
+   *  The mirror list is the organisation's engineering drawings, this one left out; setDrawingHand writes both. */
+  function drHandRow(token, drawing, onChange) {
+    const handSel = el("select", { class: "input input-sm", "aria-label": "Hand" }, [
+      el("option", { value: "" }, ""), el("option", { value: "left" }, "Left"), el("option", { value: "right" }, "Right"),
+    ]);
+    handSel.value = drawing.hand || "";
+    const mirrorSel = el("select", { class: "input input-sm", "aria-label": "Mirror", style: "max-width:14rem" }, [el("option", { value: "" }, "")]);
+    if (drawing.twin_drawing_id) {
+      mirrorSel.append(el("option", { value: drawing.twin_drawing_id }, drawing.twin_drawing_number || "—"));
+      mirrorSel.value = drawing.twin_drawing_id;
+    }
+    API.post(token, "listDrawings", { drawing_type: "engineering" }).then(({ drawings }) => {
+      const keep = mirrorSel.value;
+      const others = (drawings || []).filter((x) => x.id !== drawing.id)
+        .sort((a, b) => String(a.drawing_number).localeCompare(String(b.drawing_number), undefined, { numeric: true, sensitivity: "base" }));
+      mirrorSel.replaceChildren(el("option", { value: "" }, ""), ...others.map((x) => el("option", { value: x.id }, `${x.drawing_number} ${x.title || ""}`.trim())));
+      mirrorSel.value = keep;
+    }).catch(() => { /* the list stays as it is */ });
+    const set = el("button", { type: "button", class: "btn btn-xs" }, "Set");
+    set.onclick = async () => {
+      await drBusy(set, async () => {
+        try {
+          await API.post(token, "setDrawingHand", { drawing_id: drawing.id, hand: handSel.value || null, twin_drawing_id: mirrorSel.value || null });
+          if (onChange) await onChange();
+        } catch (ex) { alert(ex.message); return false; }
+      });
+      set.disabled = false;
+    };
+    return el("div", { style: "display:flex;align-items:center;gap:0.4rem;flex-wrap:nowrap" }, [
+      handSel, el("span", { class: "muted t-sm" }, "Mirror"), mirrorSel, set,
+    ]);
+  }
+
   function releaseModal(kind, revisionId, opts = {}) {
     const token = API.getToken("rushroom");
     const FMT_COLOR = { f3z: "#4a9eed", step: "#8b93a1", glb: "#a855f7", dxf: "#f59e0b" };
@@ -20084,6 +20123,20 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         specRows.push(el("dt", {}, "Unmatched overrides"), el("dd", {}, un.length
           ? lines(un.map((u) => amber(drUnmatchedWords(u))))
           : el("span", {}, "0")));
+        // Step 3: what the released paper prints beside the title block (frozen at render, plus Approved).
+        if (p.stamp === "job" && p.printed) {
+          const pr = p.printed;
+          const facts = [
+            pr.article, pr.hand_line,
+            pr.why ? `Why: ${pr.why}${pr.why_more ? ` (+${pr.why_more} earlier)` : ""}` : null,
+            pr.approved ? `Approved ${pr.approved.name}, ${pr.approved.date}` : null,
+          ].filter(Boolean);
+          const moved = Array.isArray(p.stamp_facts_changed) ? p.stamp_facts_changed : [];
+          specRows.push(el("dt", {}, "Printed"), el("dd", {}, line([
+            facts.length ? el("span", {}, facts.join(" \u00B7 ")) : dash(),
+            sw.includes("stamp_facts_changed") && moved.length ? amber(`changed since the render: ${moved.join(", ")}`) : null,
+          ])));
+        }
       }
       const dl = el("dl", { class: "drawing-meta" }, [
         el("dt", {}, "Revision"), el("dd", {}, revisionCell),
@@ -20105,15 +20158,38 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         refusal, el("span", { style: "flex:1" }), cancelBtn, canRelease ? releaseBtn : null,
       ].filter(Boolean));
 
+      // Step 3: a stamped issue is released by a short job (Approved onto its clean PDF); the bar follows it.
+      const watchRelease = (jobId) => new Promise((resolve) => {
+        const bar = drProgress({ inline: true, label: "Release" });
+        buttons.append(bar.el);
+        let sawLive = false;
+        const tick = async () => {
+          if (!bar.el.isConnected) return resolve(false);
+          let j = null;
+          try { j = drUnwrapJob(await API.post(token, "getDrawingRenderJob", { job_id: jobId })); }
+          catch (ex) { bar.fail(""); error(ex.message); return resolve(false); }
+          if (!j) { bar.fail(""); return resolve(false); }
+          drShowJobStage(bar, j, !sawLive && !drLive(j));
+          if (drLive(j)) { sawLive = true; setTimeout(tick, 2000); return; }
+          if (j.status === "done") return resolve(true);
+          error(drResultText(j));
+          resolve(false);
+        };
+        tick();
+      });
       releaseBtn.onclick = async () => {
         if (releaseBtn.__drBusy) return;
         error("");
         cancelBtn.disabled = true;
         let ok = false;
+        let queued = null;
         await drBusy(releaseBtn, async () => {
           try {
             if (kind === "cad") await API.post(token, "releaseCadRevision", { cad_model_revision_id: revisionId });
-            else await API.post(token, "setDrawingRevisionStatus", { drawing_revision_id: revisionId, status: "released" });
+            else {
+              const res = await API.post(token, "setDrawingRevisionStatus", { drawing_revision_id: revisionId, status: "released" });
+              if (res && res.queued && res.job_id) queued = res.job_id;
+            }
             ok = true;
           } catch (ex) {
             error(ex.message);
@@ -20123,6 +20199,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           }
         });
         if (!ok) return;
+        if (queued) {
+          releaseBtn.disabled = true;
+          const released = await watchRelease(queued);
+          if (!released) {
+            // The job's own words are shown; Release can be pressed again.
+            releaseBtn.disabled = false;
+            cancelBtn.disabled = false;
+            return;
+          }
+        }
         close();
         if (opts.onDone) await opts.onDone();
       };
@@ -20642,6 +20728,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
                 });
                 cb.disabled = false;
               } }))] : []),
+          // Step 3: the hand of a handed part and its mirror drawing, printed on the sheet ("Left, mirror RR-D-13").
+          ...(role === "rushroom" ? [el("dt", {}, "Hand"), el("dd", {}, drHandRow(token, drawing, opts.onChange))] : []),
         ]),
         statusActions.length
           ? el("div", { class: "drawing-rail-actions" }, [
@@ -20767,18 +20855,78 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     nav.replaceChildren(...kids);
   }
 
+  /* ---------------- the check line a sheet's QR opens (STEP3 contract §4) ----------------
+   * ?d=<drawing_id>&i=<issue> is kept in sessionStorage across sign-in, then checkDrawingIssue
+   * answers one line. index.html and supplier.html both load this file, so both keep the pair. */
+  const CHECK_KEY = "rushroom_check_issue";
+  function takeCheckParams() {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const d = (q.get("d") || "").trim(), i = (q.get("i") || "").trim();
+      if (!d || !i) return;
+      sessionStorage.setItem(CHECK_KEY, JSON.stringify({ d: d.slice(0, 64), i: i.slice(0, 10) }));
+      q.delete("d"); q.delete("i");
+      const rest = q.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+    } catch { /* no storage: the visitor still signs in */ }
+  }
+  takeCheckParams();
+  function pendingCheck() {
+    try {
+      const o = JSON.parse(sessionStorage.getItem(CHECK_KEY) || "null");
+      return o && typeof o.d === "string" && typeof o.i === "string" ? o : null;
+    } catch { return null; }
+  }
+  function checkQuery() {
+    const c = pendingCheck();
+    return c ? `?d=${encodeURIComponent(c.d)}&i=${encodeURIComponent(c.i)}` : "";
+  }
+  /** The pending check answered: { res } or { error }, the key cleared either way. */
+  async function runCheck(role) {
+    const c = pendingCheck();
+    if (!c) return null;
+    try { sessionStorage.removeItem(CHECK_KEY); } catch { /* ignore */ }
+    try { return { res: await API.post(API.getToken(role), "checkDrawingIssue", { drawing_id: c.d, issue: c.i }) }; }
+    catch (ex) { return { error: ex && ex.status === 404 ? `Issue ${c.i.toUpperCase()} · Not found` : (ex.message || "Not found") }; }
+  }
+  /** The one line, as the server words it; a supplier's draft or superseded answer carries no line. */
+  function checkLineText(r) {
+    if (!r) return "";
+    if (r.error) return r.error;
+    const x = r.res || {};
+    if (x.line) return x.line;
+    const word = { draft: "Draft", released: "Released", superseded: "Superseded" }[x.status] || "";
+    return [x.issue ? `Issue ${x.issue}` : "", word, x.current_issue && x.current_issue !== x.issue ? `current issue ${x.current_issue}` : ""]
+      .filter(Boolean).join(" · ");
+  }
+  function checkLineEl(r) {
+    const x = (r && r.res) || {};
+    return el("div", { class: "check-line t-sm", style: "font-family:var(--mono,monospace);padding:0.35rem 0;font-weight:600", title: x.pdf_sha256 || "" }, checkLineText(r));
+  }
+  /** Rushroom: the line above the drawing it names, the drawing opened at that issue. */
+  async function openCheck(role) {
+    const r = await runCheck(role);
+    if (!r) return;
+    const mount = el("div", {});
+    openModal("Drawing", el("div", {}, [checkLineEl(r), mount]));
+    if (r.res && r.res.drawing_id) {
+      await openDrawingSurface(r.res.drawing_id, role, { mount, revisionId: r.res.revision_id || null });
+    }
+  }
+
   // Individual email+password login gate (with forgot-password, self-register,
   // and a shared-password fallback for the bootstrap administrator).
   function setupLoginGate(onUnlock) {
     const gate = $("#gate"), appEl = $("#portal-app");
     const reveal = () => {
       const s = API.session() || {};
-      if (s.role === "supplier") { window.location.replace("./supplier.html"); return; }
+      if (s.role === "supplier") { window.location.replace(`./supplier.html${checkQuery()}`); return; }
       applyAccess(s.role, s.admin);
       gate.hidden = true; appEl.hidden = false;
       renderSessionActions();
       renderImpersonationBanner();
       onUnlock(s);
+      if ((s.role || "rushroom") === "rushroom") openCheck("rushroom").catch((ex) => console.error("checkDrawingIssue", ex));
       const h = appEl.querySelector("h2, h3"); if (h) { h.setAttribute("tabindex", "-1"); h.focus(); }
     };
     if (API.getToken()) { reveal(); return; }
@@ -20844,6 +20992,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     summaryTiles, phaseOverview, phaseToolbar, blockersPanel, phaseSections, stepsTable, documentLibrary,
     sourceNotice, wireTabs, statusBadge,
     apiEnabled, setupApiGate, renderApi, openCadViewer,
+    runCheck, checkLineEl,
   };
 
   /* ---------------- full-portal page init ---------------- */

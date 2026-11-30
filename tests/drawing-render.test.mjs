@@ -45,14 +45,15 @@ const T1 = "2026-11-25T10:01:00.000Z";
 // ---------------------------------------------------------------------------
 // Steps
 // ---------------------------------------------------------------------------
-test("the six steps are in contract order: claim · download · render · verify · upload · register", () => {
-  assert.deepEqual(STEP_KEYS, ["claim", "download", "render", "verify", "upload", "register"]);
-  assert.deepEqual(WORKER_STEP_KEYS, ["download", "render", "verify", "upload"], "the worker reports steps 2–5");
+test("the seven steps are in contract order: claim · download · render · verify · stamp · upload · register", () => {
+  // Step 3 (DRAWING_CONTROLS §5): stamp sits between verify and upload; modes that are not stamped skip it at creation.
+  assert.deepEqual(STEP_KEYS, ["claim", "download", "render", "verify", "stamp", "upload", "register"]);
+  assert.deepEqual(WORKER_STEP_KEYS, ["download", "render", "verify", "stamp", "upload"], "the worker reports steps 2–6");
   assert.deepEqual(PORTAL_STEP_KEYS, ["claim", "register"], "the portal sets claim and register");
   assert.deepEqual([...WORKER_STEP_KEYS, ...PORTAL_STEP_KEYS].sort(), [...STEP_KEYS].sort());
   for (const s of STEPS) assert.ok(s.label, `${s.key} has a label`);
   const fresh = newSteps();
-  assert.equal(fresh.length, 6);
+  assert.equal(fresh.length, 7);
   assert.ok(fresh.every((s) => s.status === "pending" && s.detail === null && s.at === null && s.data === null));
   assert.deepEqual(JOB_STATUSES, ["requested", "running", "done", "failed", "timed_out", "cancelled"]);
 });
@@ -74,11 +75,11 @@ test("setStep changes one step, keeps data, and skipRemaining leaves passed/fail
   assert.equal(skipped[0].status, "passed");
   assert.equal(skipped[2].status, "failed");
   assert.ok(skipped.slice(3).every((s) => s.status === "skipped"));
-  // An unknown key changes nothing; a partial list is brought to six.
+  // An unknown key changes nothing; a partial list is brought to seven.
   assert.deepEqual(setStep(steps, "nope", "passed"), steps);
-  assert.equal(normaliseSteps([{ key: "render", status: "running" }]).length, 6);
+  assert.equal(normaliseSteps([{ key: "render", status: "running" }]).length, 7);
   assert.equal(normaliseSteps([{ key: "render", status: "bogus" }])[2].status, "pending");
-  assert.equal(normaliseSteps(null).length, 6);
+  assert.equal(normaliseSteps(null).length, 7);
 });
 
 test("failPatch fails the step the worker was on and skips the rest", () => {
@@ -361,7 +362,8 @@ function drawingRevisionWrites(src) {
     const ownerStart = Math.max(src.lastIndexOf(`async function ${owner}(`, m.index), src.lastIndexOf(`action === "${owner}"`, m.index));
     const literal = writtenLiteral(src, m.index + m[0].length, ownerStart).replace(/"[^"\n]*"/g, '""');
     const line = src.slice(0, m.index).split("\n").length;
-    out.push({ owner, kind: m[1], line, writesFile: /\bstorage_path\b/.test(literal) });
+    // A key named storage_path (not superseded_storage_path, not a read of x.storage_path).
+    out.push({ owner, kind: m[1], line, writesFile: /(?<![\w.])storage_path\s*[:,}]/.test(literal) });
   }
   return out;
 }
@@ -385,6 +387,13 @@ test("two file writers only: insertDrawingRevision and replaceDraftRevisionFile 
     .map((m) => `${ownerOf(src, m.index)}→${m[1]}`).sort();
   assert.deepEqual(callers, ["acceptDrawingIteration→replaceDraftRevisionFile", "addDrawingRevision→insertDrawingRevision",
                              "createDrawingWithRevision→insertDrawingRevision", "finishDrawingRender→insertDrawingRevision"]);
+  // Step 3: the one other route is a release job's stamped file, swapped in by releaseRevisionRow in the same
+  // write that says released. Only finishDrawingRender's release branch passes it, after releaseFinishGuard.
+  const swaps = [...src.matchAll(/extra: \{ storage_path: /g)].map((m) => ownerOf(src, m.index));
+  assert.deepEqual(swaps, ["finishDrawingRender"]);
+  const rel = src.slice(src.indexOf('if (job.mode === "release") {', src.indexOf('action === "finishDrawingRender"')));
+  assert.ok(rel.indexOf("releaseFinishGuard(") >= 0 && rel.indexOf("releaseFinishGuard(") < rel.indexOf("extra: { storage_path: "),
+    "the stamped file is swapped in before the guard");
 });
 
 test("replaceDraftRevisionFile keeps the letter and is guarded by draft + current at the write", () => {
@@ -467,13 +476,18 @@ test("pollDrawingRenderJob hands the worker mode, drawing_id, spec_body and spec
   assert.match(poll, /const specOf = baseOfType \?\? version;/);
   assert.match(poll, /spec_body_sha256 !== specOf\.body_sha256/, "a body that no longer hashes to its stored sha is not caught");
   assert.match(poll, /patch_sha256 !== pr\.patch_sha256/, "a patch that no longer hashes to its stored sha is not caught");
-  const answer = braceLiteral(poll, poll.indexOf("{", poll.indexOf("job: {", poll.indexOf("return json({"))));
+  // The issue/iterate answer (a release job answers earlier, with no STEP: see drawing-release-job.test.mjs).
+  const answer = braceLiteral(poll, poll.indexOf("{", poll.indexOf("job: {", poll.indexOf("return json({", poll.indexOf("// Everything the worker needs")))));
   for (const k of ["step_url", "step_file_name", "cad_sha256", "title_block", "spec", "mode", "drawing_id",
                    "spec_body", "spec_body_sha256", "spec_patch", "patch_sha256", "png"]) {
     assert.ok(new RegExp(`\\b${k}\\b\\s*[:,}]`).test(answer), `the poll answer lacks ${k}`);
   }
   assert.match(answer, /png: true/, "the worker is not asked for PNGs");
   assert.match(answer, /mode: job\.mode \|\| "issue"/, "mode does not default to issue for pre-0068 jobs");
+  // Step 3: an issue or iterate job carries the facts its stamp prints, frozen at render (contract §3.2).
+  assert.match(answer, /\(job\.mode \|\| "issue"\) === "issue" \|\| job\.mode === "iterate" \? \{ stamp: await jobStampFacts\(tdb, job, component\) \} : \{\}/);
+  const facts = src.slice(src.indexOf("async function jobStampFacts("), src.indexOf("}\n", src.indexOf("async function jobStampFacts(")) + 2);
+  assert.match(facts, /stampFacts\(/, "the stamp object is not built by release-stamp-core's stampFacts");
 });
 
 test("the six Phase 2 actions are dispatched in portal-api, Rushroom-only, and never supplier actions", () => {

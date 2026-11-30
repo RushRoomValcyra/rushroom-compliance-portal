@@ -36,7 +36,7 @@ test("the worker knows mode preview and runs it after the claim check, before th
   const at = drive.indexOf('if mode == "preview":\n            return run_preview_job()');
   assert.ok(at > 0, "the drive loop hands a preview to run_preview_job");
   assert.ok(drive.indexOf("claim_refusal(job, mode)") < at, "after the refusal");
-  assert.ok(at < drive.indexOf("for key in STEPS"), "before the issue steps");
+  assert.ok(at < drive.indexOf("for key in (STAMPED_STEPS if mode in STAMP_MODES else STEPS)"), "before the issue steps");
 });
 
 test("a preview is refused at claim without a candidate, an item or a STEP", () => {

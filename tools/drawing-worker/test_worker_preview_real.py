@@ -32,7 +32,8 @@ sys.path.insert(0, HERE)
 import worker  # noqa: E402
 from test_worker_preview import FakePortal  # noqa: E402
 
-DRAWSET = worker.DEFAULTS["drawset_dir"]
+# the engine folder: VALCYRA_DRAWSET_DIR when set (a scratch engine under test), else the live one
+DRAWSET = os.environ.get("VALCYRA_DRAWSET_DIR") or worker.DEFAULTS["drawset_dir"]
 VENV = worker.DEFAULTS["python"]
 BASE_SPEC = os.path.join(DRAWSET, "specs", "flat_panel.yaml")
 LEFT_PATCH = os.path.join(DRAWSET, "specs", "side_panel_left.patch.json")
@@ -187,12 +188,20 @@ class RealPreviewTest(unittest.TestCase):
             src = f.read()
         block = src[src.index("def title_block("):]
         block = block[:block.index("\ndef ", 10)]
-        self.assertIn("x1 = W - 10.0; x0 = x1 - 255.0; y0 = 10.0", block, "255 mm wide, 10 mm from the right and the bottom")
+        # form 2 (DRAWING_CONTROLS step 3): the lines live in title_form.frame, which drawset and drawstamp both read
+        self.assertIn("title_form.frame(W)", block, "drawset draws the box from title_form.frame")
+        sys.path.insert(0, DRAWSET)
+        try:
+            import title_form
+        finally:
+            sys.path.remove(DRAWSET)
+        f = title_form.frame(420.0)
+        self.assertEqual((f["x1"], f["x0"], f["y0"]), (410.0, 155.0, 10.0), "255 mm wide, 10 mm from the right and the bottom")
         self.assertIn("Rectangle((x0, y0), x1 - x0, 56,", block, "56 mm high")
         self.assertIn("(420.0, 297.0) if orient == 'landscape' else (297.0, 420.0)", src, "A3, either way up")
         self.assertIn("(W - 266.0) * s", worker._SHEETS_COMPARE)
         # only the change column is left out (x0 .. x0 + 37, 1 mm padding): the general tolerance cell is compared
-        self.assertIn("ax.plot([x0 + 37, x0 + 37], [y0, y0 + 56], 'k-', lw=0.9)", block, "the change column ends 37 mm in")
+        self.assertEqual(f["gx"], f["x0"] + 37, "the change column ends 37 mm in")
         self.assertIn("(W - 227.0) * s", worker._SHEETS_COMPARE)
         self.assertNotIn("(W - 9.0) * s", worker._SHEETS_COMPARE, "the whole block is no longer masked")
         self.assertIn("cell(d1, y0, 'General tolerance'", block, "the general tolerance is printed in the block, outside that column")

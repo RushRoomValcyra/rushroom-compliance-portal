@@ -47,7 +47,12 @@ test("render jobs: the bar follows the stages from the queue on, mirrored under 
   assert.match(s, /word: "Queued"/, "a job no worker has claimed still shows a moving bar");
   assert.match(s, /if \(j\.status === "done"\) return \{ phase: "done", at: 100 \}/);
   assert.match(s, /phase: "fail"/);
-  for (const k of ["claim", "download", "render", "verify", "upload", "register"]) assert.match(app, new RegExp(`DR_STAGE_WEIGHT = \\{[^}]*${k}:`), k);
+  // Step 3: the stamp stage between verify and upload (a release job: download, stamp, upload).
+  for (const k of ["claim", "download", "render", "verify", "stamp", "upload", "register"]) {
+    assert.match(app, new RegExp(`DR_STAGE_WEIGHT = \\{[^}]*${k}:`), k);
+    assert.match(app, new RegExp(`DR_STAGE_TAU = \\{[^}]*${k}:`), k);
+  }
+  assert.match(app, /const DR_STEP_LABELS = \{ claim: "Claim", download: "Download", render: "Render", verify: "Verify", stamp: "Stamp", upload: "Upload", register: "Register" \};/);
   const panel = body("drawingRenderJobPanel");
   assert.match(panel, /\[bar\.el, stepsEl, resultEl, errEl\]/, "the bar sits above the checklist");
   assert.match(panel, /for \(const b of bars\) drShowJobStage\(b, j, fresh\)/);
@@ -118,16 +123,18 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v491 on both shells (api.js 433); CLAUDE.md at 491", () => {
+test("cache v492 on both shells (api.js 433); CLAUDE.md at 492", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "491", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "492", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
+  // 492: release facts on paper (Drawing Controls step 3): the check line, the Hand row, the count select; supplier.js reads the check line.
+  assert.equal((read("supplier.html").match(/assets\/supplier\.js\?v=(\d+)/) || [])[1], "492", "supplier.html: supplier.js");
   // Both cores moved with phase 8 (487, kept in step at 488): ownSettingsCount, ruleBehindRow, stripForType; as with the House style (485, 486).
   // 490: the honesty pass (VIEW_KIND_ARGS, viewContext, contextRefusal, inertInPatch); the rules core kept in step.
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=490/);
-  assert.match(read("index.html"), /template-rules-core\.mjs\?v=490/);
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=492/);
+  assert.match(read("index.html"), /template-rules-core\.mjs\?v=492/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
   // House style words (486): CLAUDE.md moved by the session, not the build agents.
@@ -135,7 +142,8 @@ test("cache v491 on both shells (api.js 433); CLAUDE.md at 491", () => {
   // 489: the supplier register (0076).
   // 490: the honesty pass (Drawing Controls step 2).
   // 491: Standard costs (Gateway migration 0077, Order Operations' item 0077): the BOM toolbar's admin button and assets/standard-costs.js.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=491/);
+  // 492: release facts on paper (Drawing Controls step 3).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=492/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

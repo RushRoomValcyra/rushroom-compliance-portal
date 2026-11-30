@@ -38,6 +38,10 @@ import { orderingAddressMissing, supplierForOperations, supplierForTypedName, su
 import { articleOf, canBeEligibleType, expandAssemblyInputs, preAssemblyEligibility } from "../_shared/assembly-inputs-core.mjs";
 import { sidePanelRole } from "../_shared/side-panel-role-core.mjs";
 import {
+  approvedLine, checkLine, handLine, issueWhy, releaseFile, releaseFinishGuard, releasePlan, stampFacts, stampFactsChanged,
+  whyChain,
+} from "../_shared/release-stamp-core.mjs";
+import {
   canTransition, compareRevision, deriveObject, nextRevisionLetter as nextLetterCore,
   releaseCheck, releasedView, statusSummary,
 } from "../_shared/status-core.mjs";
@@ -743,7 +747,7 @@ const DRAWING_REV_FIELDS =
 // 0064 drops and what an action answers with is what it names here.
 const DRAWING_FIELDS =
   "id, organization_id, drawing_number, title, current_revision_id, is_supplier_visible, created_at, created_by, "
-  + "owner_component_id, node_sequence, supplier_drawing_number, drawing_type, render_spec";
+  + "owner_component_id, node_sequence, supplier_drawing_number, drawing_type, render_spec, hand, twin_drawing_id";
 const CAD_MODEL_FIELDS =
   "id, component_id, fusion_document_id, fusion_document_name, fusion_project_id, notes, current_revision_id, "
   + "created_at, created_by";
@@ -802,8 +806,10 @@ async function syncCadModel(tdb: any, cadModelId: string, revisions?: any[]): Pr
 /** The who/when a transition stamps on the revision row (§5.1, three states
  *  since 2026-11-25): released carries released_at/by; nothing else is stamped.
  *  The retired checked_* / approved_* columns are dropped by 0064. */
-function transitionStamp(to: string, session: any): Record<string, unknown> {
-  if (to === "released") return { status: to, released_at: new Date().toISOString(), released_by: session?.uid || null };
+function transitionStamp(to: string, session: any, when?: { at?: string | null; by?: string | null }): Record<string, unknown> {
+  // Step 3: a release job's row flips when the job finishes, stamped with the REQUEST's time and person
+  // (`when`), so the printed Approved date equals the row.
+  if (to === "released") return { status: to, released_at: when?.at || new Date().toISOString(), released_by: when ? (when.by ?? null) : (session?.uid || null) };
   return { status: to };
 }
 
@@ -818,7 +824,8 @@ function transitionStamp(to: string, session: any): Record<string, unknown> {
 async function releaseRevisionRow(
   tdb: any, session: any, table: "drawing_revisions" | "cad_model_revisions",
   kind: "drawing" | "cad", revisions: any[], rev: any,
-): Promise<{ error: string; status: number } | { superseded: number; superseded_revision: string | null; already?: boolean }> {
+  opts: { at?: string | null; by?: string | null; extra?: Record<string, unknown> } | null = null,
+): Promise<{ error: string; status: number } | { superseded: number; superseded_revision: string | null; superseded_ids?: string[]; already?: boolean }> {
   const check = releaseCheck(kind, revisions, rev);
   if ("error" in check) return { error: check.error, status: 400 };
   if (check.already) return { superseded: 0, superseded_revision: null, already: true };
@@ -828,7 +835,9 @@ async function releaseRevisionRow(
   // say "Rev F superseded" from it.
   const supersededLetter = prior.length ? deriveObject(prior).current?.revision ?? null : null;
   if (priorIds.length) await tdb(table).update({ status: "superseded" }).in("id", priorIds);
-  const stamp = transitionStamp("released", session);
+  // A release job (step 3) also swaps in the stamped file in the same write: the row never says released
+  // while it still holds the DRAFT copy.
+  const stamp = { ...transitionStamp("released", session, opts ? { at: opts.at ?? null, by: opts.by ?? null } : undefined), ...(opts?.extra || {}) };
   const { error } = await tdb(table).update(stamp).eq("id", rev.id);
   if (error) return { error: error.message, status: 400 };
   // Reflect the change in the in-memory list so callers can derive from it.
@@ -836,7 +845,7 @@ async function releaseRevisionRow(
     if (r.id === rev.id) Object.assign(r, stamp);
     else if (priorIds.includes(r.id)) r.status = "superseded";
   }
-  return { superseded: priorIds.length, superseded_revision: supersededLetter };
+  return { superseded: priorIds.length, superseded_revision: supersededLetter, superseded_ids: priorIds };
 }
 
 /** One audit row on one component. Non-fatal by design: an audit write must
@@ -1191,7 +1200,7 @@ async function insertDrawingRevision(
   tdb: any, session: any, drawing: any,
   opts: { revision?: string; storage_path: string; file_name: string; notes?: string | null;
           source_cad_file_id?: string | null; source_sha256?: string | null;
-          supplier_revision?: string | null; supplier_file_name?: string | null },
+          supplier_revision?: string | null; supplier_file_name?: string | null; pdf_sha256?: string | null },
 ): Promise<{ id: string; revision: string; audit: { audited: number; bumped: string[] } } | { error: string; status: number }> {
   const drawing_id = String(drawing.id);
   const existing = (await loadDrawingRevisions(tdb, [drawing_id]))[drawing_id] || [];
@@ -1215,6 +1224,8 @@ async function insertDrawingRevision(
     source_sha256: opts.source_sha256 ? String(opts.source_sha256).trim().toLowerCase().slice(0, 64) : null,
     supplier_revision: opts.supplier_revision ? String(opts.supplier_revision).slice(0, 40) : null,
     supplier_file_name: opts.supplier_file_name ? String(opts.supplier_file_name).slice(0, 500) : null,
+    // Step 3: the sha of the stored file (a rendered issue's stamped PDF); a hand upload sends none.
+    ...(opts.pdf_sha256 && /^[0-9a-f]{64}$/i.test(String(opts.pdf_sha256)) ? { pdf_sha256: String(opts.pdf_sha256).toLowerCase() } : {}),
     created_by: session.uid || null,
   }).select("id").maybeSingle();
   if (error) {
@@ -1253,7 +1264,7 @@ async function replaceDraftRevisionFile(
   opts: { storage_path: string; file_name: string; source_cad_file_id?: string | null; source_sha256?: string | null;
           pins: { spec_version_id?: string | null; spec_patch_id?: string | null; render_job_id?: string | null;
                   dimension_list_sha256?: string | null; geometry_sha256?: string | null };
-          reason?: string | null },
+          reason?: string | null; pdf_sha256?: string | null },
 ): Promise<{ id: string; revision: string; previous_storage_path: string | null; audit: { audited: number; bumped: string[] } } | { error: string; status: number }> {
   const drawing_id = String(drawing.id);
   const existing = (await loadDrawingRevisions(tdb, [drawing_id]))[drawing_id] || [];
@@ -1273,6 +1284,8 @@ async function replaceDraftRevisionFile(
     render_job_id: opts.pins.render_job_id ?? null,
     dimension_list_sha256: opts.pins.dimension_list_sha256 ?? null,
     geometry_sha256: opts.pins.geometry_sha256 ?? null,
+    // Step 3: the sha of the file the draft now holds (the candidate's stamped copy); null when the worker sent none.
+    pdf_sha256: opts.pdf_sha256 && /^[0-9a-f]{64}$/i.test(String(opts.pdf_sha256)) ? String(opts.pdf_sha256).toLowerCase() : null,
   };
   // Guarded by status = draft once more at the write, so two Keeps or a release
   // racing this one cannot both win.
@@ -1338,13 +1351,17 @@ async function loadSpecVersion(tdb: any, versionId: string | null | undefined): 
 /** result.artifacts as the worker reported it, kept only when every path sits
  *  under this job's render folder — a path elsewhere could name another
  *  drawing's file and a later discard would remove it. */
-function normaliseRenderArtifacts(job: any, raw: unknown): { pdf: string | null; pngs: string[]; dimensions: string | null; entities: string | null } {
+function normaliseRenderArtifacts(job: any, raw: unknown): { pdf: string | null; pngs: string[]; dimensions: string | null; entities: string | null; pdf_draft?: string } {
   const prefix = renderArtifactPrefix(job);
   const ok = (p: unknown) => typeof p === "string" && p.startsWith(prefix) && !p.includes("..") ? p : null;
   const a = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  // Step 3: an issue or iterate render also keeps the stamped copy (DRAFT and the facts) beside the clean PDF.
+  // Only when the worker sent one, so the sandbox, preview and older shapes stay exactly as they were.
+  const draft = ["issue", "iterate"].includes(job?.mode || "issue") ? ok(a.pdf_draft) : null;
   return {
     pdf: ok(a.pdf), dimensions: ok(a.dimensions), entities: ok(a.entities),
     pngs: Array.isArray(a.pngs) ? a.pngs.map(ok).filter((p): p is string => !!p).slice(0, 50) : [],
+    ...(draft ? { pdf_draft: draft } : {}),
   };
 }
 
@@ -1530,6 +1547,59 @@ async function currentIssueRenderJob(tdb: any, drawing: any): Promise<any | null
   const { data: jobs } = await tdb("drawing_render_jobs").select("*").eq("drawing_id", drawing.id).eq("status", "done")
     .eq("mode", "issue").eq("issue", rev.revision).order("finished_at", { ascending: false }).limit(1);
   return (jobs || [])[0] || null;
+}
+
+// ---------------------------------------------------------------------------
+// Release facts on paper (DRAWING_CONTROLS §5 step 3; pure rules in
+// _shared/release-stamp-core.mjs). An issue or iterate poll carries `stamp`:
+// the facts the worker stamps beside the title block, frozen at render. The
+// release job stamps from the same frozen object plus Approved.
+// ---------------------------------------------------------------------------
+
+/** The twin drawing of a handed drawing, { id, drawing_number } or null. */
+async function loadTwin(tdb: any, drawing: any): Promise<any | null> {
+  if (!drawing?.twin_drawing_id) return null;
+  const { data } = await tdb("drawings").select("id, drawing_number").eq("id", drawing.twin_drawing_id).maybeSingle();
+  return data || null;
+}
+
+/** The issue's "why" for a job (contract §3.1): the confirmed REQUEST lines on
+ *  the patch chain since the previous issue, else the template change's request
+ *  when the job moved to another version. Never throws: a failed read is no why. */
+async function jobWhy(tdb: any, job: any): Promise<{ why: string | null; why_more: number }> {
+  try {
+    const { data: revs } = await tdb("drawing_revisions").select("id, revision, spec_patch_id, spec_version_id").eq("drawing_id", job.drawing_id);
+    const letter = String(job.issue ?? "");
+    const earlier = ((revs || []) as any[]).filter((r) => r.id !== job.replaces_revision_id && r.revision !== letter
+      && compareRevision(r.revision, letter) < 0).sort((a, b) => compareRevision(b.revision, a.revision));
+    const prevPatch = earlier.find((r) => r.spec_patch_id)?.spec_patch_id ?? null;
+    const prevVersion = earlier[0]?.spec_version_id ?? null;
+    const chain = job.spec_patch_id ? whyChain(await loadSpecPatches(tdb, job.drawing_id), job.spec_patch_id, prevPatch) : [];
+    let request: string | null = null;
+    if (job.spec_version_id && job.spec_version_id !== prevVersion) {
+      const { data: v } = await tdb("drawing_spec_versions").select("id, change_id").eq("id", job.spec_version_id).maybeSingle();
+      if (v?.change_id) {
+        const { data: ch } = await tdb("drawing_template_changes").select("id, request").eq("id", v.change_id).maybeSingle();
+        request = typeof ch?.request === "string" ? ch.request : null;
+      }
+    }
+    return issueWhy(chain, request);
+  } catch {
+    return { why: null, why_more: 0 };
+  }
+}
+
+/** The article, hand and twin a stamp would print now (previewRelease compares them with the frozen ones). */
+function stampFactsNow(component: any, drawing: any, twin: any) {
+  const f = stampFacts({ component, drawing, twin, why: null, issue: null });
+  return { article: f.article, hand: f.hand, twin: f.twin };
+}
+
+/** The poll's `stamp` object for an issue or iterate job (contract §3.2). */
+async function jobStampFacts(tdb: any, job: any, component: any): Promise<any> {
+  const { data: drawing } = await tdb("drawings").select("id, hand, twin_drawing_id").eq("id", job.drawing_id).maybeSingle();
+  const [twin, why] = await Promise.all([loadTwin(tdb, drawing), jobWhy(tdb, job)]);
+  return stampFacts({ component, drawing, twin, why, issue: job.issue });
 }
 
 // ---------------------------------------------------------------------------
@@ -2383,7 +2453,7 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
     drawing_id: null, created_drawing: false,
     status: "running", claimed_at: at, claimed_by: agent,
     requested_by: item.requested_by ?? null,
-    steps: setRenderStep(newRenderSteps(), "claim", "passed", agent, at),
+    steps: setRenderStep(newRenderSteps(item.purpose), "claim", "passed", agent, at),
   }).select("*").maybeSingle();
   if (error || !job) {
     // As the reference path: once back to the queue, a second failure fails the item.
@@ -2503,7 +2573,7 @@ async function pumpOneTemplateItem(tdb: any, agent: string, at: string): Promise
     drawing_id: null, created_drawing: false,
     status: "running", claimed_at: at, claimed_by: agent,
     requested_by: item.requested_by ?? null,
-    steps: setRenderStep(newRenderSteps(), "claim", "passed", agent, at),
+    steps: setRenderStep(newRenderSteps("sandbox"), "claim", "passed", agent, at),
   }).select("*").maybeSingle();
   if (error || !job) {
     // Once back to the queue (a blip); a second failure fails the item with
@@ -3319,7 +3389,7 @@ async function pumpPreviewItem(tdb: any, item: any, agent: string, at: string, f
     drawing_id: null, created_drawing: false,
     status: "running", claimed_at: at, claimed_by: agent,
     requested_by: item.requested_by ?? null,
-    steps: setRenderStep(newRenderSteps(), "claim", "passed", agent, at),
+    steps: setRenderStep(newRenderSteps("preview"), "claim", "passed", agent, at),
   }).select("*").maybeSingle();
   if (error || !job) {
     const reason = `the render job could not be created: ${error?.message || "no row"}`;
@@ -3722,7 +3792,7 @@ async function pumpRebaseItem(tdb: any, item: any, at: string, failItem: (reason
     component_id: item.component_id, cad_model_revision_id: item.cad_model_revision_id, cad_file_id: item.cad_file_id,
     drawing_id: st.drawing.id, created_drawing: false, spec: st.target.name, issue: st.issue.revision, status: "requested",
     mode: "iterate", spec_version_id: st.target.id, spec_patch_id: carry.row.id, replaces_revision_id: st.issue.id,
-    requested_by: item.requested_by ?? null, steps: newRenderSteps(),
+    requested_by: item.requested_by ?? null, steps: newRenderSteps("iterate"),
   }).select("id").maybeSingle();
   if (error || !job) {
     // The carry has nothing to render without its job: it goes, as requestDrawingRender's insert-error path does.
@@ -4617,6 +4687,7 @@ Deno.serve(async (req) => {
   // (adminViewAsSupplier, imp: true) gets the reads only.
   const SUPPLIER_ACTIONS = new Set([
     "orgContext", "supplierHome", "supplierFileUrl", "supplierBatchFileUrls", "listDrawings", "getDrawing", "drawingFileUrl",
+    "checkDrawingIssue",
     "listSupplierComponents", "getSupplierBomRoots", "getBom", "getComponentDocuments",
     "data", "standards", "uploads", "listRequirementLinksForDocumentVersions",
     "setStatus", "uploadUrl", "recordUpload", "docUploadUrl", "addDocument",
@@ -8950,9 +9021,89 @@ Deno.serve(async (req) => {
           owner_component_id: scope && drawing.owner_component_id && scope.parts.has(drawing.owner_component_id) ? drawing.owner_component_id : null,
         }
       : drawing;
+    // Step 3: the twin drawing's number beside its id (Rushroom; a supplier's drawingOut carries neither).
+    if (role === "rushroom") drawing.twin_drawing_number = (await loadTwin(tdb, drawing))?.drawing_number ?? null;
     const payload: any = { drawing: drawingOut, revisions: shownRevisions, components };
     if (failed.length) { payload.partial = true; payload.sources_failed = failed; }
     return json(payload);
+  }
+
+  // Step 3 (STEP3 contract §5): the hand of a handed part's drawing and its mirror drawing. A stored fact,
+  // never derived from part names. Setting A's twin to B writes both rows: B's twin is A and B's hand the
+  // opposite of A's. Clearing A's twin clears B's. A hand of null clears the twin on both rows.
+  if (action === "setDrawingHand") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const drawing_id = String(body.drawing_id ?? "").trim();
+    const hand = body.hand === "left" || body.hand === "right" ? body.hand : body.hand == null || body.hand === "" ? null : "?";
+    const twin_id = String(body.twin_drawing_id ?? "").trim() || null;
+    if (!drawing_id) return json({ error: "drawing_id required" }, 400);
+    if (hand === "?") return json({ error: "hand must be left, right or empty" }, 400);
+    const { data: a } = await tdb("drawings").select("id, drawing_number, hand, twin_drawing_id").eq("id", drawing_id).maybeSingle();
+    if (!a) return json({ error: "Drawing not found" }, 404);
+    if (twin_id && twin_id === a.id) return json({ error: "A drawing is not its own mirror" }, 400);
+    if (twin_id && !hand) return json({ error: "A mirror needs a hand" }, 400);
+    let b: any = null;
+    if (twin_id) {
+      const { data: tb } = await tdb("drawings").select("id, drawing_number, hand, twin_drawing_id").eq("id", twin_id).maybeSingle();
+      if (!tb) return json({ error: "Drawing not found" }, 404);
+      if (tb.twin_drawing_id && tb.twin_drawing_id !== a.id) {
+        const { data: other } = await tdb("drawings").select("id, drawing_number").eq("id", tb.twin_drawing_id).maybeSingle();
+        return json({ error: `${tb.drawing_number} is already the mirror of ${other?.drawing_number ?? "another drawing"}` }, 409);
+      }
+      b = tb;
+    }
+    // A's old twin, when it is not the new one, lets go of A (it keeps its hand).
+    if (a.twin_drawing_id && a.twin_drawing_id !== twin_id) {
+      const { error } = await tdb("drawings").update({ twin_drawing_id: null }).eq("id", a.twin_drawing_id).eq("twin_drawing_id", a.id);
+      if (error) return json({ error: error.message }, 400);
+    }
+    // B's mirror is cleared first, so the CHECK never sees a twin without a hand.
+    const { error: aErr } = await tdb("drawings").update({ hand, twin_drawing_id: b ? b.id : null }).eq("id", a.id);
+    if (aErr) return json({ error: aErr.message }, 400);
+    if (b) {
+      const { error: bErr } = await tdb("drawings").update({ hand: hand === "left" ? "right" : "left", twin_drawing_id: a.id }).eq("id", b.id);
+      if (bErr) return json({ error: bErr.message }, 400);
+    }
+    return json({ ok: true, drawing_id: a.id, hand, twin_drawing_id: b ? b.id : null, twin_drawing_number: b ? b.drawing_number : null });
+  }
+
+  // Step 3 (STEP3 contract §4, §8.3): what a sheet's QR opens. The issue's status and its hashes, never a
+  // file. A supplier is answered within its scope (the gate of issueSupplierFile) and, for a draft or a
+  // superseded issue, its status and the current issue only. Anything else is "Not found".
+  if (action === "checkDrawingIssue") {
+    if (role !== "rushroom" && role !== "supplier") return json({ error: "Not found" }, 404);
+    const drawing_id = String(body.drawing_id ?? "").trim();
+    const issue = String(body.issue ?? "").trim().toUpperCase().slice(0, 10);
+    if (!drawing_id || !issue || !isUuid(drawing_id)) return json({ error: "Not found" }, 404);
+    let q = tdb("drawings").select("id, drawing_number, title, current_revision_id").eq("id", drawing_id);
+    if (role === "supplier") {
+      const scope = await supplierScope(tdb, session);
+      if (!scope) return json({ error: "Not found" }, 404);
+      q = supplierDrawingScope(q, "supplier", scope.drawingIds);
+    }
+    const { data: drows } = await q;
+    const d = (drows || [])[0];
+    if (!d) return json({ error: "Not found" }, 404);
+    const { data: revs } = await tdb("drawing_revisions")
+      .select("id, revision, status, released_at, dimension_list_sha256, pdf_sha256").eq("drawing_id", d.id);
+    const list = ((revs || []) as any[]).sort((x, y) => compareRevision(x.revision, y.revision));
+    const r = list.find((x) => String(x.revision).toUpperCase() === issue);
+    if (!r) return json({ error: "Not found" }, 404);
+    const derived = deriveObject(list);
+    const current_issue = role === "supplier" ? derived.released?.revision ?? null
+      : list.find((x) => x.id === d.current_revision_id)?.revision ?? derived.current?.revision ?? null;
+    if (role === "supplier" && r.status !== "released") {
+      return json({ issue: r.revision, status: r.status, current_issue });
+    }
+    const sha8 = (v: unknown) => (v ? String(v).trim().toLowerCase().slice(0, 8) : null);
+    const out: any = {
+      drawing_id: d.id, revision_id: r.id, drawing_number: d.drawing_number, title: d.title, issue: r.revision, status: r.status,
+      released_at: r.released_at ?? null, current_issue,
+      dimension_list_sha8: sha8(r.dimension_list_sha256), pdf_sha8: sha8(r.pdf_sha256),
+      pdf_sha256: r.pdf_sha256 ? String(r.pdf_sha256).trim().toLowerCase() : null,
+    };
+    out.line = checkLine(out);
+    return json(out);
   }
 
   if (action === "createDrawing") {
@@ -9070,13 +9221,79 @@ Deno.serve(async (req) => {
     if (!rev) return json({ error: "This drawing has no revision to set a status on" }, 400);
 
     let superseded = 0;
+    let supersedeOnly: any = null;
+    let supersedeJob: string | null = null;
     if (status === "released") {
+      // Step 3 (STEP3 contract §1, §8.3): an issue whose render stamped its facts (title-block form 2) is
+      // released by a short `release` job that stamps Approved onto the clean PDF; the row flips when that job
+      // finishes. Hand uploads and issues rendered before step 3 flip here, as before.
+      const check = releaseCheck("drawing", revisions, rev);
+      if (!("error" in check) && !check.already) {
+        const { data: pin } = await tdb("drawing_revisions").select("id, storage_path, render_job_id").eq("id", rev.id).maybeSingle();
+        const { data: renderJob } = pin?.render_job_id
+          ? await tdb("drawing_render_jobs").select("id, status, result, component_id").eq("id", pin.render_job_id).maybeSingle()
+          : { data: null };
+        const prior = deriveObject(revisions.filter((r: any) => r.status === "released" && r.id !== rev.id)).current ?? null;
+        // The prior issue's own render: a flip that replaces a stamped issue (it prints Approved) still owes it its
+        // SUPERSEDED copy, made by a release job that stamps that copy only (supersede_only).
+        const { data: priorPin } = prior
+          ? await tdb("drawing_revisions").select("id, storage_path, render_job_id").eq("id", prior.id).maybeSingle()
+          : { data: null };
+        const { data: priorRenderJob } = priorPin?.render_job_id
+          ? await tdb("drawing_render_jobs").select("id, status, result").eq("id", priorPin.render_job_id).maybeSingle()
+          : { data: null };
+        const plan = releasePlan({ rev: { ...rev, render_job_id: pin?.render_job_id ?? null }, renderJob,
+          prior: prior ? { ...prior, storage_path: priorPin?.storage_path ?? prior.storage_path ?? null, render_job_id: priorPin?.render_job_id ?? null } : null,
+          priorRenderJob });
+        if (plan.plan === "job" || plan.supersede) {
+          await expireDrawingRenderJobs(tdb, session);
+          const { data: open } = await tdb("drawing_render_jobs").select("id, mode, issue, status")
+            .eq("drawing_id", drawing_id).in("status", ["requested", "running"]).limit(1);
+          if ((open || []).length) {
+            if (open![0].mode === "release") return json({ error: `Issue ${open![0].issue} is being released`, job_id: open![0].id }, 409);
+            return json({ error: "A render of this drawing is running; release it after that", job_id: open![0].id }, 409);
+          }
+        }
+        if (plan.plan === "flip" && plan.supersede) supersedeOnly = plan.supersede;
+        if (plan.plan === "job") {
+          const at = new Date().toISOString();
+          const { data: who } = session.uid
+            ? await db.from("users").select("id, name, email").eq("id", session.uid).maybeSingle()
+            : { data: null };
+          const approved = approvedLine(who, at);
+          if ("error" in approved) return json({ error: approved.error }, 400);
+          const { data: queued, error: qErr } = await tdb("drawing_render_jobs").insert({
+            mode: "release", drawing_id, revision_id: rev.id, issue: rev.revision, status: "requested",
+            component_id: renderJob?.component_id ?? null, created_drawing: false,
+            requested_by: session.uid || null, requested_at: at, steps: newRenderSteps("release"),
+            params: { storage_path: pin?.storage_path ?? null, render_job_id: pin?.render_job_id ?? null,
+                      prior_revision_id: plan.supersede?.id ?? null, approved },
+          }).select("id").maybeSingle();
+          if (qErr) {
+            if (/duplicate key|unique/i.test(qErr.message)) return json({ error: `Issue ${rev.revision} is being released` }, 409);
+            return json({ error: qErr.message }, 400);
+          }
+          // The row is not touched: it stays a draft until the job finishes.
+          return json({ ok: true, queued: true, job_id: queued?.id, status: "draft", revision: rev.revision, revision_id: rev.id });
+        }
+      }
       const r = await releaseRevisionRow(tdb, session, "drawing_revisions", "drawing", revisions, rev);
       if ("error" in r) return json({ error: r.error }, r.status);
       superseded = r.superseded;
       if (r.already) {
         await syncDrawingStatus(tdb, drawing_id, revisions);
         return json({ ok: true, already: true, status, revision: rev.revision, superseded: 0, audited: 0, bumped: [] });
+      }
+      // The flip replaced a stamped issue: queue the job that stamps its SUPERSEDED copy (nothing else). The
+      // release itself is done; a copy that is never made leaves the prior issue's released file served, as before.
+      if (supersedeOnly && (r.superseded_ids || []).includes(supersedeOnly.id)) {
+        const { data: queued } = await tdb("drawing_render_jobs").insert({
+          mode: "release", drawing_id, revision_id: rev.id, issue: rev.revision, status: "requested",
+          component_id: null, created_drawing: false,
+          requested_by: session.uid || null, requested_at: new Date().toISOString(), steps: newRenderSteps("release"),
+          params: { supersede_only: true, prior_revision_id: supersedeOnly.id },
+        }).select("id").maybeSingle();
+        supersedeJob = queued?.id ?? null;
       }
     } else {
       // Three states (§5.1): draft → released is the one hand move, so every
@@ -9099,7 +9316,8 @@ Deno.serve(async (req) => {
           `Drawing released: ${drawing.drawing_number} ${drawing.title} Issue ${rev.revision}`, { bump: false })
       : { audited: 0, bumped: [] };
 
-    return json({ ok: true, status, revision: rev.revision, revision_id: rev.id, superseded, ...audit });
+    return json({ ok: true, status, revision: rev.revision, revision_id: rev.id, superseded,
+      ...(supersedeJob ? { superseded_copy_job_id: supersedeJob } : {}), ...audit });
   }
 
   if (action === "setDrawingSupplierVisibility") {
@@ -9127,12 +9345,17 @@ Deno.serve(async (req) => {
       return json(r);
     }
     const { data: revs } = await tdb("drawing_revisions")
-      .select("id, drawing_id, storage_path, file_name, status").eq("id", revision_id);
+      .select("id, drawing_id, storage_path, file_name, status, superseded_storage_path").eq("id", revision_id);
     const rev = (revs || [])[0];
     if (!rev) return json({ error: "Revision not found" }, 404);
-    const { data: signed, error } = await db.storage.from(DOC_BUCKET).createSignedUrl(rev.storage_path, 60 * 60);
+    // Step 3: a superseded issue that has its stamped SUPERSEDED copy is served that copy (Rushroom only;
+    // a supplier is served released issues only). Its released file is never rewritten.
+    const superseded = rev.status === "superseded" && rev.superseded_storage_path;
+    const path = superseded ? rev.superseded_storage_path : rev.storage_path;
+    const fileName = superseded ? String(rev.file_name || "drawing.pdf").replace(/(\.pdf)?$/i, " SUPERSEDED.pdf") : rev.file_name;
+    const { data: signed, error } = await db.storage.from(DOC_BUCKET).createSignedUrl(path, 60 * 60);
     if (error) return json({ error: error.message }, 500);
-    return json({ url: signed?.signedUrl, file_name: rev.file_name, expires_in: 60 * 60 });
+    return json({ url: signed?.signedUrl, file_name: fileName, expires_in: 60 * 60 });
   }
 
 
@@ -9994,6 +10217,40 @@ Deno.serve(async (req) => {
       if (tpl?.type_changed) specWarnings.push("type_changed");
       specFacts.template_effect = tpl ? { state: tpl.state, effect: tpl.effect, target: tpl.target ? { label: tpl.target.label, version: tpl.target.version } : null } : null;
     } catch { /* the spec facts never block a release */ }
+    // Step 3: how this release will be made ("job": a release job stamps Approved onto the issue's clean PDF;
+    // "flip": today's row flip, for hand uploads and issues rendered before step 3) and what the paper prints.
+    const stampOut: Record<string, unknown> = { stamp: "flip", printed: null, stamp_facts_changed: [] };
+    let approverRefusal: string | null = null;
+    try {
+      const { data: pin } = await tdb("drawing_revisions").select("id, render_job_id").eq("id", rev.id).maybeSingle();
+      const { data: renderJob } = pin?.render_job_id
+        ? await tdb("drawing_render_jobs").select("id, status, result, component_id").eq("id", pin.render_job_id).maybeSingle()
+        : { data: null };
+      const prior = deriveObject(revisions.filter((r: any) => r.status === "released" && r.id !== rev.id)).current ?? null;
+      const plan = releasePlan({ rev: { ...rev, render_job_id: pin?.render_job_id ?? null }, renderJob, prior });
+      if (plan.plan === "job") {
+        const frozen = renderJob.result.stamp;
+        const { data: who } = session.uid ? await db.from("users").select("id, name, email").eq("id", session.uid).maybeSingle() : { data: null };
+        const approved = approvedLine(who, new Date().toISOString());
+        if ("error" in approved) approverRefusal = approved.error;
+        stampOut.stamp = "job";
+        stampOut.printed = {
+          article: frozen.article ?? null, hand: frozen.hand ?? null, twin: frozen.twin ?? null,
+          hand_line: handLine(frozen.hand, frozen.twin), why: frozen.why ?? null, why_more: Number(frozen.why_more) || 0,
+          approved: "error" in approved ? null : approved,
+        };
+        // The facts as they stand now: the part's number, the drawing's hand and twin.
+        const [{ data: comp }, { data: hd }] = await Promise.all([
+          renderJob.component_id ? tdb("bom_components").select("id, part_number").eq("id", renderJob.component_id).maybeSingle() : Promise.resolve({ data: null }),
+          tdb("drawings").select("id, hand, twin_drawing_id").eq("id", drawing.id).maybeSingle(),
+        ]);
+        const now = stampFactsNow(comp, hd, await loadTwin(tdb, hd));
+        const changed = stampFactsChanged(frozen, now);
+        stampOut.stamp_facts_changed = changed;
+        if (changed.length) (specFacts.warnings as string[]).push("stamp_facts_changed");
+      }
+    } catch { /* the stamp facts never block a release */ }
+    const verdictNow = verdict(revisions, rev);
     return json({
       kind, word,
       object: {
@@ -10001,10 +10258,11 @@ Deno.serve(async (req) => {
         drawing_number: drawing.drawing_number, title: drawing.title ?? null,
       },
       ...specFacts,
+      ...stampOut,
       revision: revisionOut(rev, rev.storage_path
         ? [{ format: extMatch ? extMatch[1].toLowerCase() : null, file_name: rev.file_name ?? null, sha8: null, fusion_version: null }]
         : []),
-      ...verdict(revisions, rev),
+      ...(verdictNow.can_release && approverRefusal ? { can_release: false, refusal: approverRefusal } : verdictNow),
       supersedes: supersedesOf(revisions, rev),
       related: { cad: cadDerived ? {
         current_revision: cadDerived.current?.revision ?? null, current_status: cadDerived.status,
@@ -10497,9 +10755,11 @@ Deno.serve(async (req) => {
         depicts = (links || []).length > 0;
       }
       if (!depicts) return json({ error: `Drawing ${drw.drawing_number} does not depict ${component.part_number}` }, 400);
-      const { data: openJobs } = await tdb("drawing_render_jobs").select("id, status")
+      const { data: openJobs } = await tdb("drawing_render_jobs").select("id, status, mode, issue")
         .eq("drawing_id", drw.id).in("status", ["requested", "running"]).limit(1);
       if ((openJobs || []).length) {
+        // Step 3: a release job stamps the current issue's file; nothing else is drawn on the drawing meanwhile.
+        if (openJobs![0].mode === "release") return json({ error: `Issue ${openJobs![0].issue} is being released`, job_id: openJobs![0].id }, 409);
         return json({ error: `A render is already ${openJobs![0].status} for drawing ${drw.drawing_number}`, job_id: openJobs![0].id }, 400);
       }
       drawing = drw;
@@ -10575,7 +10835,7 @@ Deno.serve(async (req) => {
       component_id, cad_model_revision_id: rev.id, cad_file_id: stepFile.id,
       drawing_id: drawing.id, created_drawing, spec, issue, status: "requested",
       mode, spec_version_id: specVersion.id, spec_patch_id, replaces_revision_id,
-      requested_by: session.uid || null, steps: newRenderSteps(),
+      requested_by: session.uid || null, steps: newRenderSteps(mode),
     }).select("*").maybeSingle();
     if (error) {
       // The partial unique index holds one-per-drawing when two requests arrive together.
@@ -10681,6 +10941,74 @@ Deno.serve(async (req) => {
     if (!claimed?.length || claimed[0].claimed_by !== agent) return json({ job: null });
     const job = claimed[0];
 
+    // Step 3: a release job draws nothing. It stamps the clean PDF of the issue's render with the facts frozen
+    // at render plus Approved, and SUPERSEDED onto a copy of the issue it replaces (contract §8.3).
+    if (job.mode === "release") {
+      const failRelease = async (reason: string) => {
+        await tdb("drawing_render_jobs").update(renderFailPatch(job.steps, reason, at)).eq("id", job.id).eq("status", "running");
+        return json({ job: null });
+      };
+      const params = job.params && typeof job.params === "object" ? job.params : {};
+      const { data: drawing } = await tdb("drawings").select("id, drawing_number").eq("id", job.drawing_id).maybeSingle();
+      // A flip that replaced a stamped issue: only the SUPERSEDED copy of that issue is stamped.
+      if (params.supersede_only === true) {
+        const { data: prior } = params.prior_revision_id
+          ? await tdb("drawing_revisions").select("id, revision, status, storage_path, pdf_sha256").eq("id", params.prior_revision_id).maybeSingle()
+          : { data: null };
+        if (!drawing || !prior || prior.status !== "superseded" || !/\.pdf$/i.test(String(prior.storage_path ?? ""))) {
+          return await failRelease("the superseded issue no longer has a file to mark");
+        }
+        const { data: priorSigned } = await db.storage.from(DOC_BUCKET).createSignedUrl(prior.storage_path, 3600);
+        if (!priorSigned?.signedUrl) return await failRelease(`Issue ${prior.revision}'s file could not be signed`);
+        const [out] = await withRenderJobContext(tdb, [job]);
+        return json({
+          job: {
+            ...out, mode: "release", supersede_only: true, job_id: job.id, drawing_id: job.drawing_id, revision_id: job.revision_id,
+            issue: job.issue, file_name: null, base: null, stamp: null,
+            supersede: {
+              revision_id: prior.id, issue: prior.revision, url: priorSigned.signedUrl,
+              sha256: prior.pdf_sha256 ? String(prior.pdf_sha256).trim().toLowerCase() : null,
+              file_name: `${drawing.drawing_number} Issue ${prior.revision} SUPERSEDED.pdf`,
+            },
+          },
+          templates: await templateList(tdb),
+        });
+      }
+      const { data: renderJob } = params.render_job_id
+        ? await tdb("drawing_render_jobs").select("id, result").eq("id", params.render_job_id).maybeSingle()
+        : { data: null };
+      const { data: rev } = await tdb("drawing_revisions").select("id, revision").eq("id", job.revision_id).maybeSingle();
+      const res = renderJob?.result || null;
+      if (!drawing || !rev) return await failRelease("the issue no longer exists");
+      if (!res?.stamp || !res?.artifacts?.pdf || !res?.pdf_clean_sha256) return await failRelease("the issue's render kept no clean PDF to stamp");
+      const { data: baseSigned } = await db.storage.from(DOC_BUCKET).createSignedUrl(res.artifacts.pdf, 3600);
+      if (!baseSigned?.signedUrl) return await failRelease("the issue's clean PDF could not be signed");
+      let supersede: any = null;
+      if (params.prior_revision_id) {
+        const { data: prior } = await tdb("drawing_revisions").select("id, revision, storage_path, file_name, pdf_sha256").eq("id", params.prior_revision_id).maybeSingle();
+        if (prior?.storage_path && /\.pdf$/i.test(prior.storage_path)) {
+          const { data: priorSigned } = await db.storage.from(DOC_BUCKET).createSignedUrl(prior.storage_path, 3600);
+          if (!priorSigned?.signedUrl) return await failRelease(`Issue ${prior.revision}'s file could not be signed`);
+          supersede = {
+            revision_id: prior.id, issue: prior.revision, url: priorSigned.signedUrl,
+            sha256: prior.pdf_sha256 ? String(prior.pdf_sha256).trim().toLowerCase() : null,
+            file_name: `${drawing.drawing_number} Issue ${prior.revision} SUPERSEDED.pdf`,
+          };
+        }
+      }
+      const [out] = await withRenderJobContext(tdb, [job]);
+      return json({
+        job: {
+          ...out, mode: "release", job_id: job.id, drawing_id: job.drawing_id, revision_id: job.revision_id, issue: rev.revision,
+          file_name: `${drawing.drawing_number} Issue ${rev.revision}.pdf`,
+          base: { url: baseSigned.signedUrl, sha256: String(res.pdf_clean_sha256).toLowerCase() },
+          stamp: { ...res.stamp, status: "released", approved: params.approved ?? null },
+          supersede,
+        },
+        templates: await templateList(tdb),
+      });
+    }
+
     // Everything the worker needs: the STEP (signed, 1 h), its sha, and the
     // title-block facts. Loaded here, not stored on the job: the drawing's
     // title or the part's name may be corrected before the next render.
@@ -10764,6 +11092,8 @@ Deno.serve(async (req) => {
         step_file_name: stepFile.file_name,
         cad_sha256: stepFile.sha256 ?? null,
         title_block: titleBlock({ drawing, job, component, revision: rev, file: stepFile, at, template: template_line }),
+        // Step 3: the release facts the worker stamps beside the title block, frozen here (contract §3.2).
+        ...((job.mode || "issue") === "issue" || job.mode === "iterate" ? { stamp: await jobStampFacts(tdb, job, component) } : {}),
         spec: job.spec,
         mode: job.mode || "issue",
         drawing_id: job.drawing_id,
@@ -10997,6 +11327,84 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
+    // mode=release (DRAWING_CONTROLS §5 step 3, contract §8.3): the stamped files are uploaded under
+    // renders/<this job>/; the row flips to released now, with the request's time and person, and takes the
+    // released file. The issue it supersedes keeps its released file and gets the SUPERSEDED copy beside it.
+    if (job.mode === "release") {
+      const res = body.result && typeof body.result === "object" && !Array.isArray(body.result) ? body.result : {};
+      const params = job.params && typeof job.params === "object" ? job.params : {};
+      // supersede_only: the release flipped already; this job only brings the replaced issue's SUPERSEDED copy.
+      if (params.supersede_only === true) {
+        if (res.released != null) return await fail("a released file came back for a job that only marks the superseded issue");
+        const copy: any = releaseFile(res.superseded, job.drawing_id, job.id, "superseded");
+        if ("error" in copy) return await fail(copy.error);
+        const { data: prior } = await tdb("drawing_revisions").select("id, revision, status").eq("id", params.prior_revision_id ?? "").maybeSingle();
+        if (!prior || prior.status !== "superseded") return await fail("the issue to mark is no longer superseded");
+        await tdb("drawing_revisions").update({ superseded_storage_path: copy.storage_path, superseded_pdf_sha256: copy.sha256 }).eq("id", prior.id);
+        const steps = setRenderStep(job.steps, "register", "passed", `Issue ${prior.revision} SUPERSEDED · ${copy.file_name}`, at,
+          { superseded_revision_id: prior.id });
+        const { data: upd, error } = await tdb("drawing_render_jobs").update({
+          status: "done", finished_at: at, error: null, steps,
+          result: { mode: "release", supersede_only: true, released: null, superseded: copy, superseded_revision: prior.revision,
+                    drawset_version: res.drawset_version ?? null },
+        }).eq("id", job_id).eq("status", "running").select("*");
+        if (error) return json({ error: error.message }, 400);
+        if (!upd?.length) return json({ error: "Job is no longer running" }, 409);
+        const [out] = await withRenderJobContext(tdb, upd);
+        return json({ job: out });
+      }
+      const released: any = releaseFile(res.released, job.drawing_id, job.id, "released");
+      if ("error" in released) return await fail(released.error);
+      let superseded: any = null;
+      if (res.superseded != null) {
+        if (!params.prior_revision_id) return await fail("a superseded copy came back for a release that supersedes nothing");
+        superseded = releaseFile(res.superseded, job.drawing_id, job.id, "superseded");
+        if ("error" in superseded) return await fail(superseded.error);
+      }
+      const { data: drawing } = await tdb("drawings").select("id, drawing_number, title").eq("id", job.drawing_id).maybeSingle();
+      if (!drawing) return await fail("the drawing no longer exists");
+      const revisions = (await loadDrawingRevisions(tdb, [drawing.id]))[drawing.id] || [];
+      const row = revisions.find((r: any) => r.id === job.revision_id) || null;
+      const { data: pin } = row ? await tdb("drawing_revisions").select("id, render_job_id").eq("id", row.id).maybeSingle() : { data: null };
+      const guard: any = releaseFinishGuard({
+        row: row ? { ...row, render_job_id: pin?.render_job_id ?? null } : null,
+        currentId: deriveObject(revisions).current?.id ?? null, job,
+      });
+      if (guard.error) return await fail(guard.error);
+      let steps = setRenderStep(job.steps, "register", "running", null, at);
+      const by = job.requested_by ?? null;
+      const flip = await releaseRevisionRow(tdb, session, "drawing_revisions", "drawing", revisions, row, {
+        at: job.requested_at, by,
+        extra: { storage_path: released.storage_path, file_name: released.file_name, pdf_sha256: released.sha256 },
+      });
+      if ("error" in flip) return await fail(flip.error, steps);
+      if (superseded && (flip.superseded_ids || []).includes(params.prior_revision_id)) {
+        await tdb("drawing_revisions").update({
+          superseded_storage_path: superseded.storage_path, superseded_pdf_sha256: superseded.sha256,
+        }).eq("id", params.prior_revision_id);
+      }
+      await syncDrawingStatus(tdb, drawing.id, revisions);
+      const audit = await recordDrawingEvent(tdb, { ...session, uid: by ?? session.uid }, drawing.id, "drawing_released",
+        `Drawing released: ${drawing.drawing_number} ${drawing.title} Issue ${row.revision}`, { bump: false });
+      steps = setRenderStep(steps, "register", "passed", `Issue ${row.revision} released · ${released.file_name}`, at,
+        { drawing_revision_id: row.id, superseded: flip.superseded_revision ?? null });
+      const { data: upd, error } = await tdb("drawing_render_jobs").update({
+        status: "done", finished_at: at, error: null, steps,
+        result: {
+          mode: "release", drawing_revision_id: row.id, released, superseded,
+          superseded_revision: flip.superseded_revision ?? null, drawset_version: res.drawset_version ?? null,
+          // The worker could not mark the replaced issue (its file is not a PDF the stamp can read): the release
+          // stands, and that issue is served its released file, as before step 3.
+          superseded_error: superseded == null && params.prior_revision_id && typeof res.superseded_error === "string"
+            ? res.superseded_error.slice(0, 300) : null,
+        },
+      }).eq("id", job_id).eq("status", "running").select("*");
+      if (error) return json({ error: error.message }, 400);
+      if (!upd?.length) return json({ error: "Job is no longer running" }, 409);
+      const [out] = await withRenderJobContext(tdb, upd);
+      return json({ job: { ...out, ...audit } });
+    }
+
     // mode=preview (DRAWING_TEMPLATES phase 6, §5.3): one row of a put-forward
     // sandbox, drawn on what the drawing is on and on the candidate. No drawing,
     // revision, document, history or supplier row is touched. A failed verify
@@ -11050,6 +11458,10 @@ Deno.serve(async (req) => {
     const mode = job.mode === "iterate" ? "iterate" : "issue";
     const result = body.result && typeof body.result === "object" && !Array.isArray(body.result) ? body.result : {};
     const artifacts = normaliseRenderArtifacts(job, result.artifacts);
+    // Step 3: a worker or an engine from before the stamp reports no `stamp` step; it is closed as skipped,
+    // so no step stays pending on a done job.
+    const stampLeft = (steps: any[]) => normaliseRenderSteps(steps).find((x: any) => x.key === "stamp")?.status === "pending"
+      ? setRenderStep(steps, "stamp", "skipped", "not stamped", at) : steps;
     // mode=iterate has no docUploadUrl copy: the candidate PDF under renders/ is the file.
     const storage_path = String(body.storage_path ?? "").trim() || (mode === "iterate" ? artifacts.pdf ?? "" : "");
     const file_name = String(body.file_name ?? "").trim();
@@ -11115,7 +11527,7 @@ Deno.serve(async (req) => {
       tdb("cad_model_files").select("id, sha256").eq("id", job.cad_file_id).maybeSingle(),
     ]);
     if (!drawing) return await fail("the drawing no longer exists");
-    let steps = setRenderStep(job.steps, "register", "running", null, at);
+    let steps = setRenderStep(stampLeft(job.steps), "register", "running", null, at);
     // A STEP registered before shas were recorded gets the worker's: the
     // drawing's "made from" and the file now agree.
     if (stepFile && !stepFile.sha256 && renderedFrom) {
@@ -11147,6 +11559,8 @@ Deno.serve(async (req) => {
       notes: `Rendered from CAD Rev ${rev?.revision ?? "?"} by drawset`,
       source_cad_file_id: job.cad_file_id,
       source_sha256: renderedFrom ?? stepFile?.sha256 ?? null,
+      // The sha of the stored file: the stamped copy when the worker stamped, else the engine's PDF.
+      pdf_sha256: sha256,
     });
     if ("error" in r) return await fail(r.error, steps);
     // The pins (§3.4): which template version, which patch, which job, both
@@ -11865,8 +12279,15 @@ Deno.serve(async (req) => {
     if (job.status !== "done") return json({ error: `Job is ${job.status}; only a done job has a candidate` }, 409);
     if (!job.spec_patch_id || !job.replaces_revision_id || !job.drawing_id) return json({ error: "The job lost its patch, its target issue or its drawing" }, 409);
     const result = job.result || {};
-    const storage_path = String(result.artifacts?.pdf ?? result.storage_path ?? "").trim();
+    // Step 3: the draft takes the candidate's stamped copy (DRAFT and the facts) when the worker made one; the
+    // clean PDF stays the render's artefact, the one a release stamps.
+    const storage_path = String(result.artifacts?.pdf_draft ?? result.artifacts?.pdf ?? result.storage_path ?? "").trim();
     if (!storage_path) return json({ error: "The job has no candidate PDF" }, 409);
+    {
+      const { data: releasing } = await tdb("drawing_render_jobs").select("id, issue")
+        .eq("drawing_id", job.drawing_id).eq("mode", "release").in("status", ["requested", "running"]).limit(1);
+      if ((releasing || []).length) return json({ error: `Issue ${releasing![0].issue} is being released` }, 409);
+    }
     const { data: pr } = await tdb("drawing_spec_patches").select(SPEC_PATCH_FIELDS).eq("id", job.spec_patch_id).maybeSingle();
     if (!pr) return json({ error: "Patch not found" }, 404);
     if (pr.status !== "candidate") return json({ error: `Patch seq ${pr.seq} is ${pr.status}, not a candidate` }, 409);
@@ -11894,6 +12315,7 @@ Deno.serve(async (req) => {
         dimension_list_sha256: result.dimension_list_sha256 ?? null, geometry_sha256: result.geometry_sha256 ?? null,
       },
       reason: `patch seq ${pr.seq} (${pr.origin}) kept`,
+      pdf_sha256: result.sha256 ?? null,
     });
     if ("error" in r) {
       await tdb("drawing_spec_patches").update({ status: "candidate" }).eq("id", pr.id).eq("status", "accepted");

@@ -85,6 +85,24 @@ Mode preview (DRAWING_TEMPLATES.md §5.3; one row of a put-forward sandbox, the 
             dimensions, entities } } } }
   Nothing is registered: no drawing, no issue, no document.
 
+Release facts on paper (DRAWING_CONTROLS.md §5 step 3, title-block form 2):
+  stamp     modes issue and iterate, between verify and upload: when the poll carries `stamp` (the facts the
+            portal froze: article, hand, twin, why, why_more, url) and the sidecar says title_block_form 2,
+            drawstamp.py writes DRAFT, the facts, the QR and "dl <8 hex>" onto a COPY of the PDF
+            (<name>.draft.pdf). The stamped copy is the stored file (issue: docUploadUrl; iterate: storage_path);
+            the clean PDF stays artifacts.pdf and the copy is artifacts.pdf_draft. sha256 is the stored file's,
+            pdf_clean_sha256 the clean one's; the result carries title_block_form and stamp (what was stamped,
+            minus status). Otherwise the step is skipped with the reason and nothing changes.
+  release   a short job: download the issue's clean PDF (base.url, sha checked) and the superseded issue's file
+            (supersede.url) -> stamp released (the frozen facts plus Approved, no watermark) and SUPERSEDED onto a
+            copy of the prior file -> upload both under renders/<job>/ -> finishDrawingRender { job_id,
+            mode: "release", result: { released: { storage_path, sha256, file_name }, superseded: {…} | null,
+            superseded_error, drawset_version } }. The portal flips the revision row to released only then.
+            A prior file the stamp refuses (it cannot read it) does not stop the release: superseded is null and
+            superseded_error says why.
+            supersede_only (a hand upload or a form-1 issue released by a flip replaced a stamped issue): base and
+            stamp are null; only the SUPERSEDED copy is made and uploaded; result.released is null.
+
 Modes features and catch (DRAWING_TEMPLATES.md §3.9; a part type's template item, no drawing, no render):
   features  download (as above, sha checked) -> render = catch.py features STEP -> verify, upload skipped;
             finishDrawingRender { job_id, result: { mode, features_format, features, cad_sha256, drawset_version } }
@@ -145,10 +163,18 @@ DEFAULTS = {
 }
 
 STEPS = ("download", "render", "verify", "upload")   # claim and register are the portal's
+# an issue or iterate render stamps its release facts onto a copy of the PDF between verify and upload
+# (DRAWING_CONTROLS §5 step 3, drawstamp.py); sandbox, preview, features and catch keep STEPS
+STAMPED_STEPS = ("download", "render", "verify", "stamp", "upload")
+# release: no render, no verify (the portal skips both when it queues the job); stamp the issue's clean PDF
+RELEASE_STEPS = ("download", "stamp", "upload")
+STAMP_MODES = ("issue", "iterate")
+TITLE_BLOCK_FORM = 2            # the sidecar's title_block_form a stamp needs; absent = form 1, never stamped
+DRAWSTAMP_TIMEOUT_S = 120
 # features / catch: a template item's catch.py run, no render, no PDF, no upload (DRAWING_TEMPLATES.md §3.9, §10.3 item 13)
 TEMPLATE_MODES = ("features", "catch")
 # sandbox: a template item's render, no drawing (DRAWING_TEMPLATES.md §4); preview: one row of a put-forward sandbox (§5.3)
-MODES = ("issue", "iterate", "sandbox") + ("preview",) + TEMPLATE_MODES
+MODES = ("issue", "iterate", "sandbox") + ("preview",) + TEMPLATE_MODES + ("release",)
 TYPED_MODES = ("sandbox", "preview", "issue", "iterate")    # the modes that draw, and so may carry a type body
 SANDBOX_PDF = "sandbox.pdf"
 PREVIEW_PDF = "preview.pdf"     # a preview row's candidate; the current side uploads sheets and rows only, named before_*
@@ -552,9 +578,10 @@ def build_temp_spec(spec: dict, step_path: str, title_block: dict, cad_sha256: s
     return out
 
 
-# the engine files every render runs: drawset.py imports door_dwg.py (the drawing primitives) and house_style.py
-# (the Base's House style, which sets door_dwg's and drawset's globals), so an edit to either draws differently
-RENDER_FILES = ("drawset.py", "door_dwg.py", "house_style.py", "specs")
+# the engine files every render runs: drawset.py imports door_dwg.py (the drawing primitives), house_style.py
+# (the Base's House style, which sets door_dwg's and drawset's globals) and title_form.py (the title block's
+# cells), so an edit to any draws differently; drawstamp.py writes the release facts onto the drawn PDF
+RENDER_FILES = ("drawset.py", "door_dwg.py", "house_style.py", "specs", "title_form.py", "drawstamp.py")
 
 
 def drawset_version(cfg: dict, also: tuple = ()) -> str:
@@ -588,6 +615,76 @@ def count_pdf_pages(path: str) -> int:
         return len(re.findall(rb"/Type\s*/Page(?![s/\w])", data))
     except Exception:
         return 0
+
+
+# ----------------------------------------------------------------- the release stamp (DRAWING_CONTROLS §5 step 3)
+
+STAMP_KEYS = ("article", "hand", "twin", "why", "why_more", "url")      # the poll's frozen facts (contract §3.2)
+
+
+def stamp_json(job_stamp: dict, status: str, dl_sha8, approved=None) -> dict:
+    """The stamp.json drawstamp.py reads (contract §7.3): the poll's facts, the dimension list's first 8 hex from
+    the sidecar, the status and, for a released issue only, Approved."""
+    src = job_stamp if isinstance(job_stamp, dict) else {}
+    out = {"status": status, "approved": approved if status == "released" else None}
+    for k in STAMP_KEYS:
+        out[k] = src.get(k)
+    out["why_more"] = int(out.get("why_more") or 0)
+    out["dl_sha8"] = dl_sha8
+    return out
+
+
+def run_drawstamp(cfg: dict, in_pdf: str, out_pdf: str, stamp: dict, folder: str) -> dict:
+    """python drawstamp.py --in <pdf> --out <pdf> --stamp <stamp.json> in the drawset folder. The input is never
+    modified; the output is a new file. → the DRAWSTAMP answer ({pages, sha256, form, qr_version, font}).
+    A refusal (exit 4, DRAWSTAMP_FAILURE) fails the step with the stamp's own words."""
+    if not os.path.exists(os.path.join(cfg["drawset_dir"], "drawstamp.py")):
+        raise StepFailed("drawstamp.py not found in %s; update the drawset folder" % cfg["drawset_dir"])
+    stamp_path = os.path.join(folder, "stamp.%s.json" % stamp.get("status", "x"))
+    with open(stamp_path, "w", encoding="utf-8") as f:
+        json.dump(stamp, f, ensure_ascii=False)
+    cmd = [cfg["python"], "drawstamp.py", "--in", in_pdf, "--out", out_pdf, "--stamp", stamp_path]
+    log.info("%s (cwd %s)", " ".join(cmd), cfg["drawset_dir"])
+    try:
+        proc = subprocess.run(cmd, cwd=cfg["drawset_dir"], capture_output=True, text=True, timeout=DRAWSTAMP_TIMEOUT_S,
+                              start_new_session=True)
+    except subprocess.TimeoutExpired:
+        raise StepFailed("drawstamp did not finish within %d s" % DRAWSTAMP_TIMEOUT_S)
+    out = proc.stdout or ""
+    for line in out.splitlines():
+        if line.startswith("DRAWSTAMP_FAILURE "):
+            try:
+                failure = json.loads(line[len("DRAWSTAMP_FAILURE "):]).get("failure")
+            except ValueError:
+                failure = None
+            raise StepFailed(str(failure or "stamp: refused"))
+    if proc.returncode != 0:
+        raise StepFailed("drawstamp exit %d: %s" % (proc.returncode, _tail(proc.stderr or out)))
+    answer = None
+    for line in out.splitlines():
+        if line.startswith("DRAWSTAMP "):
+            try:
+                answer = json.loads(line[len("DRAWSTAMP "):])
+            except ValueError:
+                answer = None
+    if not isinstance(answer, dict) or not os.path.exists(out_pdf):
+        raise StepFailed("drawstamp wrote no stamped PDF: %s" % _tail(proc.stderr or out))
+    got = sha256_of(out_pdf)
+    if str(answer.get("sha256") or "").lower() != got:
+        raise StepFailed("the stamped PDF differs from what drawstamp reported")
+    return answer
+
+
+def download_file(url: str, path: str) -> tuple[str, int]:
+    """GET url to path; (sha256, bytes)."""
+    h = hashlib.sha256()
+    n = 0
+    with urllib.request.urlopen(urllib.request.Request(url), timeout=DOWNLOAD_TIMEOUT_S) as resp, open(path, "wb") as f:
+        for chunk in iter(lambda: resp.read(1024 * 1024), b""):
+            f.write(chunk)
+            h.update(chunk)
+            n += len(chunk)
+    return h.hexdigest(), n
 
 
 def _tail(text: str, n: int = 5) -> str:
@@ -789,6 +886,23 @@ def claim_refusal(job: dict, mode: str) -> str | None:
             return "%s takes no patch" % mode.capitalize()
     if mode == "features" and not _present(job.get("step_url")):
         return "Features needs a step_url"
+    if mode == "release":
+        sup = job.get("supersede")
+        if job.get("supersede_only") is True:
+            if not isinstance(sup, dict) or not _present(sup.get("url")) or not _present(sup.get("file_name")):
+                return "Release's superseded issue has no file"
+            return None
+        base = job.get("base")
+        if not isinstance(base, dict) or not _present(base.get("url")) or not _present(base.get("sha256")):
+            return "Release needs the issue's clean PDF"
+        stamp = job.get("stamp")
+        if not isinstance(stamp, dict) or stamp.get("status") != "released" or not isinstance(stamp.get("approved"), dict):
+            return "Release needs its stamp"
+        if not _present(job.get("file_name")):
+            return "Release needs a file name"
+        if sup is not None and (not isinstance(sup, dict) or not _present(sup.get("url")) or not _present(sup.get("file_name"))):
+            return "Release's superseded issue has no file"
+        return None
     if mode == "catch":
         raw = job.get("catch_input")
         if isinstance(raw, str):
@@ -850,6 +964,13 @@ def claim_line(job: dict, mode: str) -> str:
         return "job %s: claimed · mode preview · %s · template item %s · %s -> %s%s · from CAD Rev %s" % (
             short, part_label(job), item, side_words(job.get("before")), side_words(job.get("candidate")),
             " + patch" if _present(job.get("spec_patch")) else "", tb.get("cad_revision") or "?")
+    if mode == "release":
+        sup = job.get("supersede") if isinstance(job.get("supersede"), dict) else None
+        if job.get("supersede_only") is True:
+            return "job %s: claimed · mode release · Issue %s SUPERSEDED only" % (short, (sup or {}).get("issue") or "?")
+        return "job %s: claimed · mode release · %s · %s%s" % (
+            short, job.get("file_name") or "?", ((job.get("stamp") or {}).get("approved") or {}).get("name") or "?",
+            " · supersedes Issue %s" % sup.get("issue") if sup else "")
     number = str(tb.get("drawing_number") or "").strip()
     issue = str(tb.get("issue") or job.get("issue") or "").strip()
     return "job %s: claimed · mode %s · %s Issue %s · %s · spec %s%s%s · from CAD Rev %s" % (
@@ -1109,6 +1230,8 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
             raise StepFailed("sidecar STEP sha differs from the registry")
         st["dimension_list_sha256"] = dl
         st["geometry_sha256"] = str(src.get("geometry_sha256") or "")
+        # the title-block form the engine drew (step 3): 2 has the Approved, Article no. and Hand cells a stamp fills
+        st["title_block_form"] = src.get("title_block_form")
         st["product_id"] = steps[0].get("product_id")
         # the artefacts (local paths) and the unmatched overrides, from the summary when it has them
         st["local_artifacts"] = local_artifacts(summary, st["pdf_path"], st["temp_spec"]["set_name"], st.get("png_dir") or "")
@@ -1145,6 +1268,30 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         return ("PASS · dimension list %s · geometry %s · STEP %s · %d PNG%s" % (
             dl[:8], (st["geometry_sha256"] or "—")[:8], shas[0][:8], len(st["local_artifacts"]["pngs"]), unmatched), data)
 
+    def step_stamp():
+        """Step 3: the release facts onto a COPY of the drawn PDF (drawstamp.py), status draft: DRAFT, Article no.,
+        Hand, the why, the QR and the dimension list's hash. Skipped, with the reason, when the poll carries no
+        facts (a portal from before step 3) or the engine drew title-block form 1 (an engine from before it)."""
+        js = job.get("stamp")
+        if not isinstance(js, dict):
+            st["stamp_skip"] = "not stamped: the portal sent no release facts"
+            return st["stamp_skip"], None
+        form = st.get("title_block_form")
+        if form != TITLE_BLOCK_FORM:
+            st["stamp_skip"] = "not stamped: the engine drew title-block form %s" % (form or 1)
+            return st["stamp_skip"], None
+        stamp = stamp_json(js, "draft", st["dimension_list_sha256"][:8])
+        base = os.path.splitext(os.path.basename(st["pdf_path"]))[0]
+        out = os.path.join(os.path.dirname(st["pdf_path"]), base + ".draft.pdf")
+        t0 = time.time()
+        answer = run_drawstamp(cfg, st["pdf_path"], out, stamp, tmp)
+        st["draft_pdf"] = out
+        st["stamped"] = {k: v for k, v in stamp.items() if k != "status"}
+        return ("DRAFT · %d page%s · dl %s · %.1f s" % (int(answer.get("pages") or 0), "" if answer.get("pages") == 1 else "s",
+                                                       stamp["dl_sha8"], time.time() - t0),
+                {"sha256": answer.get("sha256"), "pages": answer.get("pages"), "form": answer.get("form"),
+                 "qr_version": answer.get("qr_version"), "status": "draft"})
+
     def upload_artifact(file_name: str, path: str, content_type: str) -> str:
         """One render artefact into drawings/<drawing_id>/renders/<job_id>/<file_name> (sandbox:
         drawing-templates/items/<item>/renders/<job_id>/, the portal picks the prefix); the storage path."""
@@ -1162,15 +1309,20 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         # sandbox: a reference render, no issue; never docUploadUrl
         file_name = SANDBOX_PDF if mode == "sandbox" else "%s Issue %s.pdf" % (number, issue)
         st["file_name"] = file_name
-        st["pdf_sha256"] = sha256_of(st["pdf_path"])
-        size = os.path.getsize(st["pdf_path"])
+        # step 3: the stored file is the stamped copy when there is one; the clean PDF stays the render's artefact
+        stored = st.get("draft_pdf") or st["pdf_path"]
+        st["pdf_clean_sha256"] = sha256_of(st["pdf_path"])
+        st["pdf_sha256"] = sha256_of(stored)
+        size = os.path.getsize(stored)
         data = {"file_name": file_name, "bytes": size, "sha256": st["pdf_sha256"], "mode": mode}
+        if st.get("draft_pdf"):
+            data["pdf_clean_sha256"] = st["pdf_clean_sha256"]
         if mode == "issue":
             # the revision's file, as today: docUploadUrl path = drawing_revisions.storage_path
             r = portal.call("docUploadUrl", fileName=file_name)
             if not r.get("signedUrl") or not r.get("path"):
                 raise StepFailed("docUploadUrl answered without signedUrl/path")
-            put_file(r["signedUrl"], st["pdf_path"], "application/pdf")
+            put_file(r["signedUrl"], stored, "application/pdf")
             st["storage_path"] = r["path"]
             data["storage_path"] = r["path"]
         if legacy_portal:
@@ -1186,12 +1338,15 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
             art["pngs"].append(upload_artifact(os.path.basename(p), p, "image/png"))
         art["dimensions"] = upload_artifact("dimensions.json", local["dimensions"], "application/json")
         art["entities"] = upload_artifact("entities.json", local["entities"], "application/json")
+        if st.get("draft_pdf"):
+            # the stamped copy beside the clean one: Keep moves it onto the draft (iterate); a release stamps the clean
+            art["pdf_draft"] = upload_artifact("%s Issue %s.draft.pdf" % (number, issue), st["draft_pdf"], "application/pdf")
         st["artifacts"] = art
         if mode in ("iterate", "sandbox"):
             # iterate: a candidate, the renders/ PDF is the file Keep (acceptDrawingIteration) moves onto the draft;
             # sandbox: the artefact PDF is the only copy (drawing-templates/items/<item>/renders/<job>/)
-            st["storage_path"] = art["pdf"]
-            data["storage_path"] = art["pdf"]
+            st["storage_path"] = art.get("pdf_draft") or art["pdf"]
+            data["storage_path"] = st["storage_path"]
         data["artifacts"] = art
         return ("%s · %d bytes · %s · %d PNGs + sidecars under renders/%s" % (file_name, size, st["pdf_sha256"][:8], len(art["pngs"]), short),
                 data)
@@ -1596,7 +1751,121 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
         return fin
 
-    bodies = {"download": step_download, "render": step_render, "verify": step_verify, "upload": step_upload}
+    # ---- release: stamp Approved onto the issue's clean PDF, SUPERSEDED onto the issue it replaces (step 3) ----
+    def run_release_job() -> dict:
+        """download (the clean PDF of the issue's render, sha checked; the superseded issue's file) -> stamp
+        (released: the facts frozen at render plus Approved, no watermark; superseded: SUPERSEDED on a copy) ->
+        upload (both under renders/<this job>/) -> finishDrawingRender { job_id, mode: release, result }.
+        Nothing is drawn: render and verify are skipped by the portal when it queues the job."""
+        only = job.get("supersede_only") is True
+        base = job.get("base")
+        sup = job.get("supersede") if isinstance(job.get("supersede"), dict) else None
+        file_name = None if only else os.path.basename(str(job.get("file_name")))
+        out_dir = os.path.join(tmp, "out")
+        os.makedirs(out_dir, exist_ok=True)
+
+        def rel_download():
+            data = {}
+            got, n = None, 0
+            if not only:
+                path = os.path.join(tmp, "clean.pdf")
+                try:
+                    got, n = download_file(str(base["url"]), path)
+                except (urllib.error.URLError, OSError) as exc:
+                    raise StepFailed("the issue's clean PDF could not be downloaded: %s" % getattr(exc, "reason", exc))
+                if got != str(base.get("sha256") or "").strip().lower():
+                    raise StepFailed("the issue's clean PDF differs from its render")
+                st["base_pdf"] = path
+                data = {"sha256": got, "bytes": n}
+            if sup:
+                ppath = os.path.join(tmp, "superseded.pdf")
+                try:
+                    got2, n2 = download_file(str(sup["url"]), ppath)
+                except (urllib.error.URLError, OSError) as exc:
+                    raise StepFailed("the superseded issue's file could not be downloaded: %s" % getattr(exc, "reason", exc))
+                want = str(sup.get("sha256") or "").strip().lower()
+                if want and got2 != want:
+                    raise StepFailed("the superseded issue's file differs from its record")
+                st["prior_pdf"] = ppath
+                data["superseded_sha256"] = got2
+            if only:
+                return ("Issue %s's file %s · %d bytes" % (sup.get("issue"), data["superseded_sha256"][:8], n2), data)
+            return ("clean PDF %s · %d bytes%s" % (got[:8], n, " · Issue %s's file" % sup.get("issue") if sup else ""), data)
+
+        def rel_stamp():
+            data, words = {}, []
+            if not only:
+                js = job["stamp"]
+                stamp = stamp_json(js, "released", js.get("dl_sha8"), js.get("approved"))
+                st["released_pdf"] = os.path.join(out_dir, file_name)
+                answer = run_drawstamp(cfg, st["base_pdf"], st["released_pdf"], stamp, tmp)
+                data = {"sha256": answer.get("sha256"), "pages": answer.get("pages"), "status": "released"}
+                words.append("Approved %s, %s" % (stamp["approved"].get("name"), stamp["approved"].get("date")))
+            if sup:
+                st["superseded_pdf"] = os.path.join(out_dir, os.path.basename(str(sup["file_name"])))
+                try:
+                    answer2 = run_drawstamp(cfg, st["prior_pdf"], st["superseded_pdf"], {"status": "superseded"}, tmp)
+                except StepFailed as exc:
+                    # The replaced issue's own file (a hand upload) is one the stamp cannot read: the release is not
+                    # held for it. That issue keeps being served its released file, as before step 3.
+                    if only:
+                        raise
+                    st["superseded_pdf"] = None
+                    st["superseded_error"] = str(exc)[:300]
+                    data["superseded_error"] = st["superseded_error"]
+                    words.append("Issue %s not marked SUPERSEDED: %s" % (sup.get("issue"), st["superseded_error"]))
+                else:
+                    data["superseded_sha256"] = answer2.get("sha256")
+                    words.append("Issue %s SUPERSEDED" % sup.get("issue"))
+            return " · ".join(words), data
+
+        def rel_upload():
+            up = {"released": None, "superseded": None}
+            if not only:
+                up["released"] = {"storage_path": upload_artifact(file_name, st["released_pdf"], "application/pdf"),
+                                  "sha256": sha256_of(st["released_pdf"]), "file_name": file_name}
+            if sup and st.get("superseded_pdf"):
+                name = os.path.basename(st["superseded_pdf"])
+                up["superseded"] = {"storage_path": upload_artifact(name, st["superseded_pdf"], "application/pdf"),
+                                    "sha256": sha256_of(st["superseded_pdf"]), "file_name": name}
+            st["release_files"] = up
+            names = [f["file_name"] for f in (up["released"], up["superseded"]) if f]
+            first = up["released"] or up["superseded"]
+            return ("%s under renders/%s" % (" + ".join(names), short),
+                    {"storage_path": first["storage_path"], "sha256": first["sha256"]})
+
+        plan = {"download": rel_download, "stamp": rel_stamp, "upload": rel_upload}
+        for key in RELEASE_STEPS:
+            report(key, "running")
+            t0 = time.time()
+            try:
+                detail, data = plan[key]()
+            except (StepFailed, JobClosed, KeyboardInterrupt):
+                raise
+            except Exception:
+                tb_text = traceback.format_exc()
+                log.error("job %s: %s raised\n%s", short, key, tb_text)
+                raise StepFailed(tb_text.strip().splitlines()[-1][:300])
+            report(key, "passed", detail, data)
+            log.info("job %s: %s passed in %.1f s — %s", short, key, time.time() - t0, detail)
+        result = {"released": st["release_files"]["released"], "superseded": st["release_files"]["superseded"],
+                  "drawset_version": drawset_version(cfg)}
+        if st.get("superseded_error"):
+            result["superseded_error"] = st["superseded_error"]
+        fin = portal.call("finishDrawingRender", job_id=job_id, mode="release", result=result)
+        j = fin.get("job") if isinstance(fin, dict) else None
+        if j and j.get("status") != "done":
+            log.error("job %s: the portal did not accept the release — %s; files kept in %s", short, j.get("error") or j.get("status"), tmp)
+            return fin
+        if only:
+            log.info("job %s: done — Issue %s SUPERSEDED copy", short, sup.get("issue"))
+        else:
+            log.info("job %s: done — %s released%s", short, file_name, " · Issue %s superseded" % sup.get("issue") if sup else "")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return fin
+
+    bodies = {"download": step_download, "render": step_render, "verify": step_verify, "stamp": step_stamp,
+              "upload": step_upload}
 
     def finish_error(error: str) -> None:
         try:
@@ -1638,7 +1907,9 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
             return run_template_job()
         if mode == "preview":
             return run_preview_job()
-        for key in STEPS:
+        if mode == "release":
+            return run_release_job()
+        for key in (STAMPED_STEPS if mode in STAMP_MODES else STEPS):
             report(key, "running")
             t0 = time.time()
             try:
@@ -1650,6 +1921,11 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
                 log.error("job %s: %s raised\n%s", short, key, tb_text)
                 raise StepFailed(tb_text.strip().splitlines()[-1][:300])
             detail, data = out if isinstance(out, tuple) else (out, None)
+            if key == "stamp" and st.get("stamp_skip"):
+                # a portal or an engine from before step 3: the issue keeps the engine's PDF, unstamped
+                report(key, "skipped", detail)
+                log.info("job %s: stamp skipped — %s", short, detail)
+                continue
             if key == "render" and st.get("named_failure"):
                 # sandbox: the engine refused by name before any sheet; that is the result
                 report(key, "failed", detail, data)
@@ -1694,6 +1970,11 @@ def run_job(job: dict, portal: Portal, cfg: dict) -> dict:
                     result[k] = st["summary"][k]
         if st.get("artifacts"):
             result["artifacts"] = st["artifacts"]
+        # step 3: exactly what was stamped (minus status), the form it was stamped on and the clean PDF's sha
+        if st.get("stamped"):
+            result["title_block_form"] = TITLE_BLOCK_FORM
+            result["stamp"] = st["stamped"]
+            result["pdf_clean_sha256"] = st["pdf_clean_sha256"]
         # the STEP sha this render was made from, inside result as well as the
         # top-level source_sha256: Keep pins it on the draft from the job's result
         if st.get("want_sha"):

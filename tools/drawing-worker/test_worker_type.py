@@ -26,7 +26,8 @@ sys.path.insert(0, HERE)
 import worker  # noqa: E402
 from test_worker_sandbox import FakePortal  # noqa: E402
 
-DRAWSET = worker.DEFAULTS["drawset_dir"]
+# the engine folder: VALCYRA_DRAWSET_DIR when set (a scratch engine under test), else the live one
+DRAWSET = os.environ.get("VALCYRA_DRAWSET_DIR") or worker.DEFAULTS["drawset_dir"]
 VENV = worker.DEFAULTS["python"]
 BASE_SPEC = os.path.join(DRAWSET, "specs", "flat_panel.yaml")
 SEED = os.path.join(DRAWSET, "proofs", "types", "side_panel_seed.json")

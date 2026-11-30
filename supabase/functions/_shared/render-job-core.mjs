@@ -14,7 +14,7 @@
  * lists have different owners (the add-in, the drawing worker).
  */
 
-import { diffDimensionLists, describeDiffHead, describeRowKind, movedRows, liveHead as chainLiveHead } from "./drawing-spec-core.mjs";
+import { diffDimensionLists, describeDiffHead, describeRowKind, movedRows, liveHead as chainLiveHead, overlapEntries } from "./drawing-spec-core.mjs";
 import { ruleEffects, shadowedBy, effectWords } from "./template-rules-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -377,6 +377,20 @@ const NOT_DRAWN_WORDS = Object.freeze({
 export const SUMMARY_MAX_RULES = 60;
 export const SUMMARY_MAX_LINES = 40;
 export const SUMMARY_MAX_TEXT = 300;
+
+/** The overlaps an issue or iterate render keeps on its job (DRAWING_CONTROLS §5 step 7): the engine's
+ *  text_overlaps deduped on the exact (sheet, a, b), at most SUMMARY_MAX_LINES, a and b at most
+ *  SUMMARY_MAX_TEXT; n = the engine's text_overlaps_n when it is a whole number, else the list's length.
+ *  → null when the result has no list: absent means "not checked", never [] ("checked, none"). */
+export function boundTextOverlaps(result) {
+  const raw = plainObj(result) ? result.text_overlaps : undefined;
+  if (!Array.isArray(raw)) return null;
+  const list = overlapEntries(raw).slice(0, SUMMARY_MAX_LINES)
+    .map((o) => ({ sheet: o.sheet, a: o.a.slice(0, SUMMARY_MAX_TEXT), b: o.b.slice(0, SUMMARY_MAX_TEXT) }));
+  const nRaw = result.text_overlaps_n;
+  const n = typeof nRaw === "number" && Number.isInteger(nRaw) && nRaw >= 0 ? nRaw : raw.length;
+  return { list, n };
+}
 
 /** The short form of a sandbox render's result the item stores (the engine's
  *  full `rules`, with places, taken and pairs, stays on the job's result).

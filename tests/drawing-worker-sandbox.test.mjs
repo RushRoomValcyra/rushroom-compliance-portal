@@ -116,7 +116,8 @@ test("exit 4 is a result in mode sandbox only; the engine's echo of the type fin
   const drive = w.slice(w.indexOf("# ---- drive"));
   assert.match(drive, /if key == "render" and st\.get\("named_failure"\):\s*\n(?:\s*#.*\n)*\s*report\(key, "failed", detail, data\)\s*\n\s*report\("verify", "skipped", "nothing was drawn"\)\s*\n\s*report\("upload", "skipped", "nothing was drawn"\)/);
   assert.match(drive, /for k in RULE_SUMMARY_KEYS:/);
-  for (const k of ["rules", "base_default", "rule_findings", "overlaps", "lost_partners", "not_drawn_yet", "edges", "layout", "bands_moved", "rule_rows", "shall_be", "misprints"]) {
+  // Step 7: text_overlaps and its count travel on every render (DRAWING_CONTROLS §5 step 7).
+  for (const k of ["rules", "base_default", "rule_findings", "overlaps", "lost_partners", "not_drawn_yet", "edges", "layout", "bands_moved", "rule_rows", "shall_be", "misprints", "text_overlaps", "text_overlaps_n"]) {
     assert.match(w.slice(w.indexOf("RULE_SUMMARY_KEYS = ("), w.indexOf("PART_NUMBER = ")), new RegExp(`"${k}"`), `the finish result lacks ${k}`);
   }
 });

@@ -19615,6 +19615,24 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("div", { class: "dr-patch-lines" }, list.map((u) => (u.typeRule ? typeRuleLine(u) : unmatchedLine(u, patchErr)))),
       );
     }
+    // ---- Overlaps (Drawing Controls step 7): on a draft whose Release would be
+    // refused for its layout, the same words the refusal carries (the server's
+    // layoutGate, getDrawingSpec.release_layout). A Draft is never refused.
+    const overlapSlot = el("div", {});
+    const OVERLAP_STATES = ["overlaps", "unchecked", "unreadable", "gone"];
+    function paintOverlaps() {
+      const g = spec?.release_layout || null;
+      if (!g || !OVERLAP_STATES.includes(g.state)) { setChildren(overlapSlot); return; }
+      const lines = g.state === "overlaps" ? (Array.isArray(g.lines) ? g.lines : []) : [g.refusal || ""];
+      const more = g.state === "overlaps" ? Number(g.more) || 0 : 0;
+      setChildren(overlapSlot,
+        el("h4", { class: "drawing-rail-h is-warn" }, g.state === "overlaps" ? `Overlaps (${lines.length + more})` : "Overlaps"),
+        el("div", { class: "dr-patch-lines" }, [
+          ...lines.map((l) => el("div", { class: "dr-patch-line" }, el("span", { class: "is-warn" }, l))),
+          more > 0 ? el("div", { class: "dr-patch-line" }, el("span", { class: "is-warn" }, `+${more} more`)) : null,
+        ].filter(Boolean)),
+      );
+    }
     // ---- Patch (n): one line per difference between the latest snapshot and
     // the accepted one (whatever the latest row's status: it is what the next
     // Apply builds on and the next Render sends), × where ops put it back
@@ -19871,6 +19889,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       }
       const verify = drVerifyLines(result);
       const unmatched = drUnmatched(result);
+      // Step 7: the candidate's overlaps, in the words Release would refuse with (none shown when unchecked).
+      const ov = specCore()?.textOverlapLines ? specCore().textOverlapLines(result) : { checked: false, lines: [], more: 0 };
+      const overlapLines = ov.checked ? ov.lines : [];
       const stripErr = el("div", { class: "dr-error", style: "display:none" });
       const busy = (b, on) => { for (const x of b) x.disabled = on; };
       const finish = async (action, buttons, btn) => {
@@ -19912,12 +19933,17 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           : null,
         unmatched.length ? el("div", { class: "is-warn" }, `Unmatched overrides (${unmatched.length})`) : null,
         unmatched.length ? el("div", { class: "dr-patch-lines" }, unmatched.map((u) => unmatchedLine(u, stripErr))) : null,
+        overlapLines.length ? el("div", { class: "is-warn" }, `Overlaps (${overlapLines.length + ov.more})`) : null,
+        overlapLines.length ? el("div", { class: "dr-patch-lines" }, [
+          ...overlapLines.map((l) => el("div", { class: "dr-patch-line" }, el("span", { class: "is-warn" }, l))),
+          ov.more > 0 ? el("div", { class: "dr-patch-line" }, el("span", { class: "is-warn" }, `+${ov.more} more`)) : null,
+        ].filter(Boolean)) : null,
         el("div", { class: "dr-strip-actions" }, buttons),
         stripErr,
       );
     }
 
-    paintUnmatched(); paintPatch(); paintSpec(); paintPrompt();
+    paintUnmatched(); paintOverlaps(); paintPatch(); paintSpec(); paintPrompt();
     // After a 409 repaint: the interrupted form again with its values and the
     // text in red; without a form (×, Revert) the text under the Patch lines.
     const again = _drSurfaceReopen.get(drawing.id);
@@ -19937,7 +19963,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       else if (!("ask" in again)) setMsg(patchErr, again.error, "error");
     }
     return {
-      nodes: [...dimsNodes, unmatchedSlot, patchSlot, specSlot],
+      nodes: [...dimsNodes, unmatchedSlot, overlapSlot, patchSlot, specSlot],
       fromCadButton,
       setCadRev(rev) { state.cadRev = rev || null; syncRender(); },
       setLive(on) { state.live = !!on; syncRender(); },

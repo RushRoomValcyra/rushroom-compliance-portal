@@ -38,7 +38,7 @@ import { orderingAddressMissing, supplierForOperations, supplierForTypedName, su
 import { articleOf, canBeEligibleType, expandAssemblyInputs, preAssemblyEligibility } from "../_shared/assembly-inputs-core.mjs";
 import { sidePanelRole } from "../_shared/side-panel-role-core.mjs";
 import {
-  approvedLine, checkLine, handLine, issueWhy, releaseFile, releaseFinishGuard, releasePlan, stampFacts, stampFactsChanged,
+  approvedLine, checkLine, handLine, issueWhy, layoutGate, releaseFile, releaseFinishGuard, releasePlan, stampFacts, stampFactsChanged,
   whyChain,
 } from "../_shared/release-stamp-core.mjs";
 import {
@@ -62,7 +62,7 @@ import {
   pickPreviewItem, previewFinishCheck, normalisePreviewArtifacts, previewSummary, previewCounts, coverageOf, coverageWords,
   previewedWords, saveConfirmReasons, confirmReasonWords, rulesTakingNothing, saveChecks, nextVersionNumber, baseRegistration,
   versionOriginWords, proofSummaryLine, orphanItemPatch, PREVIEW_ASK_ABOVE, PREVIEW_TITLE, PREVIEW_OLD_WORKER_ERROR, BASE_CLOSED_REASON, TYPE_CLOSED_REASON, registrationBaseGuard,
-  templateScopeGate, rebaseTarget, drawingTemplateState, drawingScopeGate,
+  templateScopeGate, rebaseTarget, drawingTemplateState, drawingScopeGate, boundTextOverlaps,
 } from "../_shared/render-job-core.mjs";
 import {
   applyRuleOps, describeRuleOps, describeEdges, emptyRuleBody, normaliseRuleBody, DEFAULT_EDGES, RULE_ID,
@@ -75,7 +75,7 @@ import {
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys, ownSettingsCount,
-  viewContext, contextRefusal, inertInPatch, inertOp,
+  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS,
 } from "../_shared/drawing-spec-core.mjs";
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
@@ -1224,7 +1224,9 @@ async function insertDrawingRevision(
   tdb: any, session: any, drawing: any,
   opts: { revision?: string; storage_path: string; file_name: string; notes?: string | null;
           source_cad_file_id?: string | null; source_sha256?: string | null;
-          supplier_revision?: string | null; supplier_file_name?: string | null; pdf_sha256?: string | null },
+          supplier_revision?: string | null; supplier_file_name?: string | null; pdf_sha256?: string | null;
+          pins?: { spec_version_id?: string | null; spec_patch_id?: string | null; render_job_id?: string | null;
+                   dimension_list_sha256?: string | null; geometry_sha256?: string | null } },
 ): Promise<{ id: string; revision: string; audit: { audited: number; bumped: string[] } } | { error: string; status: number }> {
   const drawing_id = String(drawing.id);
   const existing = (await loadDrawingRevisions(tdb, [drawing_id]))[drawing_id] || [];
@@ -1250,6 +1252,13 @@ async function insertDrawingRevision(
     supplier_file_name: opts.supplier_file_name ? String(opts.supplier_file_name).slice(0, 500) : null,
     // Step 3: the sha of the stored file (a rendered issue's stamped PDF); a hand upload sends none.
     ...(opts.pdf_sha256 && /^[0-9a-f]{64}$/i.test(String(opts.pdf_sha256)) ? { pdf_sha256: String(opts.pdf_sha256).toLowerCase() } : {}),
+    // A rendered issue's pins (§3.4) go in with the row, never after it: the row is current from this insert on,
+    // and a Release asked for before a later write would read an engine-drawn issue as a hand upload (step 7).
+    ...(opts.pins ? {
+      spec_version_id: opts.pins.spec_version_id ?? null, spec_patch_id: opts.pins.spec_patch_id ?? null,
+      render_job_id: opts.pins.render_job_id ?? null,
+      dimension_list_sha256: opts.pins.dimension_list_sha256 ?? null, geometry_sha256: opts.pins.geometry_sha256 ?? null,
+    } : {}),
     created_by: session.uid || null,
   }).select("id").maybeSingle();
   if (error) {
@@ -1571,6 +1580,23 @@ async function currentIssueRenderJob(tdb: any, drawing: any): Promise<any | null
   const { data: jobs } = await tdb("drawing_render_jobs").select("*").eq("drawing_id", drawing.id).eq("status", "done")
     .eq("mode", "issue").eq("issue", rev.revision).order("finished_at", { ascending: false }).limit(1);
   return (jobs || [])[0] || null;
+}
+
+/** Overlaps at Release (DRAWING_CONTROLS §5 step 7): the revision's pins and the render its render_job_id
+ *  names (never currentIssueRenderJob's fallback by letter), judged by layoutGate. A read that throws is
+ *  "cannot be read", never a pass. → layoutGate's answer. */
+async function releaseLayoutGate(tdb: any, revisionId: string, letter: string | null): Promise<any> {
+  try {
+    const { data: pin } = await tdb("drawing_revisions")
+      .select("id, revision, render_job_id, dimension_list_sha256, geometry_sha256, spec_version_id").eq("id", revisionId).maybeSingle();
+    if (!pin) return { error: OVERLAP_WORDS.unreadable(letter || "?"), state: "unreadable" };
+    const { data: renderJob } = pin.render_job_id
+      ? await tdb("drawing_render_jobs").select("id, status, result").eq("id", pin.render_job_id).maybeSingle()
+      : { data: null };
+    return layoutGate({ rev: { ...pin, revision: pin.revision ?? letter }, renderJob });
+  } catch {
+    return { error: OVERLAP_WORDS.unreadable(letter || "?"), state: "unreadable" };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -9271,10 +9297,18 @@ Deno.serve(async (req) => {
       // finishes. Hand uploads and issues rendered before step 3 flip here, as before.
       const check = releaseCheck("drawing", revisions, rev);
       if (!("error" in check) && !check.already) {
-        const { data: pin } = await tdb("drawing_revisions").select("id, storage_path, render_job_id").eq("id", rev.id).maybeSingle();
+        const { data: pin, error: pinErr } = await tdb("drawing_revisions")
+          .select("id, storage_path, render_job_id, dimension_list_sha256, geometry_sha256, spec_version_id").eq("id", rev.id).maybeSingle();
+        // The pins decide whether the issue is checked at all: a read that fails is "cannot be read", never a
+        // hand upload (rev, from DRAWING_REV_FIELDS, carries no pins to fall back on).
+        if (pinErr || !pin) return json({ error: OVERLAP_WORDS.unreadable(rev.revision || "?") }, 409);
         const { data: renderJob } = pin?.render_job_id
           ? await tdb("drawing_render_jobs").select("id, status, result, component_id").eq("id", pin.render_job_id).maybeSingle()
           : { data: null };
+        // Step 7: an engine-drawn issue whose sheets print one text over another is not released (a hand
+        // upload is not checked). Before the plan, the job and the flip: nothing is stamped, nothing moves.
+        const gate = layoutGate({ rev: { ...rev, ...pin, render_job_id: pin.render_job_id ?? null }, renderJob });
+        if ("error" in gate) return json({ error: gate.error }, 409);
         const prior = deriveObject(revisions.filter((r: any) => r.status === "released" && r.id !== rev.id)).current ?? null;
         // The prior issue's own render: a flip that replaces a stamped issue (it prints Approved) still owes it its
         // SUPERSEDED copy, made by a release job that stamps that copy only (supersede_only).
@@ -10293,6 +10327,12 @@ Deno.serve(async (req) => {
       }
     } catch { /* the stamp facts never block a release */ }
     const verdictNow = verdict(revisions, rev);
+    // Step 7: the overlap gate, outside the never-block reads above. A read that fails refuses.
+    const layout = await releaseLayoutGate(tdb, rev.id, rev.revision ?? null);
+    const finalVerdict = verdictNow.can_release === false ? verdictNow
+      : layout.error ? { can_release: false, refusal: layout.error }
+      : approverRefusal ? { can_release: false, refusal: approverRefusal }
+      : verdictNow;
     return json({
       kind, word,
       object: {
@@ -10304,7 +10344,7 @@ Deno.serve(async (req) => {
       revision: revisionOut(rev, rev.storage_path
         ? [{ format: extMatch ? extMatch[1].toLowerCase() : null, file_name: rev.file_name ?? null, sha8: null, fusion_version: null }]
         : []),
-      ...(verdictNow.can_release && approverRefusal ? { can_release: false, refusal: approverRefusal } : verdictNow),
+      ...finalVerdict,
       supersedes: supersedesOf(revisions, rev),
       related: { cad: cadDerived ? {
         current_revision: cadDerived.current?.revision ?? null, current_status: cadDerived.status,
@@ -11017,11 +11057,15 @@ Deno.serve(async (req) => {
         });
       }
       const { data: renderJob } = params.render_job_id
-        ? await tdb("drawing_render_jobs").select("id, result").eq("id", params.render_job_id).maybeSingle()
+        ? await tdb("drawing_render_jobs").select("id, status, result").eq("id", params.render_job_id).maybeSingle()
         : { data: null };
-      const { data: rev } = await tdb("drawing_revisions").select("id, revision").eq("id", job.revision_id).maybeSingle();
+      const { data: rev } = await tdb("drawing_revisions")
+        .select("id, revision, render_job_id, dimension_list_sha256, geometry_sha256, spec_version_id").eq("id", job.revision_id).maybeSingle();
       const res = renderJob?.result || null;
       if (!drawing || !rev) return await failRelease("the issue no longer exists");
+      // Step 7, again at the claim (a job queued before the gate, or data that moved): before any URL is signed.
+      const gate = layoutGate({ rev: { ...rev, render_job_id: params.render_job_id ?? null }, renderJob });
+      if ("error" in gate) return await failRelease(gate.error as string);
       if (!res?.stamp || !res?.artifacts?.pdf || !res?.pdf_clean_sha256) return await failRelease("the issue's render kept no clean PDF to stamp");
       const { data: baseSigned } = await db.storage.from(DOC_BUCKET).createSignedUrl(res.artifacts.pdf, 3600);
       if (!baseSigned?.signedUrl) return await failRelease("the issue's clean PDF could not be signed");
@@ -11407,12 +11451,24 @@ Deno.serve(async (req) => {
       if (!drawing) return await fail("the drawing no longer exists");
       const revisions = (await loadDrawingRevisions(tdb, [drawing.id]))[drawing.id] || [];
       const row = revisions.find((r: any) => r.id === job.revision_id) || null;
-      const { data: pin } = row ? await tdb("drawing_revisions").select("id, render_job_id").eq("id", row.id).maybeSingle() : { data: null };
+      const { data: pin } = row
+        ? await tdb("drawing_revisions").select("id, render_job_id, dimension_list_sha256, geometry_sha256, spec_version_id").eq("id", row.id).maybeSingle()
+        : { data: null };
       const guard: any = releaseFinishGuard({
         row: row ? { ...row, render_job_id: pin?.render_job_id ?? null } : null,
         currentId: deriveObject(revisions).current?.id ?? null, job,
       });
       if (guard.error) return await fail(guard.error);
+      // Step 7, a third time, before the flip: a job claimed before the gate was deployed (or under data that
+      // moved since the claim) does not release an issue whose sheets were never checked. The stamped files
+      // under renders/<job>/ stay unused; the row stays a draft.
+      {
+        const { data: layoutJob } = params.render_job_id
+          ? await tdb("drawing_render_jobs").select("id, status, result").eq("id", params.render_job_id).maybeSingle()
+          : { data: null };
+        const gate = layoutGate({ rev: { ...(pin || {}), revision: row.revision, render_job_id: params.render_job_id ?? null }, renderJob: layoutJob });
+        if ("error" in gate) return await fail(gate.error as string);
+      }
       let steps = setRenderStep(job.steps, "register", "running", null, at);
       const by = job.requested_by ?? null;
       const flip = await releaseRevisionRow(tdb, session, "drawing_revisions", "drawing", revisions, row, {
@@ -11562,6 +11618,10 @@ Deno.serve(async (req) => {
       // sent none.
       source_sha256: renderedFrom ?? hex64(result.source_sha256),
     };
+    // Step 7: the overlaps the engine found, bounded. Absent from the worker's result → absent here (not checked).
+    const overlapsKept = boundTextOverlaps(result);
+    if (overlapsKept) { (facts as any).text_overlaps = overlapsKept.list; (facts as any).text_overlaps_n = overlapsKept.n; }
+    else { delete (facts as any).text_overlaps; delete (facts as any).text_overlaps_n; }
 
     const [{ data: drawing }, { data: rev }, { data: stepFile }] = await Promise.all([
       tdb("drawings").select("id, drawing_number, title").eq("id", job.drawing_id).maybeSingle(),
@@ -11603,14 +11663,15 @@ Deno.serve(async (req) => {
       source_sha256: renderedFrom ?? stepFile?.sha256 ?? null,
       // The sha of the stored file: the stamped copy when the worker stamped, else the engine's PDF.
       pdf_sha256: sha256,
+      // The pins (§3.4): which template version, which patch, which job, both
+      // fingerprints. A released issue is immutable with them. Written by the
+      // insert itself (step 7): the new row is never current without them.
+      pins: {
+        spec_version_id: job.spec_version_id ?? null, spec_patch_id: job.spec_patch_id ?? null, render_job_id: job.id,
+        dimension_list_sha256: facts.dimension_list_sha256, geometry_sha256: facts.geometry_sha256,
+      },
     });
     if ("error" in r) return await fail(r.error, steps);
-    // The pins (§3.4): which template version, which patch, which job, both
-    // fingerprints. A released issue is immutable with them.
-    await tdb("drawing_revisions").update({
-      spec_version_id: job.spec_version_id ?? null, spec_patch_id: job.spec_patch_id ?? null, render_job_id: job.id,
-      dimension_list_sha256: facts.dimension_list_sha256, geometry_sha256: facts.geometry_sha256,
-    }).eq("id", r.id);
     // A step left open on the issue before this one (proposed or rendered,
     // never Kept, never Discarded) is not this issue's: it is closed here, so
     // it neither reads as pending on the new issue nor is built on (liveHead
@@ -11873,6 +11934,15 @@ Deno.serve(async (req) => {
       .eq("thread_key", threadKey(drawing.id)).eq("thread_seq", 1).not("thread_closed_at", "is", null).neq("thread_closed_reason", "legacy");
     // Phase 8 (S10, S11, S13): where the drawing stands, the Spec group's facts and where a Template step goes.
     const p8 = await specGroupFacts(tdb, drawing.id, { headVersion, issueJob, head, patches });
+    // Step 7: whether the current draft could be released as drawn — from its render_job_id, not issueJob.
+    let release_layout: any = null;
+    if (drawing.current_revision_id) {
+      const { data: cur } = await tdb("drawing_revisions").select("id, revision, status").eq("id", drawing.current_revision_id).maybeSingle();
+      if (cur && cur.status === "draft") {
+        const g = await releaseLayoutGate(tdb, cur.id, cur.revision ?? null);
+        if (!g.skip) release_layout = { state: g.state, refusal: g.error ?? null, lines: g.lines ?? [], more: g.more ?? 0 };
+      }
+    }
     return json({
       drawing: { id: drawing.id, drawing_number: drawing.drawing_number, title: drawing.title, render_spec: drawing.render_spec ?? null },
       template,
@@ -11909,6 +11979,7 @@ Deno.serve(async (req) => {
       thread: open?.view ?? null,
       thread_last,
       threads_closed: (Number(closedCount) || 0) + (open?.moved ? 1 : 0),
+      release_layout,
     });
   }
 

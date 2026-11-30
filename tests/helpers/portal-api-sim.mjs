@@ -116,6 +116,9 @@ export function makeDb({ cap = null } = {}) {
         tables.set(this.table, rows.filter((r) => !hit.includes(r)));
         return { data: this.returning ? hit.map((r) => this.project(r)) : null, error: null };
       }
+      // A test may make one read answer an error, as supabase-js does (it never throws): db.failRead(table, cols) → message | null.
+      const forcedRead = typeof db.failRead === "function" ? db.failRead(this.table, this.cols) : null;
+      if (forcedRead) return { data: null, error: { message: forcedRead } };
       let hit = rows.filter(match);
       for (const [c, asc] of [...this.orders].reverse()) {
         hit = [...hit].sort((a, b) => (a[c] === b[c] ? 0 : (a[c] ?? "") < (b[c] ?? "") ? -1 : 1) * (asc ? 1 : -1));

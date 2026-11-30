@@ -428,10 +428,14 @@ test("the iterate branch of finishDrawingRender never inserts a letter; the issu
   assert.match(branch, /closeJobPatch\(tdb, job, "candidate"\)/, "the patch row does not become a candidate");
   assert.match(branch, /candidate: true/, "the job result does not say candidate");
   assert.match(branch, /return json\(\{ job: out \}\);\s*\}$/, "the iterate branch does not return before the issue path");
-  // The issue path follows the branch: insertDrawingRevision, then the §3.4 pins on the new row.
+  // The issue path follows the branch: insertDrawingRevision, with the §3.4 pins in the insert itself (step 7: the
+  // new row is never current without them; no separate pins write follows).
   const issue = finish.slice(open + branch.length);
   assert.match(issue, /await insertDrawingRevision\(tdb, session, drawing, \{/, "the issue branch bypasses insertDrawingRevision");
-  const pins = issue.slice(issue.indexOf('tdb("drawing_revisions").update({'), issue.indexOf("}).eq(\"id\", r.id)"));
+  const call = issue.slice(issue.indexOf("await insertDrawingRevision(tdb, session, drawing, {"), issue.indexOf('if ("error" in r) return await fail(r.error, steps);'));
+  const pins = call.slice(call.indexOf("pins: {"));
+  assert.ok(call.includes("pins: {"), "the issue's pins do not go in with the insert");
+  assert.ok(!/tdb\("drawing_revisions"\)\.update\(\{\s*spec_version_id/.test(issue), "the pins are written after the insert");
   for (const k of ["spec_version_id: job.spec_version_id", "spec_patch_id: job.spec_patch_id", "render_job_id: job.id",
                    "dimension_list_sha256: facts.dimension_list_sha256", "geometry_sha256: facts.geometry_sha256"]) {
     assert.ok(pins.includes(k), `the new issue is not pinned with ${k}`);

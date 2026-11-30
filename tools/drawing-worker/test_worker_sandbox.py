@@ -72,9 +72,13 @@ FAKE_DRAWSET = textwrap.dedent('''
             "overlaps": [], "lost_partners": [], "not_drawn_yet": [],
             "edges": {"front": "x_min", "rear": "x_max", "bottom": "y_min", "top": "y_max", "inside": "z_max", "outside": "z_min"},
             "layout": {"sheets": [{"sheet": 2, "fits": True}], "overlaps": []}, "bands_moved": [],
-            "rule_rows": {"n": 12, "mismatches": []}, "shall_be": {"rules": 0, "findings": []}, "misprints": []})
+            "rule_rows": {"n": 12, "mismatches": []}, "shall_be": {"rules": 0, "findings": []}, "misprints": [],
+            "text_overlaps": [], "text_overlaps_n": 0})
         if finding:
             summary.update({"regression": "OK", "round_trip": {"n": 10, "mismatches": 0}})
+    if os.environ.get("FAKE_TEXT_OVERLAPS"):   # step 7: the engine's overlaps, on every render after the patch
+        summary["text_overlaps"] = json.loads(os.environ["FAKE_TEXT_OVERLAPS"])
+        summary["text_overlaps_n"] = int(os.environ.get("FAKE_TEXT_OVERLAPS_N", len(summary["text_overlaps"])))
     print("PDF: " + pdf)
     print("DRAWSET_SUMMARY " + json.dumps(summary, sort_keys=True))
     sys.exit(code)
@@ -141,7 +145,8 @@ class SandboxTest(unittest.TestCase):
 
     def tearDown(self):
         worker.dump_yaml, worker.put_file, worker.tempfile.mkdtemp = self._saved
-        for k in ("FAKE_DRAWSET_EXIT", "FAKE_TYPE_ECHO", "FAKE_RULE_FINDING", "FAKE_NO_SUMMARY"):
+        for k in ("FAKE_DRAWSET_EXIT", "FAKE_TYPE_ECHO", "FAKE_RULE_FINDING", "FAKE_NO_SUMMARY", "FAKE_TEXT_OVERLAPS",
+                  "FAKE_TEXT_OVERLAPS_N"):
             os.environ.pop(k, None)
         shutil.rmtree(self.dir, ignore_errors=True)
 
@@ -219,6 +224,36 @@ class SandboxTest(unittest.TestCase):
         self.assertNotIn(("verify", "passed"), p.steps())
         self.assertIn("round trip", p.finish()["error"])
         self.assertNotIn(("upload", "running"), p.steps())
+
+    # ---- Drawing Controls step 7: the engine's overlaps travel to the portal on an issue --------------------
+
+    def issue_result(self) -> dict:
+        os.environ["FAKE_DRAWSET_EXIT"] = "0"
+        p = FakePortal()
+        worker.run_job(self.job(mode="issue", title_block={"drawing_number": "DRW-0001", "issue": "A", "title": "T"}),
+                       p, self.cfg)
+        fin = p.finish()
+        self.assertNotIn("error", fin)
+        return fin["result"]
+
+    def test_issue_result_copies_text_overlaps_from_the_summary(self):
+        pairs = [{"sheet": 3, "a": "c/c 96", "b": "35 \u00b10.2"}]
+        os.environ["FAKE_TEXT_OVERLAPS"] = json.dumps(pairs)
+        os.environ["FAKE_TEXT_OVERLAPS_N"] = "7"
+        r = self.issue_result()
+        self.assertEqual(r["text_overlaps"], pairs)
+        self.assertEqual(r["text_overlaps_n"], 7)
+
+    def test_issue_result_copies_an_empty_list_as_checked(self):
+        os.environ["FAKE_TEXT_OVERLAPS"] = "[]"
+        r = self.issue_result()
+        self.assertEqual(r["text_overlaps"], [])
+        self.assertEqual(r["text_overlaps_n"], 0)
+
+    def test_issue_result_lacks_text_overlaps_when_the_engine_sent_none(self):
+        r = self.issue_result()
+        self.assertNotIn("text_overlaps", r, "absent means not checked: never filled in")
+        self.assertNotIn("text_overlaps_n", r)
 
     def test_unknown_mode_fails_before_download(self):
         # "preview" was the unknown mode here until phase 6 built it (test_worker_preview.py)

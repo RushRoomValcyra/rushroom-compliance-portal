@@ -16,8 +16,9 @@ const RUSHROOM = { role: "rushroom", uid: "u1", email: "mq@rushroom.se", org: OR
 const STAMP = { article: "RR-202609-G26N4P8A", hand: "left", twin: null, why: "Move the pin row 32 up", why_more: 0,
   url: `https://engineeringcompliance.netlify.app/?d=${D1}&i=B`, dl_sha8: "1a2b3c4d", status: "draft" };
 
-/** d1: Issue A released (a file, its sha), Issue B a draft drawn by render J-B. `form` 2 = stamped at render. */
-function seed({ T, now }, { form = 2, bHandUpload = false, aFile = "drawings/d1/a.pdf", aStamped = false } = {}) {
+/** d1: Issue A released (a file, its sha), Issue B a draft drawn by render J-B. `form` 2 = stamped at render.
+ *  `checked`: J-B was drawn after step 7 and carries its overlaps (none); false = drawn before overlap checks. */
+function seed({ T, now }, { form = 2, bHandUpload = false, aFile = "drawings/d1/a.pdf", aStamped = false, checked = true } = {}) {
   const org = (r) => ({ organization_id: ORG, ...r });
   T("users").push({ id: "u1", email: "mq@rushroom.se", name: "Mathias Q" });
   T("bom_components").push(org({ id: "c1", part_number: "RR-202609-G26N4P8A", name: "Side Panel Left" }));
@@ -29,10 +30,13 @@ function seed({ T, now }, { form = 2, bHandUpload = false, aFile = "drawings/d1/
     T("drawing_render_jobs").push(org({ id: "J-A", mode: "issue", drawing_id: D1, issue: "A", status: "done", component_id: "c1", requested_at: now(),
       result: { title_block_form: 2, stamp: { ...STAMP }, pdf_clean_sha256: HEX("9"), artifacts: { pdf: `drawings/${D1}/renders/J-A/RR-D-12 Issue A.pdf` } } }));
   }
-  T("drawing_revisions").push(org({ id: "rB", drawing_id: D1, revision: "B", status: "draft", storage_path: `drawings/${D1}/renders/J-B/RR-D-12 Issue B.draft.pdf`, file_name: "RR-D-12 Issue B.pdf", pdf_sha256: HEX("d"), render_job_id: bHandUpload ? null : "J-B", dimension_list_sha256: HEX("1"), created_at: now() }));
+  T("drawing_revisions").push(org({ id: "rB", drawing_id: D1, revision: "B", status: "draft", storage_path: `drawings/${D1}/renders/J-B/RR-D-12 Issue B.draft.pdf`, file_name: "RR-D-12 Issue B.pdf", pdf_sha256: HEX("d"), render_job_id: bHandUpload ? null : "J-B",
+    // A hand upload pins nothing (insertDrawingRevision): with a pin and no render it would read as a deleted render (step 7).
+    dimension_list_sha256: bHandUpload ? null : HEX("1"), created_at: now() }));
   T("drawing_render_jobs").push(org({ id: "J-B", mode: "issue", drawing_id: D1, issue: "B", status: "done", component_id: "c1", requested_at: now(),
     result: { title_block_form: form === 2 ? 2 : undefined, stamp: form === 2 ? { ...STAMP } : undefined, pdf_clean_sha256: form === 2 ? HEX("c") : undefined,
-      artifacts: { pdf: `drawings/${D1}/renders/J-B/RR-D-12 Issue B.pdf`, pdf_draft: `drawings/${D1}/renders/J-B/RR-D-12 Issue B.draft.pdf` } } }));
+      artifacts: { pdf: `drawings/${D1}/renders/J-B/RR-D-12 Issue B.pdf`, pdf_draft: `drawings/${D1}/renders/J-B/RR-D-12 Issue B.draft.pdf` },
+      ...(checked ? { text_overlaps: [], text_overlaps_n: 0 } : {}) } }));
 }
 
 async function setup(opts) {
@@ -145,8 +149,14 @@ test("finish is refused when the issue moved: no longer current, no longer a dra
   void fin;
 });
 
-test("hand uploads and issues drawn before step 3 flip at once, unstamped, as before", { skip: !canRunTs && "this node cannot import .ts files" }, async () => {
-  for (const opts of [{ bHandUpload: true }, { form: 1 }]) {
+test("hand uploads and unstamped (form 1) issues flip at once, unstamped, as before; one drawn before step 7 is refused", { skip: !canRunTs && "this node cannot import .ts files" }, async () => {
+  // Step 7 (D5): a form-1 render from before step 3 also predates the overlap check, so it no longer flips.
+  const old = await setup({ form: 1, checked: false });
+  const refused = await release(old);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.error, "Issue B was drawn before overlap checks; render it again before release");
+  assert.equal(old.row("rB").status, "draft");
+  for (const opts of [{ bHandUpload: true }, { bHandUpload: true, checked: false }, { form: 1 }]) {
     const c = await setup(opts);
     const r = await release(c);
     assert.equal(r.status, 200, r.error);

@@ -12,6 +12,7 @@
  * Dot."), SUPERSEDED on a copy of the issue a release replaces. The facts are
  * frozen at render: the release stamps what was reviewed.
  */
+import { OVERLAP_WORDS, overlapRefusal, textOverlapLines } from "./drawing-spec-core.mjs";
 
 /** The portal's address. The QR on a sheet opens the check line of its issue. */
 export const PORTAL_ORIGIN = "https://engineeringcompliance.netlify.app";
@@ -201,4 +202,33 @@ export function checkLine(a) {
     x.dimension_list_sha8 ? `dl ${x.dimension_list_sha8}` : null,
     x.pdf_sha8 ? `PDF ${x.pdf_sha8}` : null];
   return parts.filter(Boolean).join(" · ");
+}
+
+/** Whether an issue may be released as its sheets were drawn (DRAWING_CONTROLS §5 step 7): an engine-drawn
+ *  issue whose sheets print one text over another is refused, a Draft never. `rev` carries revision,
+ *  render_job_id and the pins dimension_list_sha256, geometry_sha256, spec_version_id; `renderJob` is the row
+ *  rev.render_job_id names (never a fallback by letter). In this order:
+ *    no render and no pins          → { skip: true }   a hand upload: not checked
+ *    no render, a pin set           → gone             the render record was deleted
+ *    job missing / other / not done / no result → unreadable
+ *    no text_overlaps on the result → unchecked        drawn before step 7
+ *    none                           → { ok: true, state: "ok" }
+ *    some                           → overlaps, with the lines
+ *  Unknown is a refusal, never a pass. */
+export function layoutGate({ rev, renderJob } = {}) {
+  const r = isObj(rev) ? rev : {};
+  const L = r.revision || "?";
+  const pinned = ["dimension_list_sha256", "geometry_sha256", "spec_version_id"].some((k) => r[k] !== null && r[k] !== undefined && r[k] !== "");
+  if (!r.render_job_id) {
+    if (!pinned) return { skip: true };
+    return { error: OVERLAP_WORDS.gone(L), state: "gone" };
+  }
+  const j = isObj(renderJob) ? renderJob : null;
+  if (!j || j.id !== r.render_job_id || j.status !== "done" || !isObj(j.result)) {
+    return { error: OVERLAP_WORDS.unreadable(L), state: "unreadable" };
+  }
+  const o = textOverlapLines(j.result);
+  if (!o.checked) return { error: OVERLAP_WORDS.unchecked(L), state: "unchecked" };
+  if (!o.lines.length) return { ok: true, state: "ok" };
+  return { error: overlapRefusal(o), state: "overlaps", lines: o.lines, more: o.more };
 }

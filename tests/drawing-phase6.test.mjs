@@ -36,7 +36,8 @@ test("the rail: Rebase beside the drift text on a draft, Unmatched overrides wit
   assert.match(app, /t\.drift && t\.current_version != null && editable/, "Rebase only on a draft with drift");
   assert.match(app, /`Unmatched overrides \(\$\{list\.length\}\)`/);
   assert.match(app, /op: "remove_override", at: u\.at, kind: u\.kind, reason: ""/, "Drop is an ordinary remove_override");
-  assert.match(app, /nodes: \[\.\.\.dimsNodes, unmatchedSlot, patchSlot, specSlot\]/, "unmatched overrides list first, above Patch");
+  // Step 7: the Overlaps slot sits between Unmatched overrides and Patch.
+  assert.match(app, /nodes: \[\.\.\.dimsNodes, unmatchedSlot, overlapSlot, patchSlot, specSlot\]/, "unmatched overrides list first, above Patch");
   for (const w of ["template changed since", "iteration open", "not recorded", "geometry same", "geometry differs", "Unmatched overrides"]) assert.ok(app.includes(w), w);
   assert.match(app, /if \(kind === "drawing" && "spec" in p\)/, "the rows appear for a drawing issue only");
   assert.ok(!/can_release[^\n]*template_drift/.test(app), "a drift fact never blocks the release");

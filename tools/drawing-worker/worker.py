@@ -181,9 +181,10 @@ PREVIEW_PDF = "preview.pdf"     # a preview row's candidate; the current side up
 TEMPLATE_LINE_MAX = 28          # characters of one line in the title block's change column (29 mm at 5.3 pt)
 TEMPLATE_LINES_MAX = 4          # the block draws 7 lines; three are the CAD revision, "Rendered by drawset" and the date
 TYPE_BODY_FILE = "type.json"    # a sandbox's working copy, in the job's temp folder only (never under specs/)
-# the keys of DRAWSET_SUMMARY a composed render adds (drawset.py Plan.summary and main): copied into the finish result
+# the keys of DRAWSET_SUMMARY copied into the finish result (rule keys of a composed render; text_overlaps on every render)
 RULE_SUMMARY_KEYS = ("rules", "base_default", "base_default_holes", "rule_findings", "overlaps", "lost_partners",
-                     "not_drawn_yet", "edges", "layout", "bands_moved", "rule_rows", "shall_be", "misprints")
+                     "not_drawn_yet", "edges", "layout", "bands_moved", "rule_rows", "shall_be", "misprints",
+                     "text_overlaps", "text_overlaps_n")
 PART_NUMBER = re.compile(r"RR-\d{6}-[A-Z0-9]{8}")
 REGISTER_EVERY_S = 300          # registerDrawingSpecs on start and every 5 min (the portal calls a worker absent after 10)
 REGISTER_RETRY_S = 60           # after a failed registration

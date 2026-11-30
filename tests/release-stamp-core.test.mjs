@@ -151,3 +151,11 @@ test("docs: dl is honest about display words, Q2 is declined everywhere, a flip 
   const order = rm.slice(rm.indexOf("Deploy order, engine first"));
   assert.ok(order.indexOf("engine-step3.patch") < order.indexOf("supabase db push") && order.indexOf("worker.py") < order.indexOf("functions deploy"), "engine and worker before the portal");
 });
+
+test("layoutGate is exported here and refuses an engine render that printed one text over another (step 7)", () => {
+  assert.equal(typeof R.layoutGate, "function");
+  const g = R.layoutGate({ rev: { revision: "F", render_job_id: "j" },
+    renderJob: { id: "j", status: "done", result: { text_overlaps: [{ sheet: 3, a: "c/c 96", b: "35 ±0.2" }], text_overlaps_n: 1 } } });
+  assert.equal(g.error, "sheet 3: '35 ±0.2' prints over 'c/c 96'");
+  assert.deepEqual(R.layoutGate({ rev: { revision: "A", render_job_id: null } }), { skip: true });
+});

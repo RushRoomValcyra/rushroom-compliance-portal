@@ -1634,3 +1634,76 @@ export function drawingStateChips(rows) {
     rebase_drafts: list.filter((r) => draft(r) && r.can_rebase === true).length,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Overlaps at Release (DRAWING_CONTROLS §5 step 7). The engine reports every
+// pair of recorded texts whose ink boxes overlap by 0.3 mm on both axes as
+// `text_overlaps` [{ sheet, a, b }] (b was drawn over a) and the count of all
+// pairs as `text_overlaps_n`. A Draft shows them; Release refuses them. The
+// words live here so the rail, the release modal and the server say the same.
+// ---------------------------------------------------------------------------
+export const OVERLAP_MAX_LINES = 40;
+export const OVERLAP_MAX_TEXT = 300;
+
+export const OVERLAP_WORDS = Object.freeze({
+  line: (o) => `sheet ${o.sheet}: '${o.b}' prints over '${o.a}'`,
+  more: (n) => `+${n} more`,
+  unchecked: (L) => `Issue ${L} was drawn before overlap checks; render it again before release`,
+  unreadable: (L) => `Issue ${L}'s render cannot be read; render it again before release`,
+  gone: (L) => `Issue ${L}'s render record is gone; render it again before release`,
+});
+
+/** The distinct overlap entries of an engine list, in order: plain objects
+ *  with a finite sheet, deduped on the exact (sheet, a, b), a and b cut to
+ *  OVERLAP_MAX_TEXT. Not cut in number (the callers bound it). */
+export function overlapEntries(list) {
+  const out = [];
+  const seen = new Set();
+  for (const o of Array.isArray(list) ? list : []) {
+    if (!isObj(o) || o.sheet === null || o.sheet === "" || typeof o.sheet === "boolean") continue;
+    const sheet = Number(o.sheet);
+    if (!Number.isFinite(sheet)) continue;
+    const a = String(o.a ?? ""), b = String(o.b ?? "");
+    const key = JSON.stringify([sheet, a, b]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ sheet, a: a.slice(0, OVERLAP_MAX_TEXT), b: b.slice(0, OVERLAP_MAX_TEXT) });
+  }
+  return out;
+}
+
+/** A render result's overlaps in words → { checked, lines, more }. checked:
+ *  the render carries a list at all (absent = not checked, never "none").
+ *  lines: at most OVERLAP_MAX_LINES. more: the distinct entries not kept plus
+ *  the pairs the engine counted beyond the list it sent.
+ *  The list is text_overlaps (step 7, every render). A render drawn before
+ *  step 7 has none; when it ran the layout guard (composed, or a non-default
+ *  House style) its layout.overlaps is read instead (owner decision
+ *  2026-11-30): the same pairs from the same recorded texts, measured on the
+ *  padded boxes, so it can only name more pairs than the ink test, never fewer.
+ *  A count there is clearance only when it is 0; a count above 0 names no
+ *  texts and stays unchecked. */
+export function textOverlapLines(result) {
+  if (!isObj(result)) return { checked: false, lines: [], more: 0 };
+  let raw = result.text_overlaps;
+  let nRaw = result.text_overlaps_n;
+  if (!Array.isArray(raw) && raw === undefined && isObj(result.layout)) {
+    const lo = result.layout.overlaps;
+    if (Array.isArray(lo)) { raw = lo; nRaw = undefined; }
+    else if (lo === 0) { raw = []; nRaw = 0; }
+  }
+  if (!Array.isArray(raw)) return { checked: false, lines: [], more: 0 };
+  const entries = overlapEntries(raw);
+  const kept = entries.slice(0, OVERLAP_MAX_LINES);
+  const n = typeof nRaw === "number" && Number.isInteger(nRaw) && nRaw >= 0 ? nRaw : raw.length;
+  return { checked: true, lines: kept.map(OVERLAP_WORDS.line), more: (entries.length - kept.length) + Math.max(0, n - raw.length) };
+}
+
+/** The Release refusal for overlaps: the first three lines joined with "; ",
+ *  then " (+R more)" for every overlap not named. null when there is none. */
+export function overlapRefusal({ lines, more } = {}) {
+  const list = Array.isArray(lines) ? lines : [];
+  if (!list.length) return null;
+  const rest = Math.max(0, list.length - 3) + Math.max(0, Number(more) || 0);
+  return list.slice(0, 3).join("; ") + (rest > 0 ? ` (${OVERLAP_WORDS.more(rest)})` : "");
+}

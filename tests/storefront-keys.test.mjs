@@ -44,3 +44,12 @@ test("storefront-only gaps get AI suggestions too", () => {
   assert.ok(/suggestPlannerMappings", \{ keys: grouped\.no_mapping/.test(app));
   assert.ok(/Array\.isArray\(body\?\.keys\)/.test(suggest));
 });
+
+test("Create anyway past a name collision runs the whole create path, mapping included", () => {
+  // It used to create the component and stop: never mapped, dialog stuck on "Creating component…".
+  const m = app.match(/async function doCreate\(withMapping, forceCreate = false\)[\s\S]*?\n      \}\n/);
+  assert.ok(m, "doCreate(withMapping, forceCreate) not found");
+  assert.ok(/force_create: true/.test(m[0]), "force_create is not sent from the main path");
+  assert.ok(/doCreate\(withMapping, true\)/.test(m[0]), "Create anyway does not re-run doCreate");
+  assert.equal((m[0].match(/"addComponent"/g) || []).length, 1, "a second addComponent call bypasses the mapping step");
+});

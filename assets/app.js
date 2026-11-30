@@ -11394,7 +11394,20 @@
       try { result = await API.post(tok, "checkPlannerBomGaps", {}); }
       catch (ex) { body.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
 
-      const { gaps = [], ok_count = 0, total = 0 } = result;
+      const { gaps = [], ok_count = 0, total = 0, storefront = null, not_emitted = [] } = result;
+      // Where the keys came from: the saved catalog (pasted carts) and the storefront's full list.
+      const sourceNote = storefront?.ok
+        ? el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" },
+            `Checked the saved planner keys and all ${storefront.count} keys the storefront can emit${storefront.core_version ? ` (core ${storefront.core_version})` : ""}.`)
+        : el("p", { style: "margin:0 0 0.5rem;font-size:0.8125rem;padding:0.4rem 0.6rem;border-radius:6px;background:#fef3c7;color:#92400e" },
+            `Couldn't fetch the storefront's key list${storefront?.error ? ` (${storefront.error})` : ""}. Only the saved planner keys were checked.`);
+      const notEmittedEl = not_emitted.length
+        ? el("details", { style: "margin-top:0.75rem;font-size:0.8125rem" }, [
+            el("summary", { style: "cursor:pointer" }, `${not_emitted.length} saved key${not_emitted.length === 1 ? "" : "s"} the storefront no longer emits`),
+            el("ul", { style: "margin:0.35rem 0 0;padding-left:1.1rem" }, not_emitted.map((k) =>
+              el("li", {}, [el("span", { style: "font-weight:600" }, `${k.source_type} `), el("code", { style: "font-size:0.75rem;word-break:break-all" }, k.source_key)]))),
+          ])
+        : null;
       if (!total) { body.replaceChildren(el("p", { class: "muted", style: "margin:0" }, "No planner keys imported yet. Use Import/update planner keys first.")); return; }
 
       const GAP_META = {
@@ -11589,7 +11602,10 @@
                 : null;
               return el("tr", {}, [
                 el("td", { style: "white-space:nowrap;font-weight:600" }, g.source_type),
-                el("td", {}, el("code", { style: "font-size:0.75rem;word-break:break-all" }, g.source_key)),
+                el("td", {}, [
+                  el("code", { style: "font-size:0.75rem;word-break:break-all" }, g.source_key),
+                  g.in_catalog === false ? el("span", { title: "No pasted cart has shown this key yet; it comes from the storefront's full key list.", style: "margin-left:0.35rem;font-size:0.6875rem;font-weight:700;padding:1px 5px;border-radius:4px;background:#e0e7ff;color:#3730a3;white-space:nowrap" }, "storefront only") : null,
+                ].filter(Boolean)),
                 ...(status === "missing_target" ? [el("td", { style: "font-family:monospace;font-size:0.75rem;color:#9ca3af" }, g.target_component_id)] : []),
                 ...(status === "obsolete_target" || status === "flagged_target" ? [
                   el("td", {}, g.target ? `${g.target.name}${g.target.part_number ? ` · ${g.target.part_number}` : ""}` : "—"),
@@ -11647,15 +11663,17 @@
       }
 
       body.replaceChildren(
+        sourceNote,
         summaryEl,
         ...(grouped.no_mapping && grouped.no_mapping.length > 0 ? [progressBar] : []),
         ...sections,
         ...(gaps.length === 0 ? [el("p", { class: "muted", style: "font-size:0.8125rem;margin:0" }, `${ok_count} of ${total} keys have active, valid mappings.`)] : []),
+        ...(notEmittedEl ? [notEmittedEl] : []),
       );
 
       // Async: check whether existing BOM components can be mapped to no_mapping gaps.
       if (grouped.no_mapping && grouped.no_mapping.length > 0) {
-        API.post(tok, "suggestPlannerMappings", {})
+        API.post(tok, "suggestPlannerMappings", { keys: grouped.no_mapping.map((g) => ({ source_type: g.source_type, source_key: g.source_key })) })
           .then((r) => {
             aiMatchResults = {};
             for (const s of r.suggestions || []) {

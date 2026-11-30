@@ -123,11 +123,12 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v493 on both shells and the spec core (api.js 433); CLAUDE.md at 493", () => {
+test("cache v494 on both shells, the spec core at 493 (api.js 433); CLAUDE.md at 494", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "493", `${f}: ${a}`);
+    // 494: the full storefront key check (BOM Mapping Check modal): app.js changed; styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "494", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
   // 492: release facts on paper (Drawing Controls step 3): the check line, the Hand row, the count select; supplier.js reads the check line.
@@ -146,7 +147,8 @@ test("cache v493 on both shells and the spec core (api.js 433); CLAUDE.md at 493
   // 491: Standard costs (Gateway migration 0077, Order Operations' item 0077): the BOM toolbar's admin button and assets/standard-costs.js.
   // 492: release facts on paper (Drawing Controls step 3).
   // 493: Drawing Controls step 4 (CLAUDE.md moved by the session, not the build agents).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=493/);
+  // 494: the full storefront key check.
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=494/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

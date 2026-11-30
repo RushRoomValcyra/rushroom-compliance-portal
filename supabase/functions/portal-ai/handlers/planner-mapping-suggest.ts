@@ -61,6 +61,18 @@ export async function suggestPlannerMappings(body: any, ctx: Ctx): Promise<Respo
   // 2. Find unmapped keys.
   const mappedSet = new Set<string>(active.map((m: any) => `${m.source_type}:${m.source_key}`));
   const unmapped = catalog.filter((c: any) => !mappedSet.has(`${c.source_type}:${c.source_key}`));
+  // The gap check also covers keys the storefront can emit that no pasted cart has
+  // shown yet; the client passes those unmapped keys so they get suggestions too.
+  const seen = new Set<string>(unmapped.map((c: any) => `${c.source_type}:${c.source_key}`));
+  for (const k of Array.isArray(body?.keys) ? body.keys.slice(0, 500) : []) {
+    const source_type = String(k?.source_type ?? "");
+    const source_key = String(k?.source_key ?? "").trim();
+    const id = `${source_type}:${source_key}`;
+    if (!/^[a-z_]{1,40}$/.test(source_type) || !/^[A-Za-z0-9][A-Za-z0-9._:*\/-]{0,159}$/.test(source_key)) continue;
+    if (mappedSet.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    unmapped.push({ source_type, source_key, label: source_key });
+  }
   if (!unmapped.length) return json({ suggestions: [], message: "All catalog keys are already mapped." });
 
   // 3. Fetch the BOM components already mapped to, so we can show their names.

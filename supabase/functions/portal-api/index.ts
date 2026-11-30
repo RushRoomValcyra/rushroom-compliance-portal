@@ -87,6 +87,30 @@ import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-rev
 import { STANDARD_COST_ACTIONS, handleListStandardCosts, handleStandardCostAction } from "./handlers/standard-costs.ts";
 
 const PLANNER_SOURCE_TYPES = ["module", "interior", "side_panel", "feet", "door", "cover", "back_cover"];
+
+// Every article key the storefront planner can emit, published by valcyra-site
+// (lib/experience/utils/artikelnycklar.js). checkPlannerBomGaps checks these as well
+// as the saved catalog. If the list can't be fetched the check still runs on the
+// catalog alone and says so.
+const STOREFRONT_KEYS_URL = Deno.env.get("STOREFRONT_KEYS_URL") ?? "https://www.valcyra.com/se/artikelnycklar.json";
+type StorefrontKey = { source_type: string; source_key: string };
+async function fetchStorefrontKeys(): Promise<{ ok: boolean; keys: StorefrontKey[]; core_version: string | null; error: string | null }> {
+  try {
+    const res = await fetch(STOREFRONT_KEYS_URL, { signal: AbortSignal.timeout(5000), headers: { accept: "application/json" } });
+    if (!res.ok) return { ok: false, keys: [], core_version: null, error: `HTTP ${res.status}` };
+    const body = await res.json();
+    if (!Array.isArray(body?.keys) || body.keys.length > 5000) return { ok: false, keys: [], core_version: null, error: "Unexpected response" };
+    const keys: StorefrontKey[] = [];
+    for (const k of body.keys) {
+      const source_type = String(k?.source_type ?? "");
+      const source_key = plannerSourceKey(k?.source_key);
+      if (PLANNER_SOURCE_TYPES.includes(source_type) && plannerKeyValid(source_key)) keys.push({ source_type, source_key });
+    }
+    return { ok: true, keys, core_version: typeof body.core_version === "string" ? body.core_version.slice(0, 40) : null, error: null };
+  } catch (ex) {
+    return { ok: false, keys: [], core_version: null, error: ex instanceof Error ? ex.message : String(ex) };
+  }
+}
 const PLANNER_RESOLVER_MAX_REQUIREMENTS = 250;
 const PLANNER_RESOLVER_MAX_DEPTH = 20;
 const PLANNER_RESOLVER_MAX_EXPANSIONS = 5_000;
@@ -7169,13 +7193,23 @@ Deno.serve(async (req) => {
 
   if (action === "checkPlannerBomGaps") {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
-    const [{ data: catalogRows, error: catalogErr }, { data: mappingRows, error: mappingErr }] = await Promise.all([
+    const [{ data: catalogRows, error: catalogErr }, { data: mappingRows, error: mappingErr }, storefront] = await Promise.all([
       tdb("planner_catalog_entries").select("source_type, source_key, label").order("source_type").order("source_key"),
       tdb("planner_mappings").select("source_type, source_key, target_component_id, mapping_revision, release_label").eq("is_active", true),
+      fetchStorefrontKeys(),
     ]);
     if (catalogErr) return json({ error: catalogErr.message }, 400);
     if (mappingErr) return json({ error: mappingErr.message }, 400);
-    const catalog: any[] = catalogRows || [];
+    // Check the union of the saved catalog (keys seen in pasted carts) and every key the
+    // storefront can emit, so a key no cart has shown yet is still caught.
+    const storefrontIds = new Set(storefront.keys.map((k) => `${k.source_type}:${k.source_key}`));
+    const catalogIds = new Set((catalogRows || []).map((r: any) => `${r.source_type}:${r.source_key}`));
+    const catalog: any[] = [
+      ...(catalogRows || []).map((r: any) => ({ ...r, in_catalog: true, in_storefront: storefrontIds.has(`${r.source_type}:${r.source_key}`) })),
+      ...storefront.keys
+        .filter((k) => !catalogIds.has(`${k.source_type}:${k.source_key}`))
+        .map((k) => ({ ...k, label: k.source_key, in_catalog: false, in_storefront: true })),
+    ];
     const mappings: any[] = mappingRows || [];
     const mappingIdx: Record<string, any> = {};
     for (const m of mappings) mappingIdx[`${m.source_type}:${m.source_key}`] = m;
@@ -7191,23 +7225,31 @@ Deno.serve(async (req) => {
       const key = `${entry.source_type}:${entry.source_key}`;
       const mapping = mappingIdx[key];
       if (!mapping) {
-        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, status: "no_mapping" });
+        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, status: "no_mapping" });
         continue;
       }
       const comp = compMap[mapping.target_component_id];
       if (!comp) {
-        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, status: "missing_target", target_component_id: mapping.target_component_id });
+        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, status: "missing_target", target_component_id: mapping.target_component_id });
         continue;
       }
       if (comp.lifecycle_status === "replaced" || comp.lifecycle_status === "flagged") {
-        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, status: comp.lifecycle_status === "replaced" ? "obsolete_target" : "flagged_target", target: { id: comp.id, name: comp.name, part_number: comp.part_number, lifecycle_status: comp.lifecycle_status } });
+        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, status: comp.lifecycle_status === "replaced" ? "obsolete_target" : "flagged_target", target: { id: comp.id, name: comp.name, part_number: comp.part_number, lifecycle_status: comp.lifecycle_status } });
         continue;
       }
       okCount++;
     }
     const order: Record<string, number> = { missing_target: 0, obsolete_target: 1, flagged_target: 2, no_mapping: 3 };
     gaps.sort((a: any, b: any) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
-    return json({ gaps, ok_count: okCount, total: catalog.length });
+    // Saved keys the storefront no longer emits: not gaps, but candidates for clean-up.
+    const notEmitted = storefront.ok
+      ? (catalogRows || []).filter((r: any) => !storefrontIds.has(`${r.source_type}:${r.source_key}`)).map((r: any) => ({ source_type: r.source_type, source_key: r.source_key }))
+      : [];
+    return json({
+      gaps, ok_count: okCount, total: catalog.length,
+      storefront: { ok: storefront.ok, url: STOREFRONT_KEYS_URL, count: storefront.keys.length, core_version: storefront.core_version, error: storefront.error },
+      not_emitted: notEmitted,
+    });
   }
 
   if (action === "activatePlannerMapping") {

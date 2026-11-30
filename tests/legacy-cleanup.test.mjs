@@ -171,8 +171,8 @@ test("the named column lists that replaced select(\"*\") name no dropped column"
 
 test("the retired stamp and drawing-field names appear in no function source outside comments", () => {
   // Unambiguous names: a hit anywhere is a leftover. (checked_by is not in
-  // this list: portal-ai's extractDrawingMeta reads a title block's "Checked
-  // by" line into a key of that name, which is not the column.)
+  // this list: until v490 portal-ai's extractDrawingMeta read a title block's
+  // "Checked by" line into a key of that name; that key left on 2026-11-29.)
   const names = ["checked_at", "approved_at", "approved_by", "projection_angle", "sheet_size", "model_status"];
   for (const { path, src } of functionSources()) {
     for (const n of names) {

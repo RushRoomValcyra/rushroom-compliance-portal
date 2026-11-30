@@ -18499,6 +18499,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     return { ops };
   }
 
+  /** A revert's ops on THIS drawing (DRAWING_CONTROLS §5 step 2, decision D3):
+   *  under a type's rules an edge name prints nothing and the server refuses a
+   *  new name_edge, so the revert skips it — the reverted sheet equals the
+   *  target's. `honesty` is getDrawingSpec's; unknown composition skips nothing. */
+  function drRevertHere(r, honesty) {
+    if (!r || !Array.isArray(r.ops) || !(honesty && honesty.composed === true)) return r;
+    return { ...r, ops: r.ops.filter((o) => o.op !== "name_edge") };
+  }
+
   /** A JSON sidecar at a signed url, or null. */
   async function drFetchJson(url) {
     if (!url) return null;
@@ -18613,6 +18622,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       // after Promote or Rebase); null = the head is on the Template line's version.
       headBody: spec?.head_template?.body || null,
       history: Array.isArray(spec?.history) ? spec.history.slice() : [],
+      // What the live head carries that draws nothing here (getDrawingSpec honesty,
+      // DRAWING_CONTROLS §5 step 2): { panel, composed, composed_from, inert }.
+      honesty: spec?.honesty || null,
       cadRev: null, live: false,
       touched: _drSurfaceTouched.get(drawing.id) || new Set(),
       renderButtons: new Set(),
@@ -18681,7 +18693,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       // The server stores the ops as the validator normalised them (tolerance
       // grammar, address case) and does not echo them: the same validator runs
       // here so the history words match after the next reload.
-      const admitted = core && typeof core.validateOps === "function" ? core.validateOps(ops).ok : ops;
+      const valid = core && typeof core.validateOps === "function" ? core.validateOps(ops).ok : ops;
+      // An op the server refused (the drawing's context, a handler) is not in the History words.
+      const refusedKeys = new Set(rejected.map((r) => (core && r && r.op ? core.canonicalJson(r.op) : null)).filter(Boolean));
+      const admitted = refusedKeys.size ? valid.filter((o) => !refusedKeys.has(core.canonicalJson(o))) : valid;
       state.history.push({ patch_id: res.patch_id, seq: res.seq, origin, status: "proposed", operations: admitted, created_at: new Date().toISOString() });
       for (const t of Array.isArray(res.touched) ? res.touched : []) state.touched.add(drTouchKey(t));
       markTouched(); paintPatch(); paintSpec(); syncRender();
@@ -19684,6 +19699,11 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("dd", {}, own > 0 ? String(own) : "—"),
       ];
       // ---- end: the Spec group (phase 8)
+      // What the live head carries that draws nothing here (DRAWING_CONTROLS §5 step 2): the keys on hover.
+      const inert = Array.isArray(state.honesty?.inert) ? state.honesty.inert : [];
+      const inertLine = inert.length
+        ? el("div", { class: "muted t-sm", title: inert.map((x) => `${x.key}: ${x.why}`).join("\n") }, `Does nothing here: ${inert.length}`)
+        : null;
       setChildren(specSlot,
         el("h4", { class: "drawing-rail-h" }, "Spec"),
         el("dl", { class: "drawing-meta" }, [
@@ -19700,6 +19720,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
             ].filter(Boolean))),
           ] : []),
         ]),
+        inertLine,
       );
     }
     // The whole history: seq · origin · status · ops in words · time · Revert.
@@ -19723,7 +19744,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           let action = null;
           if (!isHead && editable && ["accepted", "discarded", "candidate", "failed"].includes(h.status)) {
             const to = snapshots.get(seq);
-            const r = to ? drRevertOps(headPatch(), to) : { refused: "snapshot not loaded" };
+            const r = to ? drRevertHere(drRevertOps(headPatch(), to), state.honesty) : { refused: "snapshot not loaded" };
             if (r.ops && r.ops.length) {
               action = el("button", { class: "btn btn-xs", type: "button", onclick: async (e) => {
                 const b = e.currentTarget;
@@ -19731,10 +19752,19 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
               } }, "Revert");
             } else action = el("button", { class: "btn btn-xs", type: "button", disabled: true, title: r.refused || "nothing to revert" }, "Revert");
           }
-          const opsWords = (Array.isArray(h.operations) ? h.operations : []).map(drOpWords).filter(Boolean);
+          // An op that draws nothing on this drawing now (getDrawingSpec history[].inert): a muted suffix, the reason on hover.
+          const inertAt = new Map((Array.isArray(h.inert) ? h.inert : []).map((x) => [Number(x.index), x.why]));
+          const opsWords = [];
+          (Array.isArray(h.operations) ? h.operations : []).forEach((o, i) => {
+            const w = drOpWords(o);
+            if (!w) return;
+            if (opsWords.length) opsWords.push(" · ");
+            opsWords.push(w);
+            if (inertAt.has(i)) opsWords.push(el("span", { class: "muted", title: inertAt.get(i) }, " · does nothing"));
+          });
           return el("tr", {}, [
             el("td", { class: "num" }, `#${seq}`), el("td", {}, h.origin || ""), el("td", {}, drPatchStatusChip(h.status)),
-            el("td", { class: "wrap", title: h.origin === "dialogue" && h.prompt ? h.prompt : null }, opsWords.length ? opsWords.join(" · ") : el("span", { class: "muted" }, "—")),
+            el("td", { class: "wrap", title: h.origin === "dialogue" && h.prompt ? h.prompt : null }, opsWords.length ? opsWords : el("span", { class: "muted" }, "—")),
             el("td", {}, drWhen(h.created_at)), el("td", {}, [threadLink(h), action].filter(Boolean)),
           ]);
         })),

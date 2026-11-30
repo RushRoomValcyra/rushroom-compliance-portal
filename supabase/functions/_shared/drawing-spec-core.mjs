@@ -143,6 +143,27 @@ export const VIEW_KIND_REQUIRED = Object.freeze({
   cup_section: ["through"],
 });
 
+/** The sheet kinds only a door is drawn on (drawset hinge_sheet / door_overview / part_sheet). */
+export const DOOR_SHEET_KINDS = Object.freeze(["door_overview", "hinge_sheet", "part_sheet"]);
+/** The view kinds that print their own caption ("SECTION B-B 1:2"): a caption there is never read. */
+export const SECTION_VIEW_KINDS = Object.freeze(["section", "groove_section", "cup_section"]);
+
+/** What each view kind may carry besides `kind`: the arguments drawset READS
+ *  for that kind (DRAWING_CONTROLS.md §5 step 2). Anything else on an add_view
+ *  would draw nothing, so it is refused.
+ *    edge:           caption drawset.py:3571; drawn at its sheet's scale (step 2 item 4); labels never read
+ *    section:        caption hard-coded :3717
+ *    groove_section: caption hard-coded :3821
+ *    detail:         caption :4008 (a door's hinge_sheet); labels never read
+ *    cup_section:    labels :4053; caption hard-coded :4058-4059 */
+export const VIEW_KIND_ARGS = Object.freeze({
+  edge: Object.freeze(["edge", "caption"]),
+  section: Object.freeze(["through", "normal", "y_max_shown", "y_min_shown", "scale", "labels"]),
+  groove_section: Object.freeze(["groove", "x_shown", "scale", "labels"]),
+  detail: Object.freeze(["around", "box", "scale", "caption"]),
+  cup_section: Object.freeze(["through", "x_shown", "scale", "labels"]),
+});
+
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
@@ -354,6 +375,41 @@ function checkArg(name, type, v, ctx) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// What draws nothing (DRAWING_CONTROLS.md §5 step 2): the words, one source
+// for validateOp (a new op, context-free), contextRefusal (a new op, against
+// the drawing) and inertInPatch / inertOp (a stored op, flagged at read time).
+// ---------------------------------------------------------------------------
+/** An `L-L` view id: drawset names every section-type view so (drawset.py:957, :2227). */
+const SECTION_ID = /^([A-Z])-\1$/;
+/** A single-letter view id: on a panel, an edge view (drawset.py:950-959, :2222-2223). */
+const EDGE_ID = /^[A-Z]$/;
+export const HONESTY_WORDS = Object.freeze({
+  edge_scale: "an edge view is drawn at its sheet's scale; change the sheet's scale (set_sheet)",
+  edge_labels: "an edge view prints no face labels; labels apply to sections",
+  detail_labels: "a detail view prints no face labels; labels apply to sections",
+  edge_range: "an edge view draws the whole edge; y_max_shown, y_min_shown and x_shown apply to sections",
+  detail: "a panel has no hinge sheet; a detail view is drawn only on a door's hinge sheet",
+  cup_section: "a panel has no cup to section; a cup section is drawn only on a door's hinge sheet",
+  name_edge: "under the type's rules an edge is named by its word (front, rear, bottom, top); the name would not print",
+  labels_composed: "under the type's rules a section's faces are named by their edge words; labels would not print",
+});
+const sectionKindCaptionWhy = (kind) => `a ${kind} view prints its own caption (SECTION and its scale); caption applies to edge and detail views`;
+const sectionCaptionWhy = (id) => `${id} is a section; a section prints its own caption (SECTION ${id} and its scale); caption applies to edge and detail views`;
+const doorSheetWhy = (kind) => `a ${kind} is a door sheet; a panel is drawn on overview and face sheets`;
+const doorSheetInertWhy = (kind) => `a ${kind} is a door sheet; on a panel it switches the type's rules off and a hinge sheet without a detail view fails`;
+/** Why an add_view of `kind` may not carry `k` (null: it may). */
+function addViewArgWhy(kind, k) {
+  if ((VIEW_KIND_ARGS[kind] || []).includes(k)) return null;
+  if (k === "caption" && SECTION_VIEW_KINDS.includes(kind)) return sectionKindCaptionWhy(kind);
+  if (k === "scale" && kind === "edge") return HONESTY_WORDS.edge_scale;
+  if (k === "labels" && kind === "edge") return HONESTY_WORDS.edge_labels;
+  if (k === "labels" && kind === "detail") return HONESTY_WORDS.detail_labels;
+  return `${k} does not apply to ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} view`;
+}
+/** The view-range knobs: drawset's edge_view never reads them (drawset.py:3489-3586). */
+const RANGE_KNOBS = ["y_max_shown", "y_min_shown", "x_shown"];
+
 /** Validate one op → { ok: normalisedOp } | { reason }. */
 export function validateOp(raw) {
   if (!isObj(raw)) return { reason: "op must be an object" };
@@ -411,15 +467,17 @@ export function validateOp(raw) {
     case "add_view": {
       const need = VIEW_KIND_REQUIRED[out.kind] || [];
       for (const k of need) if (out[k] === undefined) return { reason: `add_view: a ${out.kind} view needs ${need.join(" and ")}` };
-      const allowed = ["kind", "scale", "caption", "labels", ...need,
-        ...(out.kind === "section" ? ["normal", "y_max_shown", "y_min_shown"] : []),
-        ...(out.kind === "groove_section" || out.kind === "cup_section" ? ["x_shown"] : [])];
+      // Only what drawset reads for the kind (VIEW_KIND_ARGS); the words say why.
       for (const k of Object.keys(out)) {
-        if (k === "op" || k === "reason") continue;
-        if (!allowed.includes(k)) return { reason: `add_view: ${k} does not apply to a ${out.kind} view` };
+        if (k === "op" || k === "reason" || k === "kind") continue;
+        const why = addViewArgWhy(out.kind, k);
+        if (why) return { reason: `add_view: ${why}` };
       }
       break;
     }
+    case "set_view":
+      if (out.caption !== undefined && SECTION_ID.test(out.id)) return { reason: `set_view: ${sectionCaptionWhy(out.id)}` };
+      break;
     case "add_sheet":
       if (out.kind === "face" && out.y_range === undefined) return { reason: "add_sheet: a face sheet needs y_range" };
       if (out.kind === "part_sheet" && out.part === undefined) return { reason: "add_sheet: a part_sheet needs part" };
@@ -439,6 +497,131 @@ export function validateOps(ops) {
     if (r.ok) ok.push(r.ok); else rejected.push({ op: raw, reason: r.reason });
   }
   return { ok, rejected };
+}
+
+// ---------------------------------------------------------------------------
+// The drawing's context (DRAWING_CONTROLS.md §5 step 2). validateOp stays
+// context-free; these read what the drawing is — a panel or a door, composed
+// under a type's rules or not — and refuse a NEW op that would draw nothing
+// there. A STORED op is never refused or rewritten: inertInPatch / inertOp
+// name it at read time (getDrawingSpec honesty), and it renders as before.
+// Unknown (null) never refuses.
+// ---------------------------------------------------------------------------
+const doorSheetIn = (sheets) => Array.isArray(sheets) && sheets.some((s) => isObj(s) && DOOR_SHEET_KINDS.includes(s.kind));
+/** A body that carries a rule set: the first two RULE_BODY_KEYS, rules and edges,
+ *  decide (drawset.py:2370 composes when rules or stated edges exist). */
+const hasEdges = (b) => isObj(b) && isObj(b.edges) && Object.keys(b.edges).length > 0;
+const rulesOf = (b) => (isObj(b) && Array.isArray(b.rules) ? b.rules.filter(isObj) : []);
+/** Mirror of drawset.py compose_rules (:1245-1259) and :2311-2313: the Base's rules
+ *  less those the type switches `off` (a type rule with a Base id replaces it), plus
+ *  the type's rules; edges are the type's or else the Base's. With no type, the body's own. */
+const hasRuleSet = (body, baseBody) => {
+  if (!isObj(baseBody)) return rulesOf(body).length > 0 || hasEdges(body);
+  if (rulesOf(body).length > 0 || hasEdges(body) || hasEdges(baseBody)) return true;
+  const off = new Set(isObj(body) && Array.isArray(body.off) ? body.off : []);
+  return rulesOf(baseBody).some((r) => !off.has(r.id));
+};
+
+/** viewContext({ version, baseBody, patch, job }) → { panel, composed, composed_from }
+ *  version:  the drawing_spec_versions row the live head is on ({ id, kind, body })
+ *  baseBody: the Base body when version is a type version, else null
+ *  patch:    the live head's patch snapshot (or null)
+ *  job:      the current issue's render job ({ spec_version_id, result }) or null
+ *  panel: a template version, or a per-part spec with no door sheet (in its body or added by the patch).
+ *  composed: the render's fact (result.layout, drawset.py:5380-5382) when that render is on
+ *  the version; otherwise rules or stated edges in the type or Base body (drawset.py:2306-2370). */
+export function viewContext({ version, baseBody, patch, job } = {}) {
+  if (!isObj(version)) return { panel: null, composed: null, composed_from: null };
+  const body = isObj(version.body) ? version.body : {};
+  const patchDoor = isObj(patch) && isObj(patch.sheets) && doorSheetIn(patch.sheets.add);
+  const panel = version.kind === "template" ? true : !(doorSheetIn(body.sheets) || patchDoor);
+  if (isObj(job) && isObj(job.result) && job.spec_version_id != null && job.spec_version_id === version.id) {
+    return { panel, composed: job.result.layout != null, composed_from: "render" };
+  }
+  const composed = hasRuleSet(body, baseBody) && panel && !patchDoor;
+  return { panel, composed, composed_from: "spec" };
+}
+
+const refusal = (op, why, category, lives_in) => ({ reason: `${op}: ${why}`, category, lives_in });
+
+/** contextRefusal(op, ctx) → null | { reason, category, lives_in }. `op` is
+ *  already normalised by validateOp. Only a NEW op meets this. */
+export function contextRefusal(op, ctx) {
+  if (!isObj(op) || !isObj(ctx)) return null;
+  const panel = ctx.panel === true, composed = ctx.composed === true;
+  switch (op.op) {
+    case "add_view":
+      if (panel && op.kind === "detail") return refusal("add_view", HONESTY_WORDS.detail, "needs_code", "drawset.py");
+      if (panel && op.kind === "cup_section") return refusal("add_view", HONESTY_WORDS.cup_section, "needs_code", "drawset.py");
+      if (composed && op.labels !== undefined) return refusal("add_view", HONESTY_WORDS.labels_composed, "scope", "portal");
+      return null;
+    case "add_sheet":
+      if (panel && DOOR_SHEET_KINDS.includes(op.kind)) return refusal("add_sheet", doorSheetWhy(op.kind), "needs_code", "drawset.py");
+      return null;
+    case "name_edge":
+      if (composed) return refusal("name_edge", HONESTY_WORDS.name_edge, "scope", "portal");
+      return null;
+    case "set_view":
+      if (composed && op.labels !== undefined) return refusal("set_view", HONESTY_WORDS.labels_composed, "scope", "portal");
+      // Rule 4a: an edge view follows its sheet's scale (the engine pins it), so
+      // its own scale draws nothing. A stored one is flagged (inertOp, inertInPatch).
+      if (panel && EDGE_ID.test(String(op.id)) && op.scale !== undefined) return refusal("set_view", HONESTY_WORDS.edge_scale, "house_style", "house_rule");
+      if (panel && EDGE_ID.test(String(op.id)) && op.labels !== undefined) return refusal("set_view", HONESTY_WORDS.edge_labels, "house_style", "house_rule");
+      if (panel && EDGE_ID.test(String(op.id)) && RANGE_KNOBS.some((k) => op[k] !== undefined)) return refusal("set_view", HONESTY_WORDS.edge_range, "house_style", "house_rule");
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** What a stored op draws nothing for, judged against the drawing as it stands
+ *  now: validateOp's step-2 refusals (context-free), else contextRefusal. null: it draws. */
+export function inertOp(op, ctx) {
+  if (!isObj(op) || typeof op.op !== "string") return null;
+  if (op.op === "add_view" && VIEW_KINDS.includes(op.kind)) {
+    for (const k of ["caption", "scale", "labels"]) {
+      const why = op[k] !== undefined ? addViewArgWhy(op.kind, k) : null;
+      if (why) return why;
+    }
+  }
+  if (op.op === "set_view" && op.caption !== undefined && SECTION_ID.test(String(op.id))) return sectionCaptionWhy(op.id);
+  const cr = contextRefusal(op, ctx);
+  if (cr) return cr.reason.replace(/^[a-z_]+: /, "");
+  return null;
+}
+
+/** inertInPatch(patch, ctx) → [{ key, why }]: what a stored snapshot carries
+ *  that draws nothing on this drawing. Read only; nothing is removed. */
+export function inertInPatch(patch, ctx) {
+  const out = [];
+  if (!isObj(patch)) return out;
+  const c = isObj(ctx) ? ctx : {};
+  const panel = c.panel === true, composed = c.composed === true;
+  const views = isObj(patch.views) ? patch.views : {};
+  (Array.isArray(views.add) ? views.add : []).forEach((v, i) => {
+    if (!isObj(v)) return;
+    if (panel && (v.kind === "detail" || v.kind === "cup_section")) { out.push({ key: `views.add[${i}]`, why: HONESTY_WORDS[v.kind] }); return; }
+    if (v.caption !== undefined && SECTION_VIEW_KINDS.includes(v.kind)) out.push({ key: `views.add[${i}].caption`, why: sectionKindCaptionWhy(v.kind) });
+    if (v.scale !== undefined && v.kind === "edge") out.push({ key: `views.add[${i}].scale`, why: HONESTY_WORDS.edge_scale });
+    if (v.labels !== undefined) {
+      if (v.kind === "edge" || v.kind === "detail") out.push({ key: `views.add[${i}].labels`, why: addViewArgWhy(v.kind, "labels") });
+      else if (composed) out.push({ key: `views.add[${i}].labels`, why: HONESTY_WORDS.labels_composed });
+    }
+  });
+  for (const [id, knobs] of Object.entries(isObj(views.set) ? views.set : {})) {
+    if (!isObj(knobs)) continue;
+    const edge = panel && EDGE_ID.test(id);
+    if (knobs.caption !== undefined && SECTION_ID.test(id)) out.push({ key: `views.set.${id}.caption`, why: sectionCaptionWhy(id) });
+    if (knobs.scale !== undefined && edge) out.push({ key: `views.set.${id}.scale`, why: HONESTY_WORDS.edge_scale });
+    if (knobs.labels !== undefined && (edge || composed)) out.push({ key: `views.set.${id}.labels`, why: composed ? HONESTY_WORDS.labels_composed : HONESTY_WORDS.edge_labels });
+    if (edge) for (const k of RANGE_KNOBS) if (knobs[k] !== undefined) out.push({ key: `views.set.${id}.${k}`, why: HONESTY_WORDS.edge_range });
+  }
+  if (composed) for (const edge of Object.keys(isObj(patch.edge_names) ? patch.edge_names : {})) out.push({ key: `edge_names.${edge}`, why: HONESTY_WORDS.name_edge });
+  const sheets = isObj(patch.sheets) ? patch.sheets : {};
+  if (panel) (Array.isArray(sheets.add) ? sheets.add : []).forEach((s, i) => {
+    if (isObj(s) && DOOR_SHEET_KINDS.includes(s.kind)) out.push({ key: `sheets.add[${i}]`, why: doorSheetInertWhy(s.kind) });
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -545,6 +545,8 @@ export function catchFinishCheck({ result, itemParts }) {
 export function buildCatchInput({ datums, rules, edges, parts, cache, labels, mark }) {
   const d = plainObj(datums) ? datums : {};
   const base = { datums: {} };
+  // Base datums: x and y are the as-modelled answer of the front and bottom edge tests; inside_face is read only by an as_modelled inside test; without rules or stated edges the derivation decides all three (only y_from_top_within is read).
+  // (Marked, not removed: DRAWING_CONTROLS.md §5 step 2 item 7, decision D8.)
   for (const k of ["x", "y", "inside_face"]) if (d[k] !== undefined) base.datums[k] = d[k];
   const c = cache instanceof Map ? cache : new Map(Object.entries(cache || {}));
   const l = labels instanceof Map ? labels : new Map(Object.entries(labels || {}));

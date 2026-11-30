@@ -71,6 +71,7 @@ import {
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys, ownSettingsCount,
+  viewContext, contextRefusal, inertInPatch, inertOp,
 } from "../_shared/drawing-spec-core.mjs";
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
@@ -11369,13 +11370,24 @@ Deno.serve(async (req) => {
     const headVid = headVersionId({ head, on: pinned?.id ?? null });
     const headVersion = !headVid ? null : pinned?.id === headVid ? pinned : pendingVersion?.id === headVid ? pendingVersion : await loadSpecVersion(tdb, headVid);
     let template_scope: any = templateScopeGate({ version: null });
+    let headBaseBody: any = null;
     if (headVersion) {
       const [{ data: hvPin }, { data: hvCat }] = await Promise.all([
         tdb("drawing_spec_versions").select("id, base_version_id").eq("id", headVersion.id).maybeSingle(),
         tdb("drawing_render_specs").select("name, level, portal_owned").eq("name", headVersion.name).maybeSingle(),
       ]);
       template_scope = templateScopeGate({ version: { name: headVersion.name, kind: headVersion.kind, base_version_id: hvPin?.base_version_id ?? null }, catalogue: hvCat ?? null });
+      if (hvPin?.base_version_id) headBaseBody = (await loadSpecVersion(tdb, hvPin.base_version_id))?.body ?? null;
     }
+    // Honesty (DRAWING_CONTROLS §5 step 2): what the live head's snapshot carries that
+    // draws nothing on this drawing. Read only: a stored op is flagged, never refused or removed.
+    const viewCtx = viewContext({ version: headVersion, baseBody: headBaseBody, patch: head?.patch ?? null, job: issueJob });
+    const honesty = {
+      panel: viewCtx.panel, composed: viewCtx.composed, composed_from: viewCtx.composed_from,
+      inert: inertInPatch(head?.patch ?? null, viewCtx),
+    };
+    // Each history row's ops judged against the drawing as it stands NOW (not as it was then).
+    const inertOps = (ops: any) => (Array.isArray(ops) ? ops : []).map((op: any, index: number) => ({ index, why: inertOp(op, viewCtx) })).filter((x: any) => x.why);
     const askNow = Date.now();
     const open = await readOpenAskThread(tdb, drawing, patches, { head, tail: latest, on: pinned, revision: onRevision }, askNow);
     const lastClosed = (await closedAskThreads(tdb, drawing.id, 1))[0] ?? null;
@@ -11407,15 +11419,21 @@ Deno.serve(async (req) => {
       patch: patchOut(accepted),
       latest: patchOut(latest),
       open: patches.filter((p) => p.status === "proposed" || p.status === "candidate").map(patchOut),
-      history: patches.map((p) => ({
-        patch_id: p.id, seq: p.seq, origin: p.origin, status: p.status, operations: p.operations, patch_sha256: p.patch_sha256,
-        spec_version_id: p.spec_version_id, created_by: p.created_by, created_at: p.created_at, job_id: p.job_id, turn_id: p.turn_id,
-        // A dialogue step's confirmed request: the History line's hover (ASK_THREAD §5.4).
-        prompt: p.origin === "dialogue" ? (p.prompt ?? null) : null,
-      })),
+      history: patches.map((p) => {
+        const inert = inertOps(p.operations);
+        return {
+          patch_id: p.id, seq: p.seq, origin: p.origin, status: p.status, operations: p.operations, patch_sha256: p.patch_sha256,
+          spec_version_id: p.spec_version_id, created_by: p.created_by, created_at: p.created_at, job_id: p.job_id, turn_id: p.turn_id,
+          // A dialogue step's confirmed request: the History line's hover (ASK_THREAD §5.4).
+          prompt: p.origin === "dialogue" ? (p.prompt ?? null) : null,
+          // Only when non-empty: [{ index, why }], positions in operations that draw nothing now.
+          ...(inert.length ? { inert } : {}),
+        };
+      }),
       issue_job: issueJob ? { id: issueJob.id, issue: issueJob.issue, status: issueJob.status, result: issueJob.result ?? null } : null,
       artifacts: specArtifactUrls(issueJob?.result ? await signRenderArtifacts(issueJob.result) : null),
       template_scope,
+      honesty,
       part_type: p8.part_type, template_state: p8.template_state, base: p8.base, own_settings: p8.own_settings,
       scope_gate: p8.scope_gate, rule_names: p8.rule_names,
       thread: open?.view ?? null,
@@ -11501,8 +11519,20 @@ Deno.serve(async (req) => {
         version = (await loadSpecVersion(tdb, headVersionId({ head, on: live.on?.id ?? null }))) ?? version;
       }
     }
+    // What the drawing is (a panel or a door; composed under a type's rules or not)
+    // refuses a NEW op that would draw nothing here (DRAWING_CONTROLS §5 step 2).
+    // Stored ops are not judged here: applySpecOps validates only these new ones.
+    const issueJob = await currentIssueRenderJob(tdb, drawing);
+    const typeBase = await typeVersionBase(tdb, version);
+    const viewCtx = viewContext({ version, baseBody: typeBase?.body ?? null, patch: head?.patch ?? null, job: issueJob });
+    const admittedOps: any[] = [];
+    for (const op of checked.ok) {
+      const cr = contextRefusal(op, viewCtx);
+      if (cr) rejected.push({ op, reason: cr.reason }); else admittedOps.push(op);
+    }
+    if (!admittedOps.length) return json({ error: th ? ASK_SENTENCES.rejected : "no operation was admitted", rejected }, 400);
     const basePatch = head ? head.patch : emptyPatch({ name: version.name, version: version.version });
-    const applied = applySpecOps(basePatch, checked.ok);
+    const applied = applySpecOps(basePatch, admittedOps);
     for (const r of applied.rejected || []) rejected.push(r);
     // On a thread the record is exactly what the patch contains: a rejection writes nothing.
     if (th && rejected.length) return json({ error: ASK_SENTENCES.rejected, rejected }, 400);
@@ -11514,7 +11544,7 @@ Deno.serve(async (req) => {
     const patch_sha256 = await canonicalSha(patch);
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
       drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: version.id,
-      patch, patch_sha256, operations: checked.ok, origin, turn_id,
+      patch, patch_sha256, operations: admittedOps, origin, turn_id,
       // On a thread: the confirmed request, and the answer and marks as stored on the turn.
       prompt: th ? request : body.prompt != null ? String(body.prompt).slice(0, 4000) : null,
       selection: th ? th.turn.selection ?? null : body.selection && typeof body.selection === "object" ? body.selection : null,
@@ -11531,9 +11561,8 @@ Deno.serve(async (req) => {
     if (th && row?.id) await tdb("drawing_spec_turns").update({ thread_step_id: row.id }).eq("id", th.first.id).eq("thread_key", th.key);
     // The blast radius before the 20 s job: the rows of the current issue's
     // dimension list these ops would change.
-    const issueJob = await currentIssueRenderJob(tdb, drawing);
     const dims = issueJob?.result?.artifacts?.dimensions ? await loadJobDimensions(issueJob.result) : [];
-    const touched = dims.length ? touchedEntities(checked.ok, dims) : [];
+    const touched = dims.length ? touchedEntities(admittedOps, dims) : [];
     return json({
       patch_id: row?.id, seq: row?.seq, patch, patch_sha256, rejected, touched, base: { name: version.name, version: version.version },
       ...(th ? { thread: { id: th.first.id, step: { patch_id: row?.id ?? null, seq: row?.seq ?? null } } } : {}),
@@ -11620,6 +11649,17 @@ Deno.serve(async (req) => {
     // Phase 8 (S11, §3.4): on a typed drawing the Base or its type governs, a Template step goes To sandbox of that type.
     if (body.to === "sandbox") return await promoteToSandboxAt(tdb, session, { drawing, version, promoted: pro.promoted, kept: pro.kept, rejected: pro.rejected, selection: body.selection, catalogue: promoCat, pin: promoPin });
     if (!gate.open) return json({ error: gate.reason, page: "drawing_templates" }, gate.code === "per_part" ? 400 : 409);
+    // The drawing-level ops ride on the carry row as NEW ops: the same context
+    // refusal as applyDrawingSpecOps (DRAWING_CONTROLS §5 step 2), worked out on
+    // the version promoted from, before any version or patch row is written.
+    const issueJob = await currentIssueRenderJob(tdb, drawing);
+    const promoTypeBase = await typeVersionBase(tdb, version);
+    const promoCtx = viewContext({ version, baseBody: promoTypeBase?.body ?? null, patch: head?.patch ?? null, job: issueJob });
+    const kept: any[] = [];
+    for (const op of pro.kept) {
+      const cr = contextRefusal(op, promoCtx);
+      if (cr) rejected.push({ op, reason: cr.reason }); else kept.push(op);
+    }
     if (th && step) {
       if (await askStepRendering(tdb, session, step)) return json({ error: ASK_SENTENCES.rendering }, 409);
       const gone = await discardThreadStep(tdb, step);
@@ -11653,11 +11693,11 @@ Deno.serve(async (req) => {
     // the body now says, plus the ops below the template ceiling.
     const basePatch = head ? head.patch : emptyPatch({ name: version.name, version: version.version });
     const stripped = stripPromoted(basePatch, pro.promoted);
-    const applied = pro.kept.length ? applySpecOps(stripped, pro.kept) : { patch: stripped, rejected: [] };
+    const applied = kept.length ? applySpecOps(stripped, kept) : { patch: stripped, rejected: [] };
     for (const r of applied.rejected || []) rejected.push(r);
     const patch = { ...applied.patch, base: { name: version.name, version: have.version } };
     const patch_sha256 = await canonicalSha(patch);
-    const operations = [...pro.promoted.map((o: any) => ({ ...o, promoted_to: `${version.name} v${have.version}` })), ...pro.kept];
+    const operations = [...pro.promoted.map((o: any) => ({ ...o, promoted_to: `${version.name} v${have.version}` })), ...kept];
     const { data: row, error } = await tdb("drawing_spec_patches").insert({
       drawing_id, seq: latestSeq + 1, parent_id: head?.id ?? null, spec_version_id: have.id,
       patch, patch_sha256, operations, origin: "carry", turn_id,
@@ -11680,13 +11720,12 @@ Deno.serve(async (req) => {
         detail: { name: version.name, from_version: version.version, to_version: have.version, version_id: have.id, drawing_id, drawing_number: drawing.drawing_number, ops: pro.promoted, note },
       });
     } catch { /* the version row and the patch row are the record */ }
-    const issueJob = await currentIssueRenderJob(tdb, drawing);
     const dims = issueJob?.result?.artifacts?.dimensions ? await loadJobDimensions(issueJob.result) : [];
-    const touched = dims.length ? touchedEntities([...pro.promoted, ...pro.kept], dims) : [];
+    const touched = dims.length ? touchedEntities([...pro.promoted, ...kept], dims) : [];
     return json({
       version: { id: have.id, name: have.name, version: have.version, body_sha256: have.body_sha256, origin: have.origin ?? "portal" },
       previous_version: version.version,
-      patch_id: row?.id, seq: row?.seq, patch, patch_sha256, promoted: pro.promoted, kept: pro.kept, rejected, touched,
+      patch_id: row?.id, seq: row?.seq, patch, patch_sha256, promoted: pro.promoted, kept, rejected, touched,
       base: { name: version.name, version: have.version },
       ...(th ? { thread: { id: th.first.id, step: { patch_id: row?.id ?? null, seq: row?.seq ?? null }, closed: "applied" } } : {}),
     });

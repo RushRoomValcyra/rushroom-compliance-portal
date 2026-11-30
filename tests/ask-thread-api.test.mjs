@@ -50,7 +50,8 @@ const page = (op, extra = {}) => ({ level: "drawing", above_scope: false, promot
 const TOL_F = { op: "set_tolerance", kind: "general", tol: "ISO 2768-f", reason: "finer" };
 const TOL_C = { op: "set_tolerance", kind: "outline", tol: "+0 -0.3", reason: "tighter" };
 const DEPTH = { op: "override_dimension", at: Sim.HOLE8_LO, kind: "depth", tol: "+0.5 -0", reason: "deeper pocket" };
-const VIEW_SCALE = { op: "set_view", id: "A", scale: 5, reason: "bigger" };
+// A section keeps its own scale; an edge view's is refused on a template (rule 4a).
+const VIEW_SCALE = { op: "set_view", id: "B-B", scale: 5, reason: "bigger" };
 const VIEW_NOTHING = { op: "set_view", id: "A", reason: "nothing to set" };
 const MARKS = { sheet: 2, entities: [Sim.mark(Sim.DIMS[1])], region_model: null };
 const iso = (ms) => new Date(ms).toISOString();

@@ -31,7 +31,7 @@ import { json } from "../../_shared/http.ts";
 import type { Timer } from "../../_shared/timing.ts";
 import {
   SPEC_VOCAB, OPS, OP_LEVEL, LEVELS, REFUSAL_CATEGORIES, LIVES_IN, TOLERANCE_KINDS, OVERRIDE_KINDS, POS_OVERRIDE_KINDS,
-  VIEW_KIND_REQUIRED, levelOf, validateOps, isBareNumber,
+  VIEW_KIND_REQUIRED, VIEW_KIND_ARGS, levelOf, validateOps, isBareNumber, viewContext, contextRefusal,
   liveHead, chainTail, onVersionId, headVersionId,
 } from "../../_shared/drawing-spec-core.mjs";
 import {
@@ -100,7 +100,10 @@ function vocabularyCard(): string {
     lines.push(`- ${op}(${args.join(", ")}) — level ${(OP_LEVEL as Record<string, string>)[op]}`);
   }
   const types = Object.entries(ARG_TYPE_WORDS).map(([k, v]) => `  ${k}: ${v}`).join("\n");
-  return `${lines.join("\n")}\n\nArgument types:\n${types}\n\nView kinds and what each needs: ${Object.entries(VIEW_KIND_REQUIRED as Record<string, string[]>).map(([k, v]) => `${k} → ${v.join(" + ")}`).join("; ")}.`;
+  // What each view kind takes is what drawset reads for it (VIEW_KIND_ARGS); anything else is refused.
+  const takes = Object.entries(VIEW_KIND_ARGS as Record<string, readonly string[]>)
+    .map(([k, v]) => `${k} → ${v.join(", ")}${k === "edge" ? " (drawn at its sheet's scale)" : ""}`).join("; ");
+  return `${lines.join("\n")}\n\nArgument types:\n${types}\n\nView kinds and what each needs: ${Object.entries(VIEW_KIND_REQUIRED as Record<string, string[]>).map(([k, v]) => `${k} → ${v.join(" + ")}`).join("; ")}.\nWhat each view kind takes: ${takes}.\ndetail and cup_section are drawn only on a door's hinge sheet.`;
 }
 
 export const DRAWING_SPEC_PROMPT_V2 = `You turn an engineer's request about one production drawing into OPERATIONS over a closed vocabulary. The drawing is rendered by a program (drawset) from the part's STEP file, a house template and a per-drawing patch; the patch is the only thing that can change here. You propose; the engineer applies. You never write the patch yourself.
@@ -363,8 +366,9 @@ function rowsBlock(rows: any[], alreadySent: number, entities: any[], max: numbe
 // ---------------------------------------------------------------------------
 // The answer: coerce, validate, check every address, apply this turn's scope
 // ---------------------------------------------------------------------------
-function shapeAnswer(parsed: any, o: { scope: string; version: any; dims: any[]; checkPatch: any; ceiling: any[] | null; prevOps: any[] | null; L: typeof ASK_LIMITS }) {
+function shapeAnswer(parsed: any, o: { scope: string; version: any; ctx: any; dims: any[]; checkPatch: any; ceiling: any[] | null; prevOps: any[] | null; L: typeof ASK_LIMITS }) {
   const { scope, version, dims, checkPatch, ceiling, L } = o;
+  const viewCtx = o.ctx;
   const refusals: any[] = (Array.isArray(parsed.refusals) ? parsed.refusals : []).map((r: any) => ({
     request: String(r?.request ?? "").slice(0, 300),
     category: REFUSAL_CATEGORIES.includes(r?.category) ? r.category : "needs_code",
@@ -393,6 +397,13 @@ function shapeAnswer(parsed: any, o: { scope: string; version: any; dims: any[];
     // for a template, so on side_panel_left the op would render as a no-op.
     if (op.op === "set_sheet_plan" && version.kind !== "template") {
       refusals.push({ request: raw.reason || opName, category: "house_style", lives_in: "portal", detail: `${version.name} is a per-part spec with hand-written sheets; migrate the drawing to flat_panel first (decision 5)` });
+      continue;
+    }
+    // What the drawing is (a panel or a door; composed under a type's rules or
+    // not) refuses an op that would draw nothing here (DRAWING_CONTROLS §5 step 2).
+    const cr = contextRefusal(op, viewCtx);
+    if (cr) {
+      refusals.push({ request: raw.reason || opName, category: cr.category, lives_in: cr.lives_in, detail: cr.reason });
       continue;
     }
     admitted.push({ op, o });
@@ -469,6 +480,11 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
     ? await tdb("drawing_spec_versions").select("id, name, version, kind, body, base_version_id").eq("id", versionId).maybeSingle()
     : { data: null };
   if (!version) return json({ error: "The drawing has no governed spec yet; render an issue from a registered template first" }, 400);
+  // The drawing's context, once: a type version reads its Base's body too.
+  const { data: baseRow } = version.base_version_id
+    ? await tdb("drawing_spec_versions").select("body").eq("id", version.base_version_id).maybeSingle()
+    : { data: null };
+  const viewCtx = viewContext({ version, baseBody: baseRow?.body ?? null, patch: head?.patch ?? null, job });
   if (scope === "template") {
     // One gate with Promote (render-job-core): Template only where it can execute (§4.1 rule 6).
     const { data: cat } = await tdb("drawing_render_specs").select("name, level, portal_owned").eq("name", version.name).maybeSingle();
@@ -676,7 +692,7 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
         return await fail(502, ASK_ERRORS.unreadable);
       }
       const { reply, proposal } = shapeAnswer(parsed, {
-        scope, version, dims, checkPatch, ceiling: threaded ? ceiling : null,
+        scope, version, ctx: viewCtx, dims, checkPatch, ceiling: threaded ? ceiling : null,
         prevOps: newest && Array.isArray(newest.proposal?.operations) ? newest.proposal.operations : null, L,
       });
       // The drawing can move while the model writes: compare again before the answer stands (§3.3).

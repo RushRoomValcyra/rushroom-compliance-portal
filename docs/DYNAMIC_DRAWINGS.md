@@ -334,7 +334,7 @@ schema's enum and the validator are both generated from it.
 | `set_inside_face` | `side ∈ {min, max}` | `datums.inside_face` | applied **inside** `derive_template` for template renders (§5.4) |
 | `set_datum` | `axis ∈ {x, y}`, `side` | `datums.x` / `datums.y` | same |
 | `set_from_top_rule` | `within` (mm) | `datums.y_from_top_within` | a rule threshold, not a printed value |
-| `name_edge` | `edge ∈ {x_min, x_max, y_min, y_max, z_min, z_max}`, `name` | `edge_names[edge]` | |
+| `name_edge` | `edge ∈ {x_min, x_max, y_min, y_max, z_min, z_max}`, `name` | `edge_names[edge]` | refused under a type's rules (v490): an edge is named by its word there |
 | `set_edge_band` | `edge`, `text \| null` | `edge_band[edge]` | overview sheet only |
 | `set_hole_rule` | `D`, `axis`, `name?`, `dia_tol?`, `depth_tol?`, `only_at?` | upsert `features[]` row keyed `(D, axis, only_at)` | drawset's existing class rule |
 | `remove_hole_rule` | `D`, `axis`, `only_at?` | remove that row | |
@@ -342,11 +342,11 @@ schema's enum and the validator are both generated from it.
 | `remove_override` | `at`, `kind` | remove | |
 | `add_pair` / `remove_pair` | `D`, `cc`, `about?` | `pairs[]` | `cc` selects; the printed c/c is measured |
 | `add_ctq` / `remove_ctq` | `a {D, column}`, `b {D, column}`, `within`, `label` / `label` | `ctq[]` | |
-| `set_view` | `id`, `scale?`, `caption?`, `y_max_shown?`, `y_min_shown?`, `x_shown?`, `labels?` | `views.set[id]` | merged after derivation |
-| `add_view` | `kind ∈ {edge, section, groove_section, detail, cup_section}` + that kind's knobs | `views.add[]` | id assigned by drawset (next letter) |
+| `set_view` | `id`, `scale?`, `caption?`, `y_max_shown?`, `y_min_shown?`, `x_shown?`, `labels?` | `views.set[id]` | merged after derivation. caption: edge and detail only; an `L-L` id is a section and is refused; on a panel a single-letter id is an edge view: no labels and no `y_max_shown` / `y_min_shown` / `x_shown` (refused), no own scale (refused, v490, rule 4a; a stored one is flagged "does nothing"); labels refused under rules |
+| `add_view` | `kind ∈ {edge, section, groove_section, detail, cup_section}` + that kind's knobs | `views.add[]` | id assigned by drawset (next letter). Args per kind = `VIEW_KIND_ARGS` (v490); detail and cup_section refused on panels |
 | `remove_view` | `id` | `views.remove[]` | completeness may fail → job fails, draft untouched |
-| `set_sheet` | `sheet`, `scale?`, `orient?`, `y_range?`, `views?` | `sheets.set[sheet]` | after derivation |
-| `add_sheet` / `remove_sheet` | `kind` + knobs / `sheet` | `sheets.add[]` / `remove[]` | |
+| `set_sheet` | `sheet`, `scale?`, `orient?`, `y_range?`, `views?` | `sheets.set[sheet]` | after derivation. A patched orient, scale or y_range is fit-checked by the engine (step 2 item 5, in `engine-step2-final.patch`, not yet applied; the plan-proof pin `run_plan.py:1054-1057` moved by owner decision 2026-11-30): an overflow fails the render with kind `layout`, "sheet N does not fit: …"; until the patch is applied an overflow overflows silently |
+| `add_sheet` / `remove_sheet` | `kind` + knobs / `sheet` | `sheets.add[]` / `remove[]` | an added sheet is fit-checked too once `engine-step2-final.patch` is applied (not yet); door sheet kinds refused on panels (v490) |
 
 Every op carries `reason` (≤160 chars). `applySpecOps(patch, ops)` returns
 `{ patch, rejected: [{ op, reason }] }`; a rejected op is shown as a refusal

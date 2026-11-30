@@ -101,6 +101,21 @@ Rules:
   control disabled with "migrate to flat_panel first" (DECISIONS 2026-11-26,
   §9 decision 5).
 
+**Refused by the drawing's context (v490).** Besides its level, an op meets
+two facts about the drawing, read in one place (`viewContext` in
+`drawing-spec-core.mjs`): whether it is a **panel** (a template version, or a
+per-part spec with no door sheet) and whether it is **composed** under a
+type's rules (the issue render's own `layout` when that render is on the
+head's version, otherwise rules or stated edges in the type or Base body;
+unknown refuses nothing). `contextRefusal` turns a new op that would draw
+nothing into a refusal with its reason: a detail view, a cup section or a door
+sheet on a panel; an edge name or section labels under a type's rules; labels
+or an own scale on a panel's edge view. portal-ai's Send lists it under the card's refusals
+(after the `set_sheet_plan` check), and portal-api's Apply refuses it too.
+A stored op is never refused or rewritten: `getDrawingSpec` flags it
+(`honesty.inert` on the live head, `inert` on a History row), and the History
+shows " · does nothing" with the reason on hover (DRAWING_CONTROLS §5 step 2).
+
 Why a control and not a question from the model: the model's job is to turn
 intent into named operations over a closed grammar. "Did you mean every
 drawing?" is a question it would have to ask on every turn, and a wrong guess

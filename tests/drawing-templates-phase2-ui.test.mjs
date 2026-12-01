@@ -50,7 +50,8 @@ test("the actions of the contract are called with its fields", () => {
   const calls = {
     createDrawingTemplateSandbox: /\{ part_type_id: t\.id, name \}/,
     getDrawingTemplateSandbox: /\{ id \}/,
-    applyDrawingTemplateOps: /\{ id: S\.id, rev: S\.sb\.rev, ops, \.\.\.\(o\.marks && o\.marks\.length \? \{ marks: o\.marks \} : \{\}\) \}/,
+    // Phase 7: Add from the Ask carries its turn (the thread closes "added").
+    applyDrawingTemplateOps: /\{ id: S\.id, rev: S\.sb\.rev, ops, \.\.\.\(o\.marks && o\.marks\.length \? \{ marks: o\.marks \} : \{\}\), \.\.\.\(o\.turnId \? \{ turn_id: o\.turnId \} : \{\}\) \}/,
     removeDrawingTemplateOp: /\{ id: S\.id, rev: S\.sb\.rev, index \}/,
     renameDrawingTemplateSandbox: /\{ id: sb\.id, rev: sb\.rev, name \}/,
     setDrawingTemplateTryParts: /\{ id: S\.id, rev: S\.sb\.rev, component_ids: ids \}/,

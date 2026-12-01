@@ -612,6 +612,38 @@ export function catchCounts(part) {
   return out;
 }
 
+/** Phase 7 (the Ask's card before Add): what a PROBE rule takes on one part of a probe catch, the rule having been
+ *  appended last to the sandbox's rules (so it wins every overlap, as Add would make it). → null unless the part
+ *  was read; else { taken, ids, from_base_default, from_rules: { <rule id>: n }, at_least, short }. */
+export function probeCounts(part, probeId) {
+  if (!isObj(part) || part.status !== "ok") return null;
+  const r = (Array.isArray(part.rules) ? part.rules : []).find((x) => isObj(x) && x.id === probeId);
+  if (!r) return null;
+  const ids = Array.isArray(r.taken) ? r.taken.map(String) : [];
+  const from_rules = {};
+  const fromOthers = new Set();
+  for (const o of Array.isArray(part.overlaps) ? part.overlaps : []) {
+    if (!isObj(o) || !Array.isArray(o.rules) || !o.rules.includes(probeId)) continue;
+    fromOthers.add(String(o.hole ?? o.feature));
+    for (const id of o.rules) if (id !== probeId) from_rules[id] = (from_rules[id] || 0) + 1;
+  }
+  return {
+    taken: ids.length, ids, from_base_default: ids.filter((h) => !fromOthers.has(h)).length,
+    from_rules, at_least: isInt(r.at_least) ? r.at_least : 0, short: r.short === true,
+  };
+}
+
+/** The card's line for one part: "Takes 4 · 4 from Base default", "Takes 4 · 2 from Base default · 2 from Lower pair". */
+export function probeLine(c, rules) {
+  if (!isObj(c)) return "not read";
+  const nameOf = (id) => ((Array.isArray(rules) ? rules : []).find((r) => r && r.id === id) || {}).name || id;
+  const out = [`Takes ${c.taken}`];
+  if (c.from_base_default) out.push(`${c.from_base_default} from Base default`);
+  for (const [id, n] of Object.entries(c.from_rules || {})) out.push(`${n} from ${nameOf(id)}`);
+  if (c.short) out.push(`at least ${c.at_least}`);
+  return out.join(" · ");
+}
+
 /** Overlap lines on one part (§3.6): "loses 1 hole to Top fixing", keyed by the losing rule.
  *  The later rule in the list wins (Open decision 7, proposed). */
 export function overlapLines(part, rules) {

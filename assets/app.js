@@ -14399,6 +14399,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     let _dtplPv = [];           // the sheet viewers of the preview row that is open (phase 6)
     let _dtplRbTimer = null;    // the Drawings tab's Rebase drafts poll (phase 8)
     let _dtplDwJobTimer = null; // the Drawings tab's poll of its rows' candidate renders (phase 8)
+    let _dtplAskTimer = null;   // a sandbox Ask's probe catch poll (phase 7)
     function dtplCmpStop() {
       for (const v of _dtplCmp) { try { v.dispose(); } catch { /* already gone */ } }
       _dtplCmp = [];
@@ -14414,6 +14415,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (_dtplPvTimer) { clearTimeout(_dtplPvTimer); _dtplPvTimer = null; }
       if (_dtplRbTimer) { clearTimeout(_dtplRbTimer); _dtplRbTimer = null; }
       if (_dtplDwJobTimer) { clearTimeout(_dtplDwJobTimer); _dtplDwJobTimer = null; }
+      if (_dtplAskTimer) { clearTimeout(_dtplAskTimer); _dtplAskTimer = null; }
       dtplCmpStop();
       dtplPvStop();
       if (_dtplSheets) { try { _dtplSheets.dispose(); } catch { /* already gone */ } _dtplSheets = null; }
@@ -14625,11 +14627,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
 
     // "No part type": the untyped parts and panels, ticked, assigned in bulk.
+    // Suggest (phase 7, Q25) asks haiku for one type or none per part, up to 60 at a time,
+    // from name, description and part number: a suggestion stands on its row unticked,
+    // and a click on it ticks the row and sets the type. Assign stays the owner's.
     async function dtplUntypedList(notes) {
       const host = dtplHost();
       dtplStop();
       dtplState.view = "untyped";
-      const head = dtplHead([el("strong", {}, "No part type")]);
+      const suggestBtn = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Suggest types");
+      const head = dtplHead([el("strong", {}, "No part type")], [suggestBtn]);
       host.replaceChildren(head, drLoading("Loading parts…"));
       let comps;
       try {
@@ -14646,6 +14652,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const bulkEl = el("div", {});
       const warnEl = el("div", {}, (notes || []).map(dtplWarn));
       let bulkType = "";
+      // component_id → { part_type_id, part_type_name, reason } (none: part_type_id null).
+      const suggested = new Map();
+      const sugCells = new Map();
+      const checks = new Map();
       function paintBulk() {
         if (!picked.size) { bulkEl.replaceChildren(); return; }
         const sel = partTypeSelect(bulkType);
@@ -14670,17 +14680,64 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           el("button", { class: "btn btn-sm", type: "button", onclick: () => { picked.clear(); for (const cb of host.querySelectorAll(".dtpl-pick")) cb.checked = false; paintBulk(); } }, "Clear"),
         ]));
       }
-      const rows = list.map((c) => el("tr", {}, [
-        el("td", { style: "width:1.5rem" }, el("input", {
+      // A suggestion is a pill on its row: a click ticks the row and puts the type in the bulk bar.
+      // A pill of another type than the bar's starts a new selection, so Assign never gives a row a type it was not
+      // suggested (review fix): only rows of one type stay ticked together.
+      const paintSuggestion = (c) => {
+        const cell = sugCells.get(c.id);
+        const s = suggested.get(c.id);
+        if (!cell) return;
+        if (!s) { cell.replaceChildren(); return; }
+        if (!s.part_type_id) { cell.replaceChildren(el("span", { class: "muted", title: s.reason || null }, "—")); return; }
+        cell.replaceChildren(el("button", { class: "dtpl-cand", type: "button", title: s.reason || null, onclick: () => {
+          const cb = checks.get(c.id);
+          if (picked.size && bulkType !== s.part_type_id) {
+            picked.clear();
+            for (const x of checks.values()) x.checked = false;
+          }
+          if (cb && !cb.checked) { cb.checked = true; picked.add(c.id); }
+          bulkType = s.part_type_id;
+          paintBulk();
+        } }, s.part_type_name || "—"));
+      };
+      const rows = list.map((c) => {
+        const cb = el("input", {
           type: "checkbox", class: "dtpl-pick", "aria-label": "Select",
           onchange: (e) => { if (e.currentTarget.checked) picked.add(c.id); else picked.delete(c.id); paintBulk(); },
-        })),
-        el("td", {}, el("span", { style: "font-family:monospace;font-size:0.8125rem" }, c.part_number || "—")),
-        el("td", {}, c.name || "—"),
-      ]));
+        });
+        checks.set(c.id, cb);
+        const sug = el("td", {});
+        sugCells.set(c.id, sug);
+        return el("tr", {}, [
+          el("td", { style: "width:1.5rem" }, cb),
+          el("td", {}, el("span", { style: "font-family:monospace;font-size:0.8125rem" }, c.part_number || "—")),
+          el("td", {}, c.name || "—"),
+          sug,
+        ]);
+      });
+      // Suggest: the next 60 parts without a suggestion, one call under the button's bar.
+      suggestBtn.disabled = !list.length;
+      suggestBtn.onclick = async () => {
+        const ids = list.filter((c) => !suggested.has(c.id)).slice(0, 60).map((c) => c.id);
+        if (!ids.length) return;
+        warnEl.replaceChildren();
+        const res = await drBusy(suggestBtn, async () => {
+          try { return await API.post(token, "suggestPartTypes", { component_ids: ids }); }
+          catch (ex) { warnEl.replaceChildren(dtplWarn(ex.message)); return false; }
+        });
+        suggestBtn.disabled = !list.some((c) => !suggested.has(c.id));
+        if (!res || dtplState.view !== "untyped") return;
+        for (const x of Array.isArray(res.suggestions) ? res.suggestions : []) {
+          if (x && x.component_id) suggested.set(x.component_id, { part_type_id: x.part_type_id || null, part_type_name: x.part_type_name || null, reason: x.reason || "" });
+        }
+        // A part the answer did not name (typed meanwhile: skipped) is not asked again.
+        for (const id of ids) if (!suggested.has(id)) suggested.set(id, { part_type_id: null, part_type_name: null, reason: "" });
+        for (const c of list) paintSuggestion(c);
+        suggestBtn.disabled = !list.some((c) => !suggested.has(c.id));
+      };
       host.replaceChildren(head, el("div", { class: "card" }, [
         warnEl, bulkEl,
-        dtplTable(["", "Part number", "Name"], rows.length ? rows : [dtplEmpty(3, "No parts.")]),
+        dtplTable(["", "Part number", "Name", "Suggested"], rows.length ? rows : [dtplEmpty(4, "No parts.")]),
       ]));
     }
 
@@ -15542,6 +15599,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         // chip, the open row and its kept pane, the ticks of a sample, the bars.
         decideSlot: el("div", { class: "dtpl-pv" }), pvBarSlot: el("div", {}), pv: null, pvChip: "all", pvOpen: null, pvBox: null,
         pvPick: null, pvFold: new Map(), pvBars: new Map(), pvRun: null, pvSeq: 0, isBase: false, dropped: opts.dropped || null,
+        // Phase 7: the Ask row (a type's sandbox in play only); its node outlives a repaint, so a sentence being typed keeps its focus.
+        askSlot: el("div", { class: "dtpl-ask-slot" }), ask: null,
       };
       _dtplSb = S;
       S.page = page;
@@ -15556,6 +15615,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       S.saved = page.saved || null;
       if (S.catch && S.catch.status === "done" && S.catch.summary) S.out = S.catch.summary;
       else if (!keep) S.out = null;
+      dtplAskTake(S, page.ask || null);
       S.flash = (msg) => S.warnEl.replaceChildren(msg ? dtplWarn(msg) : "");
       S.repaint = () => { if (here()) dtplSbPaint(S); };
       S.repaintHead = () => { if (here()) dtplSbPaint(S, "head"); };
@@ -15576,6 +15636,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       // The catch on open: watch a queued one, ask for one when there is none,
       // it was skipped or cancelled, or it was taken on another body.
       const c = S.catch;
+      if (!S.isBase && (!S.sb.state || S.sb.state === "sandbox") && S.ask && S.ask.rule && !S.ask.probe && !S.ask.busy) dtplAskReprobe(S);
       if (keep || S.isBase) return;
       const otherBody = !!(c && S.sb.body_sha256 && c.body_sha256 && c.body_sha256 !== S.sb.body_sha256);
       if (c && (c.status === "queued" || c.status === "running")) dtplSbWatchCatch(S, c.item_id);
@@ -15671,7 +15732,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       // A poll of the preview moves the head and the table only: the tabs, a form being typed in and the rail stay.
       if (only === "head" && !fresh) { dtplPvPaint(S); return; }
       const focused = document.activeElement;
-      const inHand = !!(focused && S.handSlot.contains(focused));
+      const inHand = !!(focused && (S.handSlot.contains(focused) || S.askSlot.contains(focused)));
       let caret = null;
       try { if (inHand && typeof focused.selectionStart === "number") caret = [focused.selectionStart, focused.selectionEnd]; } catch { caret = null; }
       const pane = sh.pane;
@@ -15704,7 +15765,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         ]),
         takenBy(m.hole_id) ? el("div", { class: "muted t-sm dtpl-mark-by" }, takenBy(m.hole_id)) : null,
       ].filter(Boolean)));
-      const stored = (S.marks || []).map((m) => el("div", { class: "muted t-sm" }, m.description || m.hole_id || "—"));
+      // A mark the Ask kept before its rule exists (rule_id null) is the same mark as its pick: listed once.
+      const picked = new Set(S.picks.map((m) => `${m.component_id}|${m.hole_id}`));
+      const storedMarks = (S.marks || []).filter((m) => !(m.rule_id == null && picked.has(`${m.component_id}|${m.hole_id}`)));
+      const stored = storedMarks.map((m) => el("div", { class: "muted t-sm" }, m.description || m.hole_id || "—"));
       const rerun = el("button", { class: "btn btn-xs", type: "button" }, "Catch");
       rerun.onclick = () => dtplSbRequestCatch(S, null);
       // The reference's render in the rail: what it said, when, on which Base.
@@ -15717,7 +15781,11 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       sh.tabs.replaceWith(tabs); sh.tabs = tabs;
       // What the seed held that a rule cannot say (phase 6): listed once, under the changes.
       const lostSeed = Array.isArray(S.dropped) ? S.dropped : [];
+      // Phase 7: Ask at the top of the rail, in a type's sandbox in play only (no Ask in a Base or put-forward sandbox, D17).
+      const askOn = !isBase && !put && !!S.ask;
+      if (askOn) dtplAskPaint(S);
       sh.rail.replaceChildren(...[
+        ...(askOn ? [el("h4", { class: "drawing-rail-h dtpl-ask-h" }, [el("span", {}, "Ask"), S.ask.chipSlot]), S.askSlot] : []),
         el("h4", { class: "drawing-rail-h" }, `Change (${changes.length})`),
         el("div", { class: "dr-patch-lines" }, changeRows),
         ...(lostSeed.length ? [
@@ -15725,7 +15793,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           el("div", { class: "dr-patch-lines" }, lostSeed.map((d) => el("div", { class: "dr-patch-line" }, el("span", {}, [d.what, d.why].filter(Boolean).join(" · "))))),
         ] : []),
         ...(isBase ? [] : [
-        el("h4", { class: "drawing-rail-h" }, `Marks (${S.picks.length + (S.marks || []).length})`),
+        el("h4", { class: "drawing-rail-h" }, `Marks (${S.picks.length + storedMarks.length})`),
         ...pickRows, ...stored,
         el("h4", { class: "drawing-rail-h" }, "Catch"),
         S.catchSlot,
@@ -15795,6 +15863,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       else if (!refOut && refPart.features_error) p.append(dtplWarn(`Failed: ${refPart.features_error}`));
       const list = el("div", { class: "dtpl-rules" });
       const syncSel = () => { for (const n of p.querySelectorAll(".dtpl-rule")) n.classList.toggle("is-selected", S.sel === "base" ? n.classList.contains("dtpl-base") : (!!S.sel && n.dataset.rule === S.sel)); };
+      S.syncSel = syncSel; // the Ask's probe takes S.sel = "ask" and clears the pane's row highlight through it (review fix)
       let dragId = null;
       rules.forEach((r, i) => {
         const words = RC ? RC.describeRule(r) : { name: r.name, takes: "", measured: "" };
@@ -15837,11 +15906,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (!S.viewer || !S.viewer.setRings) return;
       // The catch of the part whose sheet is shown; marks are the reference's.
       const onPart = S.shown && S.shown.kind === "part" ? S.shown.component_id : null;
-      const refOut = dtplSbOut(S, onPart);
+      // The Ask's proposal (phase 7): the holes its probe catch takes, ringed as a rule's are.
+      const askRule = S.sel === "ask" && S.ask && S.ask.rule ? S.ask.rule : null;
+      const askOut = askRule ? dtplAskOut(S, onPart) : null;
+      const refOut = askOut || dtplSbOut(S, onPart);
       const holes = refOut && Array.isArray(refOut.holes) ? refOut.holes : [];
       const byId = new Map(holes.map((h) => [h.id, h]));
       let ids = [];
-      if (S.sel === "base") ids = (refOut && refOut.base_default) || [];
+      if (askRule) ids = (((askOut && askOut.rules) || []).find((r) => r.id === askRule.id) || {}).taken || [];
+      else if (S.sel === "base") ids = (refOut && refOut.base_default) || [];
       else if (S.sel) ids = (((refOut && refOut.rules) || []).find((r) => r.id === S.sel) || {}).taken || [];
       const sel = ids.filter((x) => !String(x).startsWith("G")).map((x) => byId.get(x)).filter(Boolean);
       const markN = new Map(S.picks.map((m) => [m.hole_id, m.n]));
@@ -15917,6 +15990,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         const job = (r && r.job) || null;
         if (it.status === "done") {
           p.done("");
+          // A probe of a proposed rule (phase 7, D5) is never the sandbox's own catch: S.out is not taken from one.
+          if (it.request && it.request.probe_rule != null) return;
           S.catch = { item_id: itemId, status: "done", summary: it.summary || null, mark: (it.request && it.request.mark) || S.pendingMark || null, body_sha256: it.request && it.request.body_sha256 };
           S.out = it.summary || null;
           dtplSbCaught(S);
@@ -15968,7 +16043,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     async function dtplSbApply(S, ops, o = {}) {
       S.flash("");
       const res = await drBusy(o.btn || null, async () => {
-        try { return await API.post(token, "applyDrawingTemplateOps", { id: S.id, rev: S.sb.rev, ops, ...(o.marks && o.marks.length ? { marks: o.marks } : {}) }); }
+        try { return await API.post(token, "applyDrawingTemplateOps", { id: S.id, rev: S.sb.rev, ops, ...(o.marks && o.marks.length ? { marks: o.marks } : {}), ...(o.turnId ? { turn_id: o.turnId } : {}) }); }
         catch (ex) {
           const errs = ex.body && Array.isArray(ex.body.errors) ? ex.body.errors.map((e) => (typeof e === "string" ? e : e.error)).filter(Boolean) : [];
           const msg = [ex.message, ...errs.filter((e) => e !== ex.message)].join(" · ");
@@ -15979,6 +16054,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       }, o.btn ? {} : { slot: S.opSlot, label: "Apply" });
       if (o.btn) o.btn.disabled = false;
       if (!res) return false;
+      // An open Ask closes: Add with its turn as "added", any other edit as "moved" (Q22; the server closed it already).
+      dtplAskClosedBy(S, o.turnId ? (res.thread_closed || "added") : "moved");
       await dtplSbTake(S, res.sandbox, res.marks, !!(o.marks && o.marks.length) || (S.marks || []).length > 0);
       dtplSbRequestCatch(S, null);
       dtplPvSync(S);     // put forward: the rows were previewed on other rules now
@@ -15992,6 +16069,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       });
       btn.disabled = false;
       if (!res) return;
+      dtplAskClosedBy(S, "moved");
       await dtplSbTake(S, res.sandbox, res.marks, (S.marks || []).length > 0);
       dtplSbRequestCatch(S, null);
       dtplPvSync(S);
@@ -16004,6 +16082,440 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (Array.isArray(marks)) S.marks = marks;
       if (whole && (Array.isArray(marks) || !marksMoved)) { S.repaint(); return; }
       await dtplOpenSandbox(S.id, { keep: true });
+    }
+
+    // ---- Phase 7: Ask on the sandbox (DRAWING_TEMPLATES §3.9, ASK_THREAD §7) -------
+    // A type's sandbox in play has one Ask thread (thread_key change:<id>). The
+    // rail holds the marks as numbered chips, the sentence and Send, the reply as
+    // it is written, and the card: the rule in words, its terms as chips with ×,
+    // what a probe catch (the rule appended last, D5) takes on every member part,
+    // the Try-on parts apart and muted, the overlaps, Add and Discard. One bar
+    // runs from Send until both the answer and the probe's counts are there (D7).
+    // Add is the hand row's add_rule with the turn (it closes the thread
+    // "added"); any other edit closes it "moved" (Q22). The model never picks a
+    // level, a scope or the rule's id; the figures it may use are guarded on the
+    // server (Q19).
+    const DTPL_ASK_REPLY_CHARS = 600;
+    function dtplAskState() {
+      return {
+        thread: null, turns: [], newest: null, rule: null, edited: false, closed: null, busy: false, full: null,
+        probe: null, probeSeq: 0, probeEnd: null, earlier: false, built: false,
+        input: null, sendBtn: null, chipSlot: el("span", { class: "dr-ask-chips" }), marksSlot: null, barSlot: null, msg: null, convSlot: null, cardSlot: null,
+      };
+    }
+    // The page's ask from getDrawingTemplateSandbox ({ thread, moved }): an open thread is taken
+    // as the server holds it; a thread this page had open and the server no longer offers is closed.
+    function dtplAskTake(S, a) {
+      const k = S.ask || (S.ask = dtplAskState());
+      if (k.busy) return;
+      const t = a && a.thread && !a.thread.closed ? a.thread : null;
+      if (t) {
+        const nv = t.newest || null;
+        const same = !!(k.newest && nv && k.newest.turn_id === nv.turn_id);
+        if (!k.thread || k.thread.id !== t.id) k.full = null;
+        k.thread = { id: t.id, sends_left: t.sends_left ?? null };
+        k.turns = (Array.isArray(t.turns) ? t.turns : []).map((x) => ({ ...x }));
+        k.closed = null;
+        if (!same) {
+          k.newest = nv ? { turn_id: nv.turn_id, proposal: nv.proposal || {} } : null;
+          const r = k.newest && k.newest.proposal && k.newest.proposal.rule;
+          k.rule = r ? JSON.parse(JSON.stringify(r)) : null;
+          k.edited = false; k.probe = null;
+        }
+      } else if (k.thread && !k.closed) {
+        // The server names the cause of this page's thread when it is the one closed (Bring up, Decide, a rename,
+        // Try-on): the chip's title is the cause (UX §18), never a bare "closed" (review fix).
+        const c = a && a.closed && a.closed.thread_id === k.thread.id ? a.closed : null;
+        k.closed = c ? { reason: c.reason || "closed", moved: c.moved || null } : { reason: a && a.moved ? "moved" : "closed", moved: (a && a.moved) || null };
+        if (k.closed.reason === "added") { k.newest = null; k.rule = null; k.probe = null; }
+      }
+      // No open thread holds an exchange still pending on the page (a Send whose stream dropped): it failed (review fix).
+      if (!t) for (const x of k.turns) if (x.state === "pending") { x.state = "failed"; x.error = x.error || "The answer was lost"; }
+    }
+    /** An edit of the sandbox closed its open Ask on the server: the page says so. */
+    function dtplAskClosedBy(S, reason) {
+      const k = S.ask;
+      if (!k || !k.thread || k.closed) return;
+      k.closed = { reason, moved: reason === "moved" ? "sandbox changed" : null };
+      if (reason === "added") { k.newest = null; k.rule = null; k.probe = null; }
+      if (S.sel === "ask") S.sel = null;
+    }
+    /** The probe catch's output on one part (the reference unless a key is given). */
+    function dtplAskOut(S, key) {
+      const pr = S.ask && S.ask.probe;
+      if (!pr || pr.status !== "done" || !pr.out || !Array.isArray(pr.out.parts)) return null;
+      const k = key || dtplSbRefKey(S);
+      return pr.out.parts.find((p) => p.key === k) || null;
+    }
+    /** What the probe takes per part: the members (the reference first), the Try-on parts apart (Q21). */
+    function dtplAskCounts(S) {
+      const RC = dtplRC();
+      const k = S.ask;
+      if (!RC || !k || !k.rule || !k.probe || k.probe.status !== "done") return null;
+      const rules = [...(((S.sb.body || {}).rules) || []), k.rule];
+      const row = (c) => {
+        const n = RC.probeCounts(dtplAskOut(S, c.component_id), k.rule.id);
+        return { c, n, line: n ? RC.probeLine(n, rules) : "not read" };
+      };
+      const refKey = dtplSbRefKey(S);
+      const members = S.parts.filter((c) => c.of_type || c.is_reference)
+        .sort((a, b) => Number(b.component_id === refKey) - Number(a.component_id === refKey));
+      const tryOn = S.parts.filter((c) => !c.of_type && !c.is_reference);
+      const ref = S.parts.find((c) => c.component_id === refKey) || null;
+      return { ref: ref ? row(ref) : null, members: members.map(row), tryOn: tryOn.map(row), rules };
+    }
+    // The rail's Ask, painted into the persistent slot: the input and Send are built once (the
+    // sentence and its focus survive every repaint), the chips, marks, exchange and card again.
+    function dtplAskPaint(S) {
+      const k = S.ask;
+      if (!k) return;
+      if (!k.built) {
+        k.input = el("input", { class: "up-text", type: "text", maxlength: "2000", "aria-label": "Ask",
+          onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); dtplAskSend(S); } } });
+        k.sendBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", onclick: () => dtplAskSend(S) }, "Send");
+        k.marksSlot = el("div", { class: "dtpl-cands dtpl-ask-marks" });
+        k.barSlot = el("div", {});
+        k.msg = el("div", { class: "dr-error", style: "display:none" });
+        k.convSlot = el("div", {});
+        k.cardSlot = el("div", {});
+        S.askSlot.replaceChildren(el("div", { class: "dr-prompt dtpl-ask" }, [
+          k.marksSlot,
+          el("div", { class: "dr-row dr-request-row" }, [k.input, k.sendBtn]),
+          k.barSlot, k.msg, k.convSlot, k.cardSlot,
+        ]));
+        k.built = true;
+      }
+      // The thread's chip at the heading's right: Open, Added, or Closed with the cause as its title.
+      const chip = k.closed
+        ? el("span", { class: "dr-level", title: k.closed.moved || k.closed.reason || null }, k.closed.reason === "added" ? "Added" : "Closed")
+        : k.thread ? el("span", { class: "dr-level" }, "Open") : null;
+      k.chipSlot.replaceChildren(...(chip ? [chip] : []));
+      // The marks as numbered chips worded by place, each with ×.
+      k.marksSlot.replaceChildren(...S.picks.map((m, i) => el("span", { class: "dtpl-cand dtpl-ask-mark" }, [
+        el("span", { class: "dtpl-mark-n" }, String(m.n)),
+        el("span", {}, m.description),
+        el("button", { class: "dtpl-ask-x", type: "button", "aria-label": "Remove mark", disabled: k.busy ? "disabled" : null,
+          onclick: () => { S.picks.splice(i, 1); dtplSbRings(S); S.repaint(); } }, "×"),
+      ])));
+      // A full thread holds Send until it is closed (Discard, Add, an edit): the next Send is a new thread.
+      const full = k.full && k.thread && !k.closed ? k.full : null;
+      k.input.disabled = k.busy;
+      if (!k.sendBtn.__drBusy) k.sendBtn.disabled = k.busy || !!full;
+      k.sendBtn.setAttribute("title", full || "");
+      dtplAskConversation(S);
+      dtplAskCard(S);
+    }
+    function dtplAskSay(S, text) {
+      const m = S.ask && S.ask.msg;
+      if (!m) return;
+      m.textContent = text || "";
+      m.style.display = text ? "" : "none";
+    }
+    // The newest exchange; the older ones behind Earlier (n), newest first (the drawing Ask's look).
+    function dtplAskConversation(S) {
+      const k = S.ask;
+      const xNode = (x) => {
+        const reply = el("div", { class: "dr-card-summary dr-ask-reply" }, x.reply ? String(x.reply).slice(0, DTPL_ASK_REPLY_CHARS) : "");
+        reply.style.display = x.reply ? "" : "none";
+        x.replyEl = reply;
+        return el("div", { class: "dr-ask-x" }, [
+          el("div", { class: "dr-card dr-ask-me" }, [
+            el("span", {}, x.prompt || ""),
+            x.state === "failed" ? el("span", { class: "dr-level", title: x.error || null }, "Failed") : null,
+          ].filter(Boolean)),
+          reply,
+        ]);
+      };
+      const xs = k.turns;
+      if (!xs.length) { k.convSlot.replaceChildren(); return; }
+      const older = xs.slice(0, -1);
+      k.convSlot.replaceChildren(el("div", { class: "dr-ask" }, [
+        xNode(xs[xs.length - 1]),
+        older.length ? el("button", { class: "dr-link", type: "button", "aria-expanded": k.earlier ? "true" : "false",
+          onclick: () => { k.earlier = !k.earlier; dtplAskConversation(S); } }, `Earlier (${older.length})`) : null,
+        older.length && k.earlier ? el("div", { class: "dr-ask-earlier" }, older.slice().reverse().map(xNode)) : null,
+      ].filter(Boolean)));
+    }
+    /** The reply so far, as plain text; nothing until there is text. */
+    function dtplAskReply(x, text) {
+      x.reply = text || null;
+      if (!x.replyEl) return;
+      x.replyEl.textContent = text ? String(text).slice(0, DTPL_ASK_REPLY_CHARS) : "";
+      x.replyEl.style.display = text ? "" : "none";
+    }
+    // The card: the standing proposal. A click on it rings what the probe takes (is-rule).
+    function dtplAskCard(S) {
+      const RC = dtplRC();
+      const k = S.ask;
+      const pr = k.newest ? k.newest.proposal || {} : null;
+      if (!pr || !RC || (k.closed && k.closed.reason === "added")) { k.cardSlot.replaceChildren(); return; }
+      const refusals = Array.isArray(pr.refusals) ? pr.refusals : [];
+      const questions = Array.isArray(pr.questions) ? pr.questions : [];
+      const rule = k.rule;
+      const live = !k.closed;
+      const cardMsg = el("div", { class: "dr-refused", style: "display:none" });
+      k.cardMsg = cardMsg;
+      const kids = [];
+      if (rule) {
+        const words = RC.describeRule(rule);
+        kids.push(el("div", { class: "dr-card-h" }, words.name || "Rule"));
+        kids.push(el("div", { class: "dr-card-summary" }, words.takes));
+        if (words.measured) kids.push(el("div", { class: "muted" }, words.measured));
+        // Each selector term is a chip with ×: removing one widens the catch, and the probe is asked again.
+        kids.push(el("div", { class: "dtpl-cands" }, (rule.select || []).map((t, i) => el("span", { class: "dtpl-cand dtpl-ask-term" }, [
+          el("span", {}, RC.describeTerm(t)),
+          live ? el("button", { class: "dtpl-ask-x", type: "button", "aria-label": "Remove term", disabled: k.busy ? "disabled" : null,
+            onclick: (e) => { e.stopPropagation(); dtplAskDropTerm(S, i); } }, "×") : null,
+        ].filter(Boolean)))));
+        const c = dtplAskCounts(S);
+        const p = k.probe;
+        if (c) {
+          kids.push(el("div", { class: c.ref && c.ref.n && c.ref.n.short ? "dtpl-count is-warn" : "dtpl-count" }, c.ref ? c.ref.line : "not read"));
+          const partChip = (x) => el("span", { class: `dtpl-ask-part${!x.n || x.n.short ? " is-warn" : ""}`, title: x.line },
+            `${x.c.part_number || x.c.component_id} ${x.n ? x.n.taken : "—"}`);
+          kids.push(el("div", { class: "dtpl-ask-parts" }, c.members.map(partChip)));
+          if (c.tryOn.length) kids.push(el("div", { class: "dtpl-ask-parts muted" }, [el("span", { class: "form-label" }, "Try on"), ...c.tryOn.map(partChip)]));
+          // What the earlier rules lose to it on the reference (it goes last: it wins every overlap).
+          const from = c.ref && c.ref.n ? c.ref.n.from_rules : {};
+          for (const [id, n] of Object.entries(from || {})) {
+            const name = (c.rules.find((r) => r.id === id) || {}).name || id;
+            kids.push(el("div", { class: "muted t-sm" }, `${name} loses ${n} ${n === 1 ? "hole" : "holes"} to ${rule.name || "this rule"}`));
+          }
+        } else if (p && p.status !== "queued" && p.status !== "done") {
+          kids.push(el("div", { class: "dr-refused" }, p.error || "Failed"));
+        }
+      }
+      for (const r of refusals) kids.push(el("div", { class: "dr-refused" }, `${r.category}${r.detail ? `: ${r.detail}` : ""}`));
+      for (const q of questions) kids.push(el("div", { class: "dr-card-q" }, q));
+      if (live) {
+        const add = rule ? el("button", { class: "btn btn-xs btn-primary", type: "button" }, "Add") : null;
+        const discard = el("button", { class: "btn btn-xs", type: "button" }, "Discard");
+        if (add) {
+          // Counts on the card before Add (DT §3.9 step 5): Add waits for the probe.
+          add.disabled = k.busy || !(k.probe && k.probe.status === "done");
+          add.onclick = (e) => { e.stopPropagation(); dtplAskAdd(S, add, discard); };
+        }
+        discard.disabled = k.busy;
+        discard.onclick = (e) => { e.stopPropagation(); dtplAskDiscard(S, discard, add); };
+        kids.push(el("div", { class: "dr-row dr-request-row" }, [add, discard].filter(Boolean)));
+      }
+      kids.push(cardMsg);
+      const card = el("div", {
+        class: `dr-card dtpl-ask-card${rule ? " is-clickable" : ""}${S.sel === "ask" ? " is-selected" : ""}`,
+        onclick: rule ? (e) => { if (hitRowControl(e)) return; S.sel = S.sel === "ask" ? null : "ask"; dtplSbRings(S); dtplAskCard(S); } : null,
+      }, kids);
+      k.cardSlot.replaceChildren(card);
+    }
+    // ---- the probe: the standing rule caught last on every part (D5), polled every 1.5 s
+    // until done. It resolves true when its counts are there; a newer probe ends the older one.
+    async function dtplAskProbe(S) {
+      const k = S.ask;
+      const rule = k && k.rule;
+      if (!rule) return false;
+      const seq = ++k.probeSeq;
+      if (_dtplAskTimer) { clearTimeout(_dtplAskTimer); _dtplAskTimer = null; }
+      if (k.probeEnd) { const end = k.probeEnd; k.probeEnd = null; end(false); }
+      k.probe = { status: "queued", rule_id: rule.id, out: null, error: null };
+      let r;
+      try { r = await API.post(token, "requestDrawingTemplateCatch", { id: S.id, probe_rule: rule }); }
+      catch (ex) {
+        if (seq === k.probeSeq) { k.probe = { status: "failed", rule_id: rule.id, out: null, error: ex.message }; dtplAskCard(S); }
+        return false;
+      }
+      if (seq !== k.probeSeq) return false;
+      return await new Promise((resolve) => {
+        k.probeEnd = resolve;
+        const end = (ok) => { if (k.probeEnd === resolve) k.probeEnd = null; resolve(ok); };
+        let misses = 0, idle = 0;
+        const gone = () => seq !== k.probeSeq || _dtplSb !== S || dtplState.view !== "sandbox" || dtplState.sandboxId !== S.id;
+        const tick = async () => {
+          _dtplAskTimer = null;
+          if (gone()) { end(false); return; }
+          if (_subTab !== "drawing_templates") { _dtplAskTimer = setTimeout(tick, 1500); return; }
+          let x;
+          try { x = await API.post(token, "getDrawingTemplateCatch", { item_id: r.item_id }); misses = 0; }
+          catch (ex) {
+            if (gone()) { end(false); return; }
+            if ((ex && ex.status >= 400 && ex.status < 500) || ++misses > 5) { k.probe = { status: "failed", rule_id: rule.id, out: null, error: ex.message }; dtplAskCard(S); end(false); return; }
+            _dtplAskTimer = setTimeout(tick, 4000);
+            return;
+          }
+          if (gone()) { end(false); return; }
+          const it = (x && x.item) || {};
+          if (it.status === "done") {
+            k.probe = { status: "done", rule_id: rule.id, out: it.summary || null, error: null };
+            S.sel = "ask";
+            if (S.syncSel) S.syncSel(); // a rule row selected before stays highlighted otherwise (review fix)
+            dtplSbRings(S);
+            dtplAskCard(S);
+            end(true);
+            return;
+          }
+          if (["failed", "cancelled", "skipped"].includes(it.status)) {
+            k.probe = { status: it.status, rule_id: rule.id, out: null, error: it.error || (it.status === "skipped" ? "Skipped" : it.status === "cancelled" ? "Cancelled" : "Failed") };
+            dtplAskCard(S);
+            end(false);
+            return;
+          }
+          if (x && x.job) idle = 0;
+          else if (++idle > 40) { k.probe = { status: "failed", rule_id: rule.id, out: null, error: "No worker" }; dtplAskCard(S); end(false); return; }
+          _dtplAskTimer = setTimeout(tick, x && x.job ? 1500 : idle > 20 ? 15000 : idle > 8 ? 5000 : 1500);
+        };
+        tick();
+      });
+    }
+    /** A probe under the Ask's bar (a × on a term, a proposal read back on open). */
+    async function dtplAskReprobe(S) {
+      const k = S.ask;
+      k.busy = true; dtplAskPaint(S);
+      await drBusy(null, () => dtplAskProbe(S), { slot: k.barSlot, ms: 8000, label: "Catch" });
+      k.busy = false;
+      if (_dtplSb === S) dtplAskPaint(S);
+    }
+    // × on a term: the standing rule without it (a hand edit of the proposal, AT §7 item 3); the next
+    // Send tells the model the rule as he left it.
+    function dtplAskDropTerm(S, i) {
+      const RC = dtplRC();
+      const k = S.ask;
+      if (!k.rule || k.busy) return;
+      const next = { ...k.rule, select: (k.rule.select || []).filter((_, j) => j !== i) };
+      const errs = RC.checkRule(next, (S.sb.body || {}).edges);
+      if (errs.length) { dtplAskSay(S, errs.join(" · ")); return; }
+      dtplAskSay(S, "");
+      k.rule = next; k.edited = true; k.probe = null;
+      if (S.sel === "ask") { S.sel = null; dtplSbRings(S); }
+      dtplAskReprobe(S);
+    }
+    // ---- Send: the marks are kept first (rule_id null; DT live proof 12), then the turn is streamed;
+    // a proposed rule is probed under the same bar, which ends when the counts are there.
+    async function dtplAskSend(S) {
+      const k = S.ask;
+      const prompt = k.input.value.trim();
+      const open = k.thread && !k.closed ? k.thread : null;
+      if (!prompt || k.busy || k.sendBtn.__drBusy || (open && k.full)) return;
+      dtplAskSay(S, "");
+      if (!open) {
+        // A new thread: the closed one leaves the rail.
+        k.thread = null; k.turns = []; k.newest = null; k.rule = null; k.edited = false; k.closed = null; k.probe = null; k.earlier = false; k.full = null;
+        if (S.sel === "ask") { S.sel = null; dtplSbRings(S); }
+      }
+      const marks = S.picks.map((m) => ({ component_id: m.component_id, hole_id: m.hole_id }));
+      const keep = S.picks.filter((m) => m.cad_sha256 && !(S.marks || []).some((x) => x.rule_id == null && x.component_id === m.component_id && x.hole_id === m.hole_id))
+        .map((m) => ({ component_id: m.component_id, cad_sha256: m.cad_sha256, hole_id: m.hole_id, description: m.description, paper: m.paper }));
+      const body = {
+        id: S.id, prompt, marks, thread_id: open ? open.id : null, after_turn_id: open && k.newest ? k.newest.turn_id : null,
+        ...(open && k.edited && k.rule ? { standing_rule: k.rule } : {}), stream: true,
+      };
+      const mine = { id: null, prompt, reply: null, state: "pending", error: null };
+      k.turns.push(mine);
+      k.input.value = "";
+      k.busy = true;
+      dtplAskPaint(S);
+      let turnSeen = false, reload = false;
+      const back = () => { if (!k.input.value.trim()) k.input.value = prompt; };
+      const onEvent = (name, data) => {
+        if (name === "turn") {
+          turnSeen = true; mine.id = (data && data.turn_id) || null;
+          if (!k.thread && data && data.thread_id) { k.thread = { id: data.thread_id, sends_left: null }; dtplAskPaint(S); }
+        } else if (name === "reply") dtplAskReply(mine, (data && data.text) || "");
+      };
+      await drBusy(k.sendBtn, async () => {
+        if (keep.length) {
+          try {
+            const kept = await API.post(token, "applyDrawingTemplateOps", { id: S.id, rev: S.sb.rev, ops: [], marks: keep });
+            if (kept && Array.isArray(kept.marks)) S.marks = kept.marks;
+          } catch { /* the marks stay on the page; the Send still goes */ }
+        }
+        let res;
+        try { res = await API.postStream(token, "proposeDrawingRule", body, onEvent); }
+        catch (ex) {
+          if (ex.code === "dropped") {
+            // The connection broke: the turn's state says whether the Send was stored, then the page is read again.
+            // Before the turn event the page holds no turn id: the exchange leaves the rail and the words go back in
+            // the box (the drawing Ask's lost case); a stored turn comes back with the page's read (review fix).
+            if (!mine.id) { k.turns = k.turns.filter((x) => x !== mine); back(); dtplAskSay(S, ex.message); }
+            await dtplAskRecover(S, mine.id);
+            reload = true;
+            return false;
+          }
+          if (ex.code === "stream" || turnSeen) { dtplAskReply(mine, null); mine.state = "failed"; mine.error = ex.message; }
+          else k.turns = k.turns.filter((x) => x !== mine);
+          back();
+          const b = ex.body || {};
+          if (ex.status === 409 && b.thread_full) { k.full = ex.message; }
+          else if (ex.status === 409 && (b.thread_closed !== undefined || b.moved !== undefined)) { if (k.thread) k.closed = { reason: b.thread_closed || "moved", moved: b.moved || null }; }
+          else if (ex.status === 409 && b.thread) reload = true;
+          dtplAskSay(S, ex.message);
+          dtplAskPaint(S);
+          return false;
+        }
+        dtplAskAnswer(S, mine, res);
+        if (!k.rule) return true;
+        return await dtplAskProbe(S);
+      }, { slot: k.barSlot, ms: 12000, label: "Asking" });
+      k.busy = false;
+      if (_dtplSb !== S) return;
+      if (reload) { await dtplOpenSandbox(S.id, { keep: true }); return; }
+      dtplAskPaint(S);
+    }
+    /** The answer: the exchange, the thread, the standing rule (unedited), the card. */
+    function dtplAskAnswer(S, mine, res) {
+      const k = S.ask;
+      if (!res || typeof res !== "object") return;
+      const t = res.thread || {};
+      mine.id = res.turn_id || mine.id; mine.state = "answered";
+      dtplAskReply(mine, res.reply || null);
+      k.thread = { id: t.id || (k.thread && k.thread.id) || null, sends_left: t.sends_left ?? null };
+      k.closed = t.closed ? { reason: t.closed, moved: t.moved || null } : null;
+      k.newest = { turn_id: res.turn_id, proposal: res.proposal || {} };
+      const r = k.newest.proposal.rule;
+      k.rule = r && !k.closed ? JSON.parse(JSON.stringify(r)) : null;
+      k.edited = false; k.probe = null;
+      dtplAskPaint(S);
+    }
+    /** A Send whose answer the page lost: the turn's state every 3 s until it is not pending (at most 180 s). */
+    async function dtplAskRecover(S, turnId) {
+      for (let i = 0; turnId && i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (_dtplSb !== S || dtplState.view !== "sandbox") return;
+        try {
+          const r = await API.post(token, "getDrawingSpecTurnState", { change_id: S.id, turn_id: turnId });
+          if (r && r.state && r.state !== "pending") return;
+        } catch (ex) { if (ex.status === 404 || ex.status === 403) return; }
+      }
+    }
+    // ---- Add: the rule as he left it, with the marks, through the hand row's path (one op, add_rule).
+    async function dtplAskAdd(S, btn, discard) {
+      const RC = dtplRC();
+      const k = S.ask;
+      const rule = k.rule;
+      if (!rule || !k.newest || k.busy) return;
+      if (discard) discard.disabled = true;
+      const marks = RC.isGrooveRule(rule) ? [] : S.picks.filter((m) => m.cad_sha256).map((mk) => ({ rule_id: rule.id, component_id: mk.component_id, cad_sha256: mk.cad_sha256, hole_id: mk.hole_id, description: mk.description, paper: mk.paper }));
+      const ok = await dtplSbApply(S, [{ op: "add_rule", rule }], { btn, errEl: k.cardMsg, marks, turnId: k.newest.turn_id });
+      if (ok) { S.picks = []; dtplSbRings(S); S.repaint(); }
+      else if (discard) discard.disabled = false;
+    }
+    // ---- Discard: the thread closes "discarded"; the marks stay.
+    async function dtplAskDiscard(S, btn, add) {
+      const k = S.ask;
+      if (k.busy) return;
+      if (add) add.disabled = true;
+      let gone = null;
+      await drBusy(btn, async () => {
+        try { await API.post(token, "discardDrawingRuleThread", { id: S.id, after_turn_id: k.newest ? k.newest.turn_id : null }); gone = { reason: "discarded", moved: null }; return true; }
+        catch (ex) {
+          if (ex.status === 409 && ex.body && ex.body.thread_closed !== undefined) gone = { reason: ex.body.thread_closed || "closed", moved: ex.body.moved || null };
+          if (k.cardMsg) { k.cardMsg.textContent = ex.message; k.cardMsg.style.display = ""; }
+          return false;
+        }
+      });
+      btn.disabled = false;
+      if (gone) {
+        k.closed = gone; k.newest = null; k.rule = null; k.probe = null;
+        if (S.sel === "ask") { S.sel = null; dtplSbRings(S); }
+      }
+      dtplAskPaint(S);
     }
 
     // The hand row (§4.4): Name · Takes · Across from · Up from · c/c · c/c dir ·

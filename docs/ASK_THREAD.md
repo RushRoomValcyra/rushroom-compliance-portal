@@ -1601,7 +1601,11 @@ no person (DT §11); that is a fact about the login, not about this design.
 
 ## 7 The same mechanism for Phase 7: Ask on Drawing Templates
 
-Phase 7 (DT §3.9, §12) is not built. It was specified as one shot: marks and a sentence in,
+**Built 2026-12-01 (migration 0079, v499), not deployed** (DT "As built in phase 7"; DRAWING_CONTROLS
+step 9, owner decisions Q19-Q26 of 2026-12-01). The five points below are decided as recorded under
+"Decided" after the list. The text that follows is the design as it stood before the build.
+
+Phase 7 (DT §3.9, §12) was not built. It was specified as one shot: marks and a sentence in,
 one rule out, **Add** or Discard. The owner's sentence applies there equally: a selector that
 takes four holes too many is corrected by saying so. Phase 7 should therefore be built on the
 thread, not beside it.
@@ -1618,7 +1622,7 @@ thread, not beside it.
 | standing proposal | a list of operations, refusals, questions | **one rule** (selector and measure), with its catch counts. A second rule is a new thread after Add, as DT specifies one rule per Ask |
 | validator | `validateOps` and the address check | `checkRule` and the millimetre guard |
 | execute | **Apply** → a patch step, replaceable until Keep | **Add** → one operation in Change (n); it saves nothing |
-| the thread closes | kept, applied, discarded, moved | added (Add raises `rev`, so the state has moved by the thread's own act), discarded, moved (a hand edit to the sandbox, Bring up, Decide). Whether a sandbox thread should stay open across its own Add, as a drawing thread does across its own Apply, is Phase 7's to decide: the rings and counts already show the catch before Add, so the reason is weaker there |
+| the thread closes | kept, applied, discarded, moved | added (Add raises `rev`, so the state has moved by the thread's own act), discarded, moved (a hand edit to the sandbox, Bring up, Decide). **Decided 2026-12-01 (Q22): a sandbox thread does not stay open across its own Add.** Add closes it `added` (a close reason of its own, in 0079 and `THREAD_CLOSED_REASONS`); a second rule is a new thread |
 | one Send at a time | §3.6 | the same |
 | request goes to | the patch step | `drawing_template_changes.request`, then the version at Save |
 | action | `proposeDrawingSpecOps` | `proposeDrawingRule` (new; portal-ai, `HEAVY_ROUTES`, and the 421 twin in portal-api) |
@@ -1646,6 +1650,19 @@ What differs and must be decided there, not here:
    thread. When phase 8 opens it, an engineer can switch to Template in the middle of a
    conversation and send the result to a sandbox; nothing in the thread has to change for
    that, because the scope was never the thread's.
+
+**Decided 2026-12-01 (built in phase 7).**
+1. The guard counts numbers in the engineer's own turns only, never a reply; it also admits a
+   value of a marked hole as the server read it and a figure of the engine's candidates (so
+   `ceil5` passes), within 0.05 mm, over the selector and `cc.pitch` and `relation.within` (Q19).
+2. The answer does not wait for the catch: the stream gives the reply, then the rule; the page
+   queues a probe catch (`requestDrawingTemplateCatch` `probe_rule`, appended last) and one bar
+   runs until both are there (D7).
+3. × on a term edits the standing rule; the next Send carries it as `standing_rule`, and the
+   model is told "the rule as he left it" when it differs.
+4. The migration adds `change_id` only; a sandbox turn's scope stays null and the scope CHECK is
+   unchanged (no reader needs `type` or `base`); the close reason gains `added`. No new table.
+5. Unchanged: To sandbox from a drawing stays deterministic (no AI there, D16).
 
 **Order** (decision 10 (a), decided). The thread is built on the drawing first, where the Ask
 already exists and can be proved against real drawings; Phase 7 then supplies only what is

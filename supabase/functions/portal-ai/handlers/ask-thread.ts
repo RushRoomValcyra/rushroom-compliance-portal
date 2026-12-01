@@ -74,8 +74,10 @@ export async function closeThread(tdb: (t: string) => any, first: { id: string; 
 // ---------------------------------------------------------------------------
 /** history: the answered turns in order ({ sent, reply, proposal }). The opening
  *  context leads the first user message; three cache marks: the system block
- *  (the caller's), after the context, at the end of the newest message. */
-export function buildMessages({ context, history, sent }: { context: string; history: { sent: string; reply: string; proposal: any }[]; sent: string }) {
+ *  (the caller's), after the context, at the end of the newest message.
+ *  asModel: a stored answer in the model's own shape (the drawing's by default;
+ *  the sandbox Ask passes its rule shape, ruleAnswerForModel). */
+export function buildMessages({ context, history, sent, asModel = answerForModel }: { context: string; history: { sent: string; reply: string; proposal: any }[]; sent: string; asModel?: (reply: string, proposal: any) => string }) {
   const users = [...history.map((h) => String(h.sent ?? "")), sent];
   const messages: any[] = [];
   users.forEach((u, i) => {
@@ -85,7 +87,7 @@ export function buildMessages({ context, history, sent }: { context: string; his
       ? { type: "text", text: u, cache_control: { type: "ephemeral", ttl: "1h" } }
       : { type: "text", text: u });
     messages.push({ role: "user", content });
-    if (i < history.length) messages.push({ role: "assistant", content: [{ type: "text", text: answerForModel(history[i].reply, history[i].proposal) }] });
+    if (i < history.length) messages.push({ role: "assistant", content: [{ type: "text", text: asModel(history[i].reply, history[i].proposal) }] });
   });
   return messages;
 }

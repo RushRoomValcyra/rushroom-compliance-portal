@@ -68,6 +68,12 @@ export function makeDom() {
     }
     appendChild(n) { const node = this._take(n); this.childNodes.push(node); return node; }
     append(...ns) { for (const n of ns) if (n != null) this.appendChild(n); }
+    insertBefore(n, ref) {
+      const node = this._take(n);
+      const i = ref ? this.childNodes.indexOf(ref) : -1;
+      if (i < 0) this.childNodes.push(node); else this.childNodes.splice(i, 0, node);
+      return node;
+    }
     replaceChildren(...ns) {
       for (const c of this.childNodes.slice()) c.parentNode = null;
       this.childNodes = [];

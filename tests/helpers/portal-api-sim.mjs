@@ -49,6 +49,12 @@ export function makeDb({ cap = null } = {}) {
     return null;
   };
 
+  const pathOf = (r, c) => {
+    const m = /^([a-z_0-9]+)->>?([a-z_0-9]+)$/i.exec(c);
+    if (!m) return r[c];
+    const o = r[m[1]];
+    return o && typeof o === "object" ? o[m[2]] : null;
+  };
   class Q {
     constructor(table) { this.table = table; this.filters = []; this.op = "select"; this.cols = "*"; this.orders = []; this.max = null; this.single = false; this.opts = {}; this.returning = false; }
     select(cols = "*", opts = {}) { if (this.op === "select") { this.cols = cols; this.opts = opts; } else { this.returning = true; this.cols = cols; } return this; }
@@ -59,13 +65,14 @@ export function makeDb({ cap = null } = {}) {
     eq(c, v) { this.filters.push((r) => r[c] === v); return this; }
     neq(c, v) { this.filters.push((r) => r[c] !== v); return this; }
     in(c, vs) { this.filters.push((r) => vs.includes(r[c])); return this; }
-    is(c, v) { this.filters.push((r) => (r[c] ?? null) === v); return this; }
+    // A JSON path "col->key" / "col->>key" reads one key of a jsonb column (->> as text: a JSON null is NULL).
+    is(c, v) { this.filters.push((r) => (pathOf(r, c) ?? null) === v); return this; }
     lt(c, v) { this.filters.push((r) => r[c] != null && r[c] < v); return this; }
     gte(c, v) { this.filters.push((r) => r[c] != null && r[c] >= v); return this; }
     gt(c, v) { this.filters.push((r) => r[c] != null && r[c] > v); return this; }
     lte(c, v) { this.filters.push((r) => r[c] != null && r[c] <= v); return this; }
     not(c, op, v) {
-      if (op === "is") this.filters.push((r) => (r[c] ?? null) !== v);
+      if (op === "is") this.filters.push((r) => (pathOf(r, c) ?? null) !== v);
       else if (op === "in") { const set = String(v).replace(/^\(|\)$/g, "").split(",").map((x) => x.replace(/^"|"$/g, "")); this.filters.push((r) => !set.includes(r[c])); }
       else throw new Error(`fake db: not ${op}`);
       return this;

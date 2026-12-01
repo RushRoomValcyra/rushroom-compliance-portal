@@ -843,3 +843,23 @@ Restore vN… · Restored from · Lines · Set · Types · Not carried · from B
 
 Not in this phase: Ask, rail lines on the drawing surface, To sandbox, Rebase across names,
 Rebase drafts, the Template column's "available / pending" for types (phases 7-8).
+
+## 18 Drawing Templates, phase 7 — Ask on a sandbox, Suggest types (contract, 2026-12-01, v499; built, not deployed)
+
+Design: `docs/DRAWING_TEMPLATES.md` §3.9 and "As built in phase 7"; `docs/ASK_THREAD.md` §7;
+owner decisions DRAWING_CONTROLS §6 Q19-Q26. The look is the drawing rail's Ask (§13.12):
+`.dr-prompt`, `.dr-ask`, `.dr-card`, the `.dtpl-cand` pills. Run under node on the stand-in DOM
+only (`tests/sandbox-ask-page.test.mjs`); no browser has shown it.
+
+| where | what |
+|---|---|
+| **Ask (sandbox rail, top)** | a type's sandbox in play only; none on a Base sandbox or a put-forward one. Heading `ASK` with the thread's chip at its right: **Open**, **Added**, or **Closed** (the cause as its title). The marks as numbered pills worded by place, each with ×. One row: the sentence box (no label inside, no placeholder) and **Send**; Enter sends. The bar under the row, "Asking", from Send until the answer AND the probe's counts are there |
+| **The exchange** | his line at the right, the reply at the left as it is written (600 characters at most); older ones behind **Earlier (n)**; a Send stored and lost reads **Failed** |
+| **The card** | the rule's name; what it takes and how it is measured (`describeRule`); its terms as pills with × (× widens the rule and probes again under the same bar); "Takes n · m from Base default" on the reference; the members' counts `<part number> n` in one wrapping line (amber when short or not read, the part's line as the title); **Try on** in its own muted group; "<rule> loses n holes to <this rule>" per earlier rule; refusals in amber `category: detail`; questions muted. **Add** (off until the counts are there) and **Discard** in one row. A click on the card rings what the probe takes (`is-rule`) |
+| **Add** | one `add_rule` with the marks, as the hand row's Apply; CHANGE gains `+ <rule>`; the chip reads Added; the card leaves. A second Send starts a new thread |
+| **Discard** | the thread closes `discarded`; the sandbox does not move; the marks stay. No `confirm()` |
+| **Closed by an edit** | a hand edit, a removed change, Bring up or Decide closes an open Ask; the chip reads Closed, the card loses its buttons |
+| **No part type** | **Suggest types** in the head (`drBusy`): up to 60 parts per press; a fourth column **Suggested** holds one pill per part (the type's name, the reason as its title; `—` for none). Rows stay unticked; a click on a pill ticks its row and sets the bulk bar's type. **Assign** stays his |
+
+Vocabulary added: **Ask · Send · Added · Closed · Earlier (n) · Add · Try on · Suggest types ·
+Suggested**.

@@ -26,6 +26,8 @@ import { suggestPlannerKey } from "./handlers/planner-key-suggest.ts";
 import { batchSuggestComponents } from "./handlers/planner-batch-suggest.ts";
 import { scanBomAnomalies } from "./handlers/bom-anomaly-scan.ts";
 import { proposeDrawingSpecOps } from "./handlers/drawing-spec.ts";
+import { proposeDrawingRule } from "./handlers/drawing-rule.ts";
+import { suggestPartTypes } from "./handlers/part-type-suggest.ts";
 import { normaliseExtractedLines } from "../_shared/cost-math.mjs";
 import { sheetTextFromXlsxParts } from "../_shared/xlsx-text.mjs";
 import { eq } from "../_shared/auth.ts";
@@ -1383,6 +1385,24 @@ You must never invent an internal drawing number or revision letter for the reci
   if (action === "proposeDrawingSpecOps") {
     return await proposeDrawingSpecOps(body, {
       role, tdb, db, apiKey: ANTHROPIC_API_KEY, timer, model: SCAN_MODEL, docBucket: DOC_BUCKET, meterAi, session,
+    });
+  }
+
+  // Ask on Drawing Templates (DRAWING_TEMPLATES phase 7, ASK_THREAD §7): a mark
+  // and a sentence become one rule of the open sandbox, on a thread keyed
+  // change:<id>. SCAN_MODEL: the same reasoning task as the drawing Ask.
+  // No plan cap is enforced in portal-ai (PLANS is unused, D19): ASK_LIMITS are the guard.
+  if (action === "proposeDrawingRule") {
+    return await proposeDrawingRule(body, {
+      role, tdb, apiKey: ANTHROPIC_API_KEY, timer, model: SCAN_MODEL, meterAi, session,
+    });
+  }
+
+  // A part type per untyped part (§4.6): classification, so haiku. Proposes only;
+  // the owner's Assign (portal-api setComponentPartType) writes.
+  if (action === "suggestPartTypes") {
+    return await suggestPartTypes(body, {
+      role, tdb, apiKey: ANTHROPIC_API_KEY, model: META_MODEL, meterAi,
     });
   }
 

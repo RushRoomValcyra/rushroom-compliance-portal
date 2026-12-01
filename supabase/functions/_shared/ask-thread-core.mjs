@@ -22,11 +22,12 @@ export const ASK_LIMITS = Object.freeze({
 });
 /** Fields the server adds to an op for the page; never part of the patch, never sent back to the model. */
 export const PAGE_ONLY_OP_FIELDS = Object.freeze(["level", "above_scope", "promotable", "stays_on_drawing", "change"]);
-export const THREAD_CLOSED_REASONS = Object.freeze(["kept", "applied", "discarded", "moved", "legacy"]);
+/** Why a thread closed. "added" (0079): a sandbox thread's rule was put in the sandbox by Add (ASK_THREAD §7). */
+export const THREAD_CLOSED_REASONS = Object.freeze(["kept", "applied", "discarded", "moved", "legacy", "added"]);
 export const TURN_FIELDS = "id, drawing_id, drawing_revision_id, prompt, selection, proposal, scope, accepted, "
   + "created_by, created_at, model, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, "
   + "thread_id, thread_seq, thread_key, sent, reply, answered_at, error, thread_base, thread_step_id, "
-  + "thread_closed_at, thread_closed_reason, thread_moved"; // thread_context is deliberately absent: select it alone where needed
+  + "thread_closed_at, thread_closed_reason, thread_moved, change_id"; // thread_context is deliberately absent: select it alone where needed
 /** The texts stored in turn.error. */
 export const ASK_ERRORS = Object.freeze({
   timeout: "no answer in time", dead: "no answer", refusal: "The model declined this request",
@@ -140,6 +141,42 @@ export function compareBase(base, now, own = {}) {
   if (!same(base.version_id, now.version_id)) return out("version");
   if (!same(base.head_id, now.head_id) && !mine(own.headTurnId)) return out("head");
   if (Number(base.tail_seq ?? 0) !== Number(now.tail_seq ?? 0) && !mine(own.tailTurnId)) return out("tail");
+  return { moved: false };
+}
+
+// ---------------------------------------------------------------------------
+// A sandbox's thread (DRAWING_TEMPLATES phase 7, ASK_THREAD §7): keyed by the
+// change, with five facts of its own beside the drawing's six.
+// ---------------------------------------------------------------------------
+/** The thread key of a sandbox (drawing_template_changes.id). */
+export const changeThreadKey = (changeId) => `change:${changeId}`;
+/** Which sandbox fact moved, in the chip's words. */
+export const SANDBOX_MOVED_WORDS = Object.freeze({
+  rev: "sandbox changed", state: "sandbox put forward", type_version: "type changed",
+  base_version: "Base changed", reference: "reference changed",
+});
+/** The five facts of a sandbox thread: the sandbox's rev (its 409 guard) and state, the type's current
+ *  version, the Base's current version and the reference STEP's sha. */
+export function sandboxFacts({ sandbox, typeVersionId, baseVersionId, referenceSha } = {}) {
+  return {
+    rev: sandbox && sandbox.rev != null ? Number(sandbox.rev) : null,
+    state: sandbox?.state ?? null,
+    type_version_id: typeVersionId ?? null,
+    base_version_id: baseVersionId ?? null,
+    reference_sha: referenceSha ? String(referenceSha).toLowerCase() : null,
+  };
+}
+/** Has the sandbox moved under its thread? → { moved: false } | { moved: true, fact, words, reason: "moved" }.
+ *  Every fact counts: Add closes its thread as "added" before the rev it moves is ever compared. */
+export function compareSandboxBase(base, now) {
+  if (!isObj(base) || !isObj(now)) return { moved: false };
+  const same = (a, b) => (a ?? null) === (b ?? null);
+  const out = (fact) => ({ moved: true, fact, words: SANDBOX_MOVED_WORDS[fact], reason: "moved" });
+  if (!same(base.state, now.state)) return out("state");
+  if (Number(base.rev ?? NaN) !== Number(now.rev ?? NaN)) return out("rev");
+  if (!same(base.type_version_id, now.type_version_id)) return out("type_version");
+  if (!same(base.base_version_id, now.base_version_id)) return out("base_version");
+  if (!same(base.reference_sha, now.reference_sha)) return out("reference");
   return { moved: false };
 }
 

@@ -69,7 +69,9 @@ import {
   replayRuleOps, sandboxBehind,
   applyBaseOps, describeBaseOps, replayBaseOps, compareTemplateVersions, describeRuleBody, catchDiffers,
   overridesOfRemovedBaseRules, fanOutPlan, withoutRules, legacyToRules, sidesFromEdges, stripForType, describeRule,
+  checkRule, normaliseRule,
 } from "../_shared/template-rules-core.mjs";
+import { isTrimmedProposal } from "../_shared/sandbox-ask-core.mjs";
 import {
   applySpecOps, canonicalJson, canonicalSha, diffDimensionLists, emptyPatch, touchedEntities, validateOps,
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
@@ -80,6 +82,7 @@ import {
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
   baseFacts, compareBase, threadStep, opsSubset, threadView,
+  changeThreadKey, sandboxFacts, compareSandboxBase, SANDBOX_MOVED_WORDS,
 } from "../_shared/ask-thread-core.mjs";
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
@@ -2231,6 +2234,116 @@ async function loadSandboxMarks(tdb: any, changeId: string): Promise<any[]> {
 }
 
 // ---------------------------------------------------------------------------
+// Drawing Templates phase 7 (Drawing Controls step 9; ASK_THREAD §7): the
+// sandbox's Ask thread, keyed change:<id>, and the probe catch. portal-ai's
+// proposeDrawingRule asks the model; this side keeps the thread honest when
+// the sandbox moves (Add closes it "added"; a hand edit, Bring up, Decide or
+// Discard closes it), answers it with the sandbox, and catches a proposed
+// rule appended last (request.probe_rule) without the readers of the
+// sandbox's own catch ever seeing it.
+// ---------------------------------------------------------------------------
+/** A catch item that counts a proposed rule (D5): never the sandbox's own catch. */
+const isProbeCatch = (it: any) => it?.request?.probe_rule != null;
+/** The newest catch items of a sandbox, probes left out (the readers' rule, D5). The probes are left out IN the
+ *  query, before the limit: every Send and every × queues one, so a window read first and filtered after fills up
+ *  with probes and loses the sandbox's own catch (review fix). `->>` reads a JSON null as SQL NULL, as isProbeCatch does. */
+async function newestOwnCatches(tdb: any, changeId: string, extra: (q: any) => any = (q) => q, fields = TEMPLATE_CATCH_FIELDS): Promise<any[]> {
+  const { data } = await extra(tdb("drawing_template_items").select(fields).eq("change_id", changeId).eq("purpose", "catch").is("request->>probe_rule", null))
+    .order("created_at", { ascending: false }).limit(1);
+  return ((data || []) as any[]).filter((it) => !isProbeCatch(it));
+}
+/** Cancel the queued catches of one kind: a probe replaces probes, the sandbox's own catch its own (D5). */
+async function cancelQueuedCatches(tdb: any, changeId: string, probes: boolean, at: string): Promise<void> {
+  const { data } = await tdb("drawing_template_items").select("id, request").eq("change_id", changeId).eq("purpose", "catch").eq("status", "queued");
+  const ids = ((data || []) as any[]).filter((it) => isProbeCatch(it) === probes).map((it) => it.id);
+  if (ids.length) await tdb("drawing_template_items").update({ status: "cancelled", finished_at: at }).in("id", ids).eq("status", "queued");
+}
+/** The five facts of a sandbox thread now (ask-thread-core sandboxFacts). */
+async function sandboxAskFacts(tdb: any, row: any): Promise<any> {
+  const [{ data: pt }, { data: spec }, { data: base }] = await Promise.all([
+    row.part_type_id ? tdb("part_types").select("id, reference_sha256").eq("id", row.part_type_id).maybeSingle() : { data: null },
+    row.part_type_id ? tdb("drawing_render_specs").select("name, current_version_id").eq("part_type_id", row.part_type_id).maybeSingle() : { data: null },
+    tdb("drawing_render_specs").select("name, current_version_id").eq("level", "base").maybeSingle(),
+  ]);
+  return sandboxFacts({ sandbox: row, typeVersionId: spec?.current_version_id, baseVersionId: base?.current_version_id, referenceSha: pt?.reference_sha256 });
+}
+/** The sandbox's open thread: its first turn and turns, or null. */
+async function openSandboxThread(tdb: any, changeId: string): Promise<{ first: any; turns: any[]; key: string } | null> {
+  const key = changeThreadKey(changeId);
+  const { data: first } = await tdb("drawing_spec_turns").select(TURN_FIELDS)
+    .eq("thread_key", key).eq("thread_seq", 1).is("thread_closed_at", null).maybeSingle();
+  if (!first) return null;
+  return { first, turns: await loadAskTurns(tdb, first), key };
+}
+/** Close the sandbox's open thread, if it has one (a closed one is never touched). */
+async function closeSandboxThread(tdb: any, changeId: string, reason: string, words: string | null): Promise<void> {
+  await tdb("drawing_spec_turns").update({ thread_closed_at: new Date().toISOString(), thread_closed_reason: reason, thread_moved: words })
+    .eq("thread_key", changeThreadKey(changeId)).eq("thread_seq", 1).is("thread_closed_at", null);
+}
+/** The sandbox's Ask as the page paints it (read only): the open thread's view, or, when the sandbox has
+ *  moved under it, no view and the words the next act will close it with. */
+async function readSandboxAsk(tdb: any, row: any): Promise<{ thread: any | null; moved: string | null; closed?: any }> {
+  const open = await openSandboxThread(tdb, row.id);
+  if (!open) {
+    // The newest closed thread's cause, so a page that still shows it closed by Bring up, Decide or an edit says
+    // why (UX §18: the cause as the chip's title). The page takes it only for its own thread id (review fix).
+    const { data: f } = await tdb("drawing_spec_turns").select("id, thread_closed_reason, thread_moved")
+      .eq("thread_key", changeThreadKey(row.id)).eq("thread_seq", 1).not("thread_closed_at", "is", null)
+      .order("thread_closed_at", { ascending: false }).limit(1).maybeSingle();
+    return { thread: null, moved: null, closed: f ? { thread_id: f.id, reason: f.thread_closed_reason ?? null, moved: f.thread_moved ?? null } : null };
+  }
+  const cmp: any = compareSandboxBase(open.first.thread_base, await sandboxAskFacts(tdb, row));
+  if (cmp.moved) return { thread: null, moved: cmp.words };
+  return { thread: threadView({ first: open.first, turns: open.turns, patches: [], nowMs: Date.now() }), moved: null };
+}
+/** Marks as a write sends them → the rows to insert, or the 4xx Response. One check for every writer of marks. */
+async function sandboxMarkRows(tdb: any, session: any, row: any, rawMarks: any[]): Promise<any[] | Response> {
+  if (rawMarks.length > SANDBOX_MAX_MARKS) return json({ error: `At most ${SANDBOX_MAX_MARKS} marks at once` }, 400);
+  const markRows: any[] = [];
+  for (const m of rawMarks) {
+    const component_id = String(m?.component_id ?? "").trim();
+    const cad_sha256 = String(m?.cad_sha256 ?? "").trim().toLowerCase();
+    const hole_id = String(m?.hole_id ?? "").trim();
+    const rule_id = m?.rule_id == null || m.rule_id === "" ? null : String(m.rule_id);
+    if (!component_id || !hole_id || hole_id.length > 40) return json({ error: "A mark names a part and a hole" }, 400);
+    if (!/^[0-9a-f]{64}$/.test(cad_sha256)) return json({ error: "A mark names the STEP bytes it was made on" }, 400);
+    if (rule_id !== null && !RULE_ID.test(rule_id)) return json({ error: "A mark's rule id must look like r_xxxxxx" }, 400);
+    const description = m?.description == null ? null : String(m.description).slice(0, 400);
+    const paper = m?.paper && typeof m.paper === "object" && !Array.isArray(m.paper) ? m.paper : null;
+    markRows.push({ change_id: row.id, rule_id, component_id, cad_sha256, hole_id, description, paper, created_by: session.uid ?? null });
+  }
+  if (markRows.length) {
+    const want = [...new Set(markRows.map((m) => m.component_id))];
+    const { data: found } = await tdb("bom_components").select("id").in("id", want);
+    if (((found || []) as any[]).length !== want.length) return json({ error: "A marked part was not found" }, 404);
+  }
+  return markRows;
+}
+/** Phase 7: marks kept before a rule exists (rule_id null; DT live proof 12). The sandbox row is not written: its
+ *  rules, rev and catch stay, so an open Ask thread does not move. A mark of the same part, STEP and hole that is
+ *  already kept without a rule is not kept twice. */
+async function keepSandboxMarks(tdb: any, session: any, row: any, rawMarks: any[]): Promise<Response> {
+  const checked = await sandboxMarkRows(tdb, session, row, rawMarks.map((m: any) => ({ ...(m || {}), rule_id: null })));
+  if (checked instanceof Response) return checked;
+  const have = await loadSandboxMarks(tdb, row.id);
+  const key = (m: any) => `${m.component_id}|${m.cad_sha256}|${m.hole_id}`;
+  const kept = new Set(have.filter((m) => m.rule_id == null).map(key));
+  const fresh = checked.filter((m) => !kept.has(key(m)) && (kept.add(key(m)), true));
+  if (have.length + fresh.length > SANDBOX_MAX_MARKS * 4) return json({ error: "This sandbox holds too many marks" }, 400);
+  if (fresh.length) {
+    const { error } = await tdb("drawing_template_marks").insert(fresh);
+    if (error) return json({ error: `Marks not saved: ${error.message}` }, 500);
+  }
+  return json({ sandbox: await sandboxAnswer(tdb, row), marks: await loadSandboxMarks(tdb, row.id) });
+}
+/** A line of the sandbox's request: what the engineer asked, appended (D13). */
+function appendRequest(request: string | null, line: string): string {
+  const l = String(line || "").replace(/\s+/g, " ").trim().slice(0, 400);
+  if (!l) return request ?? "";
+  return request ? `${request}\n${l}` : l;
+}
+
+// ---------------------------------------------------------------------------
 // Drawing Templates phase 5 (docs/DRAWING_TEMPLATES.md §4.4): the sandbox
 // draws. A render is a `try` item of the sandbox; its fingerprint is the
 // working copy (request.body_sha256), the Base version (spec_version_id) and
@@ -2482,8 +2595,11 @@ async function pumpRuleItem(tdb: any, item: any, agent: string, at: string, fail
     for (const r of (cached || []) as any[]) cache.set(`${r.cad_file_id}:${String(r.sha256).toLowerCase()}`, r.features);
     const labels = new Map<string, any>(((comps || []) as any[]).map((c) => [c.id, c.name]));
     const rb = normaliseRuleBody(change.body);
+    // A probe (phase 7, D5): the proposed rule appended LAST, where add_rule puts it, so the counts are net of
+    // every earlier rule and the overlaps are the ones Add would make. Checked when it was asked, on this body.
+    const probe = item.request?.probe_rule ?? null;
     catch_input = buildCatchInput({
-      datums: base?.version?.body?.datums ?? {}, rules: rb.rules, edges: rb.edges,
+      datums: base?.version?.body?.datums ?? {}, rules: probe ? [...rb.rules, probe] : rb.rules, edges: rb.edges,
       parts, cache, labels, mark: item.request?.mark ?? null,
     });
   } else {
@@ -3300,9 +3416,8 @@ async function saveFacts(tdb: any, row: any): Promise<any> {
   // Catch differs (decision 7a): the newest catch of THIS content against what each fresh row drew.
   let catchN = 0;
   if (!isBase) {
-    const { data: caught } = await tdb("drawing_template_items").select("summary, request").eq("change_id", row.id).eq("purpose", "catch").eq("status", "done")
-      .order("created_at", { ascending: false }).limit(1);
-    const c = ((caught || []) as any[])[0];
+    // The sandbox's own catch: a probe of a proposed rule has the same body sha and one rule more (D5).
+    const c = (await newestOwnCatches(tdb, row.id, (q) => q.eq("status", "done"), "summary, request"))[0];
     if (c && c.request?.body_sha256 === row.body_sha256 && Array.isArray(c.summary?.parts)) {
       for (const r of scope.rows as any[]) {
         const sum = pv.summaries.get(r.key);
@@ -4081,6 +4196,8 @@ async function promoteToSandbox(tdb: any, session: any, a: {
     if (!applied.ok) return json({ error: (applied.errors as any[]).map((e) => e.error).join("; "), not_carried }, 400);
     next = await writeSandbox(tdb, row, { operations: [...prior, ...ops], body: applied.body, body_sha256: await canonicalSha(applied.body) });
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+    // A change from a drawing is a hand edit of the sandbox: its open Ask thread is closed (ASK_THREAD §7).
+    await closeSandboxThread(tdb, next.id, "moved", SANDBOX_MOVED_WORDS.rev);
   }
   const ruleWords = (rule: any) => { const w: any = describeRule(rule) || {}; return [w.name || rule.name, w.takes, w.measured].filter(Boolean).join(" · "); };
   const rules = ruleOps.filter((op) => op.op === "add_rule").map((op) => ({ id: op.rule.id, words: ruleWords(op.rule) }));
@@ -4109,7 +4226,7 @@ async function promoteToSandbox(tdb: any, session: any, a: {
         if (catchParts.length) {
           await queueFeatureItems(tdb, session, catchParts);
           const at = new Date().toISOString();
-          await tdb("drawing_template_items").update({ status: "cancelled", finished_at: at }).eq("change_id", next.id).eq("purpose", "catch").eq("status", "queued");
+          await cancelQueuedCatches(tdb, next.id, false, at);
           const { data: item } = await tdb("drawing_template_items").insert({
             purpose: "catch", part_type_id: partType.id, change_id: next.id,
             parts: catchParts.map((p) => ({ component_id: p.component_id, cad_model_revision_id: p.cad_model_revision_id, cad_file_id: p.cad_file_id, cad_sha256: p.cad_sha256 })),
@@ -12523,10 +12640,12 @@ Deno.serve(async (req) => {
   if (action === "getDrawingSpecTurnState") {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const drawing_id = String(body.drawing_id ?? "").trim();
+    // A sandbox's thread (phase 7) is named by its change instead of a drawing.
+    const change_id = String(body.change_id ?? "").trim();
     const turn_id = String(body.turn_id ?? "").trim();
-    if (!drawing_id || !turn_id) return json({ error: "drawing_id and turn_id required" }, 400);
+    if ((!drawing_id && !change_id) || !turn_id) return json({ error: "drawing_id and turn_id required" }, 400);
     const { data: turn } = await tdb("drawing_spec_turns").select("id, created_at, answered_at, error")
-      .eq("id", turn_id).eq("thread_key", threadKey(drawing_id)).maybeSingle();
+      .eq("id", turn_id).eq("thread_key", drawing_id ? threadKey(drawing_id) : changeThreadKey(change_id)).maybeSingle();
     if (!turn) return json({ error: ASK_SENTENCES.not_found }, 404);
     return json({ turn_id: turn.id, state: turnState(turn, Date.now()) });
   }
@@ -13192,19 +13311,20 @@ Deno.serve(async (req) => {
     const counts = { renders: await countSandboxRenders(tdb, row.id) };
     // A Base sandbox has no type, no reference and no catch: it is drawn by its preview (decision 5).
     if (row.level === "base") {
-      return json({ sandbox: await sandboxAnswer(tdb, row), part_type: null, parts: [], catch: null, marks: [], renders: [], saved: null, counts });
+      return json({ sandbox: await sandboxAnswer(tdb, row), part_type: null, parts: [], catch: null, marks: [], renders: [], saved: null, counts, ask: { thread: null, moved: null } });
     }
     const view = await loadPartTypeView(tdb, { includeRetired: true, ids: [row.part_type_id] });
     const part_type = view.part_types[0] ?? null;
     if (!part_type) return json({ error: "Part type not found" }, 404);
     const sandbox = sandboxView(row);
-    const [parts, { data: items }, marks, standing, saved] = await Promise.all([
+    const [parts, items, marks, standing, saved, ask] = await Promise.all([
       loadSandboxParts(tdb, part_type, sandbox.try_component_ids),
-      tdb("drawing_template_items").select(TEMPLATE_CATCH_FIELDS).eq("change_id", row.id).eq("purpose", "catch")
-        .order("created_at", { ascending: false }).limit(1),
+      // The sandbox's own newest catch: a probe of a proposed rule is never it (D5).
+      newestOwnCatches(tdb, row.id),
       loadSandboxMarks(tdb, row.id),
       sandboxStanding(tdb, row, part_type),
       loadSavedRender(tdb, part_type, row.base_version_id ?? null),
+      readSandboxAsk(tdb, row),
     ]);
     // Phase 5: the Base it is on, whether it is behind, its renders and the saved state beside it.
     sandbox.base = standing.base ? { version_id: standing.base.id, version: standing.base.version, label: `Base v${standing.base.version}` } : null;
@@ -13216,12 +13336,12 @@ Deno.serve(async (req) => {
       nextNumber: (Number(standing.typeCurrent?.version) || 0) + 1,
     });
     const renders = await loadSandboxRenders(tdb, row, parts);
-    const it = ((items || []) as any[])[0] ?? null;
+    const it = items[0] ?? null;
     const caught = it ? {
       item_id: it.id, status: it.status, error: it.error ?? null,
       body_sha256: it.request?.body_sha256 ?? null, mark: it.request?.mark ?? null, summary: it.summary ?? null,
     } : null;
-    return json({ sandbox, part_type, parts, catch: caught, marks: marks || [], renders, saved, counts });
+    return json({ sandbox, part_type, parts, catch: caught, marks: marks || [], renders, saved, counts, ask });
   }
 
   // --- operations on the sandbox's rules: all or nothing, rev-guarded --------
@@ -13232,11 +13352,47 @@ Deno.serve(async (req) => {
     if (!SANDBOX_OPEN.includes(row.state)) return json({ error: sandboxStateRefusal(row.state) }, 409);
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const ops = Array.isArray(body.ops) ? body.ops : [];
-    if (!ops.length) return json({ error: "No operations" }, 400);
+    // Phase 7: marks alone (rule_id null) are kept before a rule exists, so a reload and the Discard dialog see them;
+    // the sandbox's rules, rev and catch do not move.
+    const marksOnly = !ops.length && Array.isArray(body.marks) && body.marks.length > 0 && body.turn_id == null;
+    if (!ops.length && !marksOnly) return json({ error: "No operations" }, 400);
     const prior = Array.isArray(row.operations) ? row.operations : [];
     if (prior.length + ops.length > SANDBOX_MAX_OPS) return json({ error: `At most ${SANDBOX_MAX_OPS} changes in one sandbox` }, 400);
     // A Base sandbox takes rule operations, a tolerance line and the sheet order, on the whole Base body (decision 5).
-    if (row.level === "base") return await applyBaseSandboxOps(tdb, row, prior, ops);
+    if (row.level === "base") {
+      if (marksOnly || body.turn_id != null) return json({ error: BASE_SANDBOX_REFUSAL }, 409);
+      return await applyBaseSandboxOps(tdb, row, prior, ops);
+    }
+    // Add from the Ask (phase 7, Q22): the one rule of the thread's newest answer, as the engineer left it.
+    // The rule passes checkRule below like any hand row's; Add closes the thread "added" (a second rule is a new thread).
+    let addTurn: { open: any; newest: any } | null = null;
+    if (body.turn_id != null) {
+      const turnId = String(body.turn_id);
+      const open = await openSandboxThread(tdb, row.id);
+      if (!open) {
+        const { data: t } = await tdb("drawing_spec_turns").select("id, thread_id").eq("id", turnId).eq("thread_key", changeThreadKey(row.id)).maybeSingle();
+        if (!t) return json({ error: ASK_SENTENCES.not_found }, 404);
+        const { data: f } = await tdb("drawing_spec_turns").select("thread_closed_reason, thread_moved").eq("id", t.thread_id).maybeSingle();
+        return json({ error: ASK_SENTENCES.closed, thread_closed: f?.thread_closed_reason ?? null, moved: f?.thread_moved ?? null }, 409);
+      }
+      const nowMs = Date.now();
+      if (pendingTurn(open.turns, nowMs)) return json({ error: ASK_SENTENCES.pending }, 409);
+      const newest = newestAnswered(open.turns, nowMs);
+      if (!newest || newest.id !== turnId) return json({ error: ASK_SENTENCES.stale }, 409);
+      const cmp: any = compareSandboxBase(open.first.thread_base, await sandboxAskFacts(tdb, row));
+      if (cmp.moved) {
+        await closeSandboxThread(tdb, row.id, cmp.reason, cmp.words);
+        return json({ error: "The sandbox changed; the conversation is closed", thread_closed: cmp.reason, moved: cmp.words }, 409);
+      }
+      const want = newest.proposal?.rule?.id ?? null;
+      // The rule itself, not only its id: the proposal with select terms removed (the chips' ×), nothing added or
+      // changed, so every figure in it is one the guard passed (Q19; review fix).
+      if (!want || ops.length !== 1 || ops[0]?.op !== "add_rule" || ops[0]?.rule?.id !== want || !isTrimmedProposal(ops[0]?.rule, newest.proposal.rule)) {
+        return json({ error: "Add takes the one rule of the newest answer" }, 400);
+      }
+      addTurn = { open, newest };
+    }
+    if (marksOnly) return await keepSandboxMarks(tdb, session, row, body.marks);
     const applied: any = applyRuleOps(row.body, ops);
     if (!applied.ok) {
       const errors = applied.errors as any[];
@@ -13248,25 +13404,9 @@ Deno.serve(async (req) => {
       if (Array.isArray(op?.marks)) for (const m of op.marks) rawMarks.push({ ...(m || {}), rule_id: m?.rule_id ?? op?.rule?.id ?? null });
     }
     if (Array.isArray(body.marks)) rawMarks.push(...body.marks);
-    if (rawMarks.length > SANDBOX_MAX_MARKS) return json({ error: `At most ${SANDBOX_MAX_MARKS} marks at once` }, 400);
-    const markRows: any[] = [];
-    for (const m of rawMarks) {
-      const component_id = String(m?.component_id ?? "").trim();
-      const cad_sha256 = String(m?.cad_sha256 ?? "").trim().toLowerCase();
-      const hole_id = String(m?.hole_id ?? "").trim();
-      const rule_id = m?.rule_id == null || m.rule_id === "" ? null : String(m.rule_id);
-      if (!component_id || !hole_id || hole_id.length > 40) return json({ error: "A mark names a part and a hole" }, 400);
-      if (!/^[0-9a-f]{64}$/.test(cad_sha256)) return json({ error: "A mark names the STEP bytes it was made on" }, 400);
-      if (rule_id !== null && !RULE_ID.test(rule_id)) return json({ error: "A mark's rule id must look like r_xxxxxx" }, 400);
-      const description = m?.description == null ? null : String(m.description).slice(0, 400);
-      const paper = m?.paper && typeof m.paper === "object" && !Array.isArray(m.paper) ? m.paper : null;
-      markRows.push({ change_id: row.id, rule_id, component_id, cad_sha256, hole_id, description, paper, created_by: session.uid ?? null });
-    }
-    if (markRows.length) {
-      const want = [...new Set(markRows.map((m) => m.component_id))];
-      const { data: found } = await tdb("bom_components").select("id").in("id", want);
-      if (((found || []) as any[]).length !== want.length) return json({ error: "A marked part was not found" }, 404);
-    }
+    const checked = await sandboxMarkRows(tdb, session, row, rawMarks);
+    if (checked instanceof Response) return checked;
+    const markRows = checked;
     const stored = ops.map((op: any) => { const { marks: _marks, ...rest } = op || {}; return rest; });
     // The marks go in first: if they cannot be stored nothing is written and
     // the page's rev still holds; if the guarded write then loses, they are
@@ -13277,13 +13417,30 @@ Deno.serve(async (req) => {
       if (mErr) return json({ error: `Marks not saved: ${mErr.message}` }, 500);
       markIds = ((ins || []) as any[]).map((r) => r.id);
     }
+    // Add carries the thread's sentences into the sandbox's request (D13): his words of every Send, one line.
+    const askLine = addTurn ? addTurn.open.turns.filter((t: any) => t.answered_at && !t.error).map((t: any) => String(t.prompt ?? "").trim()).filter(Boolean).join(" / ") : "";
     const next = await writeSandbox(tdb, row, {
       operations: [...prior, ...stored], body: applied.body, body_sha256: await canonicalSha(applied.body),
+      ...(addTurn ? { request: appendRequest(row.request ?? null, askLine) } : {}),
     });
     if (!next && markIds.length) await tdb("drawing_template_marks").delete().in("id", markIds);
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+    // A mark kept before its rule existed (rule_id null, phase 7) is the same mark now carried by its rule: one row.
+    const ruled = markRows.filter((m) => m.rule_id != null).map((m) => `${m.component_id}|${m.cad_sha256}|${m.hole_id}`);
+    if (ruled.length) {
+      const { data: loose } = await tdb("drawing_template_marks").select("id, component_id, cad_sha256, hole_id").eq("change_id", row.id).is("rule_id", null);
+      const drop = ((loose || []) as any[]).filter((m) => ruled.includes(`${m.component_id}|${m.cad_sha256}|${m.hole_id}`)).map((m) => m.id);
+      if (drop.length) await tdb("drawing_template_marks").delete().in("id", drop);
+    }
+    if (addTurn) {
+      await closeSandboxThread(tdb, row.id, "added", null);
+      await tdb("drawing_spec_turns").update({ accepted: true }).eq("id", addTurn.newest.id).eq("thread_key", addTurn.open.key).is("accepted", null);
+    } else {
+      // A hand edit moves the rules under an open Ask: its thread is closed (ASK_THREAD §7, Q22).
+      await closeSandboxThread(tdb, row.id, "moved", SANDBOX_MOVED_WORDS.rev);
+    }
     await cancelQueuedTryItems(tdb, row, next);
-    return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id) });
+    return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id), ...(addTurn ? { thread_closed: "added" } : {}) });
   }
 
   // --- take one change back out: the rest replayed from the start ------------
@@ -13318,6 +13475,8 @@ Deno.serve(async (req) => {
     const { data: ruled } = await tdb("drawing_template_marks").select("id, rule_id").eq("change_id", row.id).not("rule_id", "is", null);
     const gone = ((ruled || []) as any[]).filter((m) => !live.has(m.rule_id)).map((m) => m.id);
     if (gone.length) await tdb("drawing_template_marks").delete().in("id", gone);
+    // A hand edit moves the rules under an open Ask: its thread is closed (ASK_THREAD §7, Q22).
+    await closeSandboxThread(tdb, row.id, "moved", SANDBOX_MOVED_WORDS.rev);
     await cancelQueuedTryItems(tdb, row, next);
     return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id) });
   }
@@ -13366,6 +13525,7 @@ Deno.serve(async (req) => {
     if (Number(body.rev) !== row.rev) return sandboxConflict(row);
     const next = await writeSandbox(tdb, row, { state: "discarded" });
     if (!next) return sandboxConflict(await loadSandbox(tdb, row.id));
+    await closeSandboxThread(tdb, row.id, "discarded", null);
     // A row the worker is drawing now: its job is failed first, so the worker's
     // next step, upload or finish is refused and nothing more is written for it.
     const discardedAt = new Date().toISOString();
@@ -13383,6 +13543,29 @@ Deno.serve(async (req) => {
     // Its renders go (its own and its preview's); no version number is consumed; the row stays as the record that it was tried (§5.4).
     const renders = await removeSandboxRenders(tdb, row.id);
     return json({ ok: true, renders });
+  }
+
+  // --- phase 7: the sandbox Ask's Discard: the thread ends, the sandbox does not move ----
+  // { id, after_turn_id? } → { ok, thread_closed: "discarded" }. Refused while an answer is being written,
+  // or when the page's newest answer is not the thread's (stale).
+  if (action === "discardDrawingRuleThread") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const row = await loadSandbox(tdb, String(body.id ?? "").trim());
+    if (!row) return json({ error: "Sandbox not found" }, 404);
+    const open = await openSandboxThread(tdb, row.id);
+    if (!open) return json({ error: ASK_SENTENCES.closed, thread_closed: null }, 409);
+    const nowMs = Date.now();
+    const dead = deadTurnIds(open.turns, nowMs);
+    if (dead.length) {
+      await tdb("drawing_spec_turns").update({ error: ASK_ERRORS.dead }).in("id", dead).is("answered_at", null).is("error", null);
+      open.turns = open.turns.map((t) => (dead.includes(t.id) ? { ...t, error: ASK_ERRORS.dead } : t));
+    }
+    if (pendingTurn(open.turns, nowMs)) return json({ error: ASK_SENTENCES.pending }, 409);
+    const newest = newestAnswered(open.turns, nowMs);
+    if (body.after_turn_id != null && String(body.after_turn_id) !== (newest?.id ?? null)) return json({ error: ASK_SENTENCES.stale }, 409);
+    if (newest) await tdb("drawing_spec_turns").update({ accepted: false }).eq("id", newest.id).eq("thread_key", open.key).is("accepted", null);
+    await closeSandboxThread(tdb, row.id, "discarded", null);
+    return json({ ok: true, thread_closed: "discarded" });
   }
 
   // --- ask the engine which holes each rule takes, on every part -------------
@@ -13406,24 +13589,38 @@ Deno.serve(async (req) => {
       if (!parts.some((p) => p.component_id === component_id)) return json({ error: "The marked part is not in this sandbox" }, 400);
       mark = { component_id, hole_id };
     }
+    // Phase 7 (D5): a probe counts a proposed rule appended last to the sandbox's rules, before Add. It is
+    // checked as Add would check it (checkRule on the type's edges, an id the rules do not hold); nothing is written
+    // to the sandbox, and no reader of the sandbox's own catch sees it.
+    let probe_rule: any = null;
+    if (body.probe_rule != null) {
+      if (row.state !== "sandbox") return json({ error: sandboxStateRefusal(row.state) }, 409);
+      if (!body.probe_rule || typeof body.probe_rule !== "object" || Array.isArray(body.probe_rule)) return json({ error: "probe_rule must be a rule" }, 400);
+      const rule = normaliseRule(body.probe_rule);
+      const rb = normaliseRuleBody(row.body);
+      const errs = checkRule(rule, rb.edges);
+      if (errs.length) return json({ error: errs.join("; ") }, 400);
+      if (rb.rules.some((r: any) => r.id === rule.id)) return json({ error: "The sandbox already holds a rule with this id" }, 400);
+      probe_rule = rule;
+    }
     // Features first: the pump hands out features before catches, so a part
     // read for the first time is cached before this catch runs.
     const queued_features = await queueFeatureItems(tdb, session, parts);
     const at = new Date().toISOString();
-    // The newest catch is the one the page waits on: an older queued one is replaced.
-    await tdb("drawing_template_items").update({ status: "cancelled", finished_at: at })
-      .eq("change_id", row.id).eq("purpose", "catch").eq("status", "queued");
+    // The newest catch is the one the page waits on: an older queued one OF THE SAME KIND is replaced
+    // (a probe replaces probes, the sandbox's catch its own; D5).
+    await cancelQueuedCatches(tdb, row.id, probe_rule != null, at);
     const { data: item, error } = await tdb("drawing_template_items").insert({
       purpose: "catch", part_type_id: row.part_type_id, change_id: row.id,
       parts: parts.map((p) => ({
         component_id: p.component_id, cad_model_revision_id: p.cad_model_revision_id,
         cad_file_id: p.cad_file_id, cad_sha256: p.cad_sha256,
       })),
-      request: { body_sha256: row.body_sha256 ?? null, mark },
+      request: { body_sha256: row.body_sha256 ?? null, mark, ...(probe_rule ? { probe_rule } : {}) },
       status: "queued", requested_by: session.uid ?? null, requested_by_label: actorLabel(session),
     }).select("id").maybeSingle();
     if (error || !item) return json({ error: error?.message || "Catch not queued" }, 400);
-    return json({ item_id: item.id, queued_features });
+    return json({ item_id: item.id, queued_features, probe: probe_rule != null });
   }
 
   // --- one catch and its job (the page polls this every 1.5 s) ---------------
@@ -13619,9 +13816,10 @@ Deno.serve(async (req) => {
     const { data: ruled } = await tdb("drawing_template_marks").select("id, rule_id").eq("change_id", row.id).not("rule_id", "is", null);
     const gone = ((ruled || []) as any[]).filter((m) => !live.has(m.rule_id)).map((m) => m.id);
     if (gone.length) await tdb("drawing_template_marks").delete().in("id", gone);
-    // What was asked of the sandbox as it was is no longer wanted.
+    // What was asked of the sandbox as it was is no longer wanted (its probes too), nor the Ask on it (Q22).
     await tdb("drawing_template_items").update({ status: "cancelled", finished_at: new Date().toISOString() })
       .eq("change_id", row.id).in("purpose", ["try", "catch"]).eq("status", "queued");
+    await closeSandboxThread(tdb, row.id, "moved", SANDBOX_MOVED_WORDS.rev);
     return json({ sandbox: await sandboxAnswer(tdb, next), marks: await loadSandboxMarks(tdb, row.id), dropped: blocked.map((b) => b.line) });
   }
 
@@ -13685,6 +13883,8 @@ Deno.serve(async (req) => {
     }
     const next = (decided as any)?.ok === true ? await loadSandbox(tdb, row.id) : null;
     if (!next || next.state !== "put_forward") return sandboxConflict(await loadSandbox(tdb, row.id));
+    // Put forward, the sandbox takes no Ask (D17): an open thread on it is closed (Q22).
+    await closeSandboxThread(tdb, row.id, "moved", SANDBOX_MOVED_WORDS.state);
     let pv = await previewAnswer(tdb, next);
     if (pv.answer.rows.length <= PREVIEW_ASK_ABOVE) {
       try { await queuePreviewItems(tdb, session, next); } catch (e) { return json({ error: `Preview not queued: ${(e as Error).message}` }, 400); }
@@ -14800,6 +15000,14 @@ Deno.serve(async (req) => {
   if (action === "proposeDrawingSpecOps") {
     // Served by portal-ai (DRAWING_DIALOGUE §7); the guard keeps a stale client honest.
     return json({ error: "Action 'proposeDrawingSpecOps' is served by portal-ai. Refresh the page to pick up the new client.", moved_to: "portal-ai" }, 421);
+  }
+  if (action === "proposeDrawingRule") {
+    // Served by portal-ai (DRAWING_TEMPLATES phase 7, ASK_THREAD §7); the guard keeps a stale client honest.
+    return json({ error: "Action 'proposeDrawingRule' is served by portal-ai. Refresh the page to pick up the new client.", moved_to: "portal-ai" }, 421);
+  }
+  if (action === "suggestPartTypes") {
+    // Served by portal-ai (DRAWING_TEMPLATES §4.6, haiku); the guard keeps a stale client honest.
+    return json({ error: "Action 'suggestPartTypes' is served by portal-ai. Refresh the page to pick up the new client.", moved_to: "portal-ai" }, 421);
   }
 
   if (action === "batchSuggestComponents") {

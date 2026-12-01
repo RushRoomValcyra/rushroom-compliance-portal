@@ -15,7 +15,8 @@ export { makeDb, canRunTs };
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "supabase", "functions");
 
-/** → { proposeDrawingSpecOps, PROPOSAL_SCHEMA, DRAWING_SPEC_PROMPT_V2, ask (ask-thread.ts), http (http.ts) } */
+/** → { proposeDrawingSpecOps, PROPOSAL_SCHEMA, DRAWING_SPEC_PROMPT_V2, ask (ask-thread.ts), http (http.ts),
+ *      rule (drawing-rule.ts: proposeDrawingRule), suggest (part-type-suggest.ts: suggestPartTypes) } */
 export async function loadAskHandlers() {
   const OUT = mkdtempSync(join(tmpdir(), "ask-thread-sim-"));
   writeFileSync(join(OUT, "package.json"), JSON.stringify({ type: "module" }));
@@ -24,13 +25,16 @@ export async function loadAskHandlers() {
   for (const f of readdirSync(join(SRC, "_shared"))) {
     if (f.endsWith(".mjs") || f === "http.ts" || f === "timing.ts") copyFileSync(join(SRC, "_shared", f), join(OUT, "_shared", f));
   }
-  for (const f of ["drawing-spec.ts", "ask-thread.ts"]) {
+  // Step 9 (DT phase 7): the sandbox Ask and suggestPartTypes, which import no env.ts either.
+  for (const f of ["drawing-spec.ts", "ask-thread.ts", "drawing-rule.ts", "part-type-suggest.ts"]) {
     writeFileSync(join(OUT, "portal-ai", "handlers", f), readFileSync(join(SRC, "portal-ai", "handlers", f), "utf8"));
   }
   const spec = await import(pathToFileURL(join(OUT, "portal-ai", "handlers", "drawing-spec.ts")).href);
   const ask = await import(pathToFileURL(join(OUT, "portal-ai", "handlers", "ask-thread.ts")).href);
   const http = await import(pathToFileURL(join(OUT, "_shared", "http.ts")).href);
-  return { ...spec, ask, http };
+  const rule = await import(pathToFileURL(join(OUT, "portal-ai", "handlers", "drawing-rule.ts")).href);
+  const suggest = await import(pathToFileURL(join(OUT, "portal-ai", "handlers", "part-type-suggest.ts")).href);
+  return { ...spec, ask, http, rule, suggest };
 }
 
 /** The tenant-scoped query builder of _shared/tenant.ts, over the fake db. */
@@ -157,6 +161,26 @@ export function installModel(script) {
     if (s.status && s.status !== 200) return new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: s.error || "bad request" } }), { status: s.status, headers: { "content-type": "application/json" } });
     const text = s.text ?? JSON.stringify(s.answer ?? { reply: "Nothing to change.", summary: "Nothing", operations: [], refusals: [], questions: [] });
     return streamResponse(modelEvents(text, s), { chunk: s.chunk, hang: s.hang, signal: init.signal, delayMs: s.delayMs });
+  };
+  return rec;
+}
+
+/** Replace fetch for a one-shot (unstreamed) call: each call to the Messages API answers the next entry
+ *  { answer?: object, text?: string, status?, error?, stop_reason?, model?, usage? } as one JSON message.
+ *  Any other URL throws. → { requests, calls, restore } */
+export function installMessage(script) {
+  const real = globalThis.fetch;
+  const rec = { requests: [], calls: 0, restore: () => { globalThis.fetch = real; } };
+  globalThis.fetch = async (url, init = {}) => {
+    if (!String(url).startsWith("https://api.anthropic.com/")) throw new Error(`test: unexpected fetch ${url}`);
+    const body = JSON.parse(init.body);
+    if (body.stream) throw new Error("test: this stub answers unstreamed calls only");
+    rec.requests.push(body);
+    const s = script[Math.min(rec.calls, script.length - 1)] || {};
+    rec.calls++;
+    if (s.status && s.status !== 200) return new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: s.error || "bad request" } }), { status: s.status, headers: { "content-type": "application/json" } });
+    const text = s.text ?? JSON.stringify(s.answer ?? {});
+    return new Response(JSON.stringify(unstreamedMessage(text, { model: s.model ?? "claude-haiku-4-5-20251001", stop_reason: s.stop_reason ?? "end_turn", usage: s.usage ?? { input_tokens: 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, output: s.output ?? 120 })), { status: 200, headers: { "content-type": "application/json" } });
   };
   return rec;
 }

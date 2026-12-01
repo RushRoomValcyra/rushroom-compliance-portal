@@ -7,9 +7,12 @@ import { readFileSync, readdirSync } from "node:fs";
 const SQL = readFileSync(new URL("../supabase/migrations/0078_release_facts.sql", import.meta.url), "utf8");
 const code = SQL.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
 
-test("0078 is the next migration and adds no table", () => {
+test("0078 follows 0077 and adds no table", () => {
+  // Step 9 added 0079_sandbox_ask.sql after it, so 0078 is no longer the newest; it stays the one after 0077.
   const files = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((f) => /^\d{4}_/.test(f)).sort();
-  assert.equal(files.at(-1), "0078_release_facts.sql");
+  const i = files.indexOf("0078_release_facts.sql");
+  assert.ok(i > 0, "0078_release_facts.sql is present");
+  assert.match(files[i - 1], /^0077_/);
   assert.doesNotMatch(code, /CREATE TABLE/i, "no new table: every column lands on an org-scoped table already in TENANT_TABLES");
 });
 

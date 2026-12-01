@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", () => {
+test("cache v498 on both shells (api.js 434); the spec core 497, the rules core 498; CLAUDE.md at 498", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -131,9 +131,10 @@ test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", 
     // 495: "Create anyway" past a name collision runs the whole create path (Create BOM component).
     // 496: Drawing Controls step 7 (overlaps refused at Release): app.js changed; styles and viewer move with it.
     // 497: Drawing Controls step 8 (a hole's position tolerance, a c/c's tolerance and side): app.js changed; styles and viewer move with it.
-    // 498: ?part=<component id> opens a part's Cost tab (Order Operations' "Set cost"): app.js changed; styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "498", `${f}: ${a}`);
-    assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
+    // 499: Drawing Controls step 9 (DT phase 7): the sandbox's Ask row and Suggest types; app.js and styles changed, viewer moves with them (498 was the ?part= deep link).
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "499", `${f}: ${a}`);
+    // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
+    assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
   // 492: release facts on paper (Drawing Controls step 3): the check line, the Hand row, the count select; supplier.js reads the check line.
   assert.equal((read("supplier.html").match(/assets\/supplier\.js\?v=(\d+)/) || [])[1], "492", "supplier.html: supplier.js");
@@ -143,7 +144,8 @@ test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", 
   // 496: step 7's overlap words (OVERLAP_WORDS, textOverlapLines) in the spec core; the rules core stays 492.
   // 497: step 8's kinds pos and cc and the side in the spec core; the rules core moves too (shadowedBy reads tol_level).
   assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=497/);
-  assert.match(read("index.html"), /template-rules-core\.mjs\?v=497/);
+  // 498: step 9's probeCounts and probeLine (the Ask card's counts before Add) in the rules core; the spec core stays 497.
+  assert.match(read("index.html"), /template-rules-core\.mjs\?v=498/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
   // House style words (486): CLAUDE.md moved by the session, not the build agents.
@@ -156,8 +158,8 @@ test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", 
   // 494: the full storefront key check. 495: Create anyway (#24).
   // 496: Drawing Controls step 7 (CLAUDE.md moved by the session, not the build agents).
   // 497: Drawing Controls step 8 (moved by the build agent, as the step-8 contract §3.7 asks).
-  // 498: ?part= deep link (moved by the session).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=498/);
+  // 499: Drawing Controls step 9 (after the ?part= deep link took 498).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=499 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; drawing-spec-core\.mjs \?v=497, template-rules-core\.mjs \?v=498/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

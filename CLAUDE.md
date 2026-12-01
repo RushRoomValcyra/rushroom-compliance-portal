@@ -92,6 +92,10 @@ Decide and Save (0073, no new table; docs/DRAWING_TEMPLATES.md §5-§6): a type'
         restored_from_version_id); a preview row is a drawing_template_items row of purpose preview;
         one Save is ONE database function, drawing_template_save(); the Base is changed only on
         Drawing Templates (the Mac's flat_panel file and Promote at Template scope make no version)
+Ask on Drawing Templates (0079, no new table; docs/DRAWING_TEMPLATES.md phase 7, ASK_THREAD §7):
+        a sandbox's Ask turns are drawing_spec_turns rows with change_id (thread_key change:<id>,
+        scope null); close reason "added" (Add) beside kept/applied/discarded/moved/legacy; a probe
+        catch is a catch item with request.probe_rule, never read as the sandbox's own catch
 Custom fields (PROP-040): custom_spec_fields
 Standard costs (Order Operations 0077): standard_cost_versions
         (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
@@ -106,6 +110,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=498 (app.js, viewer.js, styles.css; api.js ?v=433; drawing-spec-core.mjs ?v=497, template-rules-core.mjs ?v=497; standard-costs.js ?v=491)
+Frontend cache version: ?v=499 (app.js, viewer.js, styles.css; api.js ?v=434; drawing-spec-core.mjs ?v=497, template-rules-core.mjs ?v=498; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

@@ -139,7 +139,9 @@ test("the sheets: S.viewer and S.ents are those of the sheet shown; the old view
   const v = fn("dtplSbVerdict");
   assert.match(v, /dtplWarn\("Verification failed"\)/);
   assert.match(v, /drVerifyLines\(\{ verify: sum\.verify \}\)/);
-  assert.match(fn("dtplSbRings"), /const refOut = dtplSbOut\(S, onPart\);/, "rings from the catch of the part whose sheet is shown");
+  // Phase 7: the Ask's proposal rings from its probe catch, of the same part.
+  assert.match(fn("dtplSbRings"), /const refOut = askOut \|\| dtplSbOut\(S, onPart\);/, "rings from the catch of the part whose sheet is shown");
+  assert.match(fn("dtplSbRings"), /const askOut = askRule \? dtplAskOut\(S, onPart\) : null;/);
   assert.match(fn("dtplShowReference"), /await drMountSheets\(target, art, \{/);
 });
 

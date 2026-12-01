@@ -1080,6 +1080,20 @@ details.phase { scroll-margin-top: calc(var(--header-h, 64px) + 3.5rem); } /* cl
 }
 .dtpl-mark-by { padding-left: 1.6rem; }
 .dtpl-catch-acts { margin-top: 0.3rem; }
+/* Phase 7: the sandbox's Ask on the rail (copies the drawing rail's Ask: .dr-prompt, .dr-card, the
+   .dtpl-cand pills); the marks and the card's terms are pills with ×, the counts per part in one wrapping line. */
+.dtpl-ask-h { display: flex; align-items: center; gap: 0.4rem; }
+.dtpl-ask-h .dr-level { text-transform: none; letter-spacing: normal; }
+.dtpl-ask-mark, .dtpl-ask-term { display: inline-flex; align-items: center; gap: 0.3rem; cursor: default; }
+.dtpl-cand.dtpl-ask-mark:hover, .dtpl-cand.dtpl-ask-term:hover { border-color: var(--border); color: var(--text); }
+.dtpl-ask-x { font: inherit; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 0.1rem; line-height: 1; }
+.dtpl-ask-x:hover { color: var(--accent); }
+.dtpl-ask-x:disabled { cursor: default; opacity: 0.5; }
+.dtpl-ask .dtpl-count { text-align: left; }
+.dtpl-ask-parts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; font-variant-numeric: tabular-nums; }
+.dtpl-ask-parts .is-warn { color: var(--amber); }
+.dtpl-ask-card.is-clickable { cursor: pointer; }
+.dtpl-ask-card.is-selected { border-color: var(--accent); }
 .dtpl-try .num { text-align: right; font-variant-numeric: tabular-nums; }
 .dtpl-try .is-warn, .dtpl-try tr.is-warn td { color: var(--amber); }
 /* Phase 5: the render line above the sheet, the cap over a shown sheet, the

@@ -8,7 +8,10 @@ draws what a rule resolves) is built 2026-11-28 in fusion_scripts (bfe9185); gro
 2026-11-29 in fusion_scripts (uncommitted) and in the portal core and rule editor (v483), not deployed. Phase 5 (the
 sandbox draws: Render, Try on, Compare, Bring up, On and Live head) is live (0072, v478). Phase 6 (Decide
 and Save: the preview, Save, versions for types, History with Proof and Restore, a change to the Base, one
-way in, the title block line) is live (0073, v479, deployed 2026-11-28); phases 7-9 are not built. House style on the Base (arrow, text and three line weights, §5.6):
+way in, the title block line) is live (0073, v479, deployed 2026-11-28). Phase 7 (Ask on a sandbox: `proposeDrawingRule` on the
+Ask thread, the census, the millimetre guard, the probe catch; `suggestPartTypes`) is built 2026-12-01
+(0079, v499), deployed 2026-12-01, not yet run live; see "As built in phase 7". Phase 8 is built 2026-11-29 (0075, v487), not
+deployed; see "As built in phase 8". Phase 9 is not built. House style on the Base (arrow, text and three line weights, §5.6):
 built, not deployed (2026-11-29). Words and legend in the House style (four printed words the Base
 may rename, and a legend drawn by the engine, §5.6): built, not deployed (2026-11-29).** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
@@ -453,6 +456,84 @@ live proofs above.
 (15) **Deploy order.** `supabase db push` (0075) → portal-ai (the scope gate) → portal-cellar →
 portal-api (`_shared/` changed: all three) → merge to main (v487). No worker restart.
 
+**As built in phase 7 (portal 0079 and v499; the engine and the worker are unchanged). Built
+2026-12-01, not deployed: 0079 has never been applied, no model has been called, and the page has
+not been shown in a browser.** Owner decisions Q19-Q26 (DRAWING_CONTROLS §6), taken "as
+recommended". Where it differs from §3.9, §4.4, §4.6 and §10 above, this block is what the code
+does.
+(1) **On the thread.** `proposeDrawingRule` (portal-ai `handlers/drawing-rule.ts`,
+`claude-opus-4-8`, streamed) runs on the Ask thread's transport (`ask-thread.ts`), keyed
+`change:<id>`, one open thread per sandbox, one Send at a time, `ASK_LIMITS`. The turn is a
+`drawing_spec_turns` row with `change_id` and no drawing; its scope is null. The "state moved"
+facts are the sandbox's rev and state, the type's and the Base's version ids and the reference
+sha (`sandboxFacts`, `compareSandboxBase` in `ask-thread-core.mjs`). No Ask in a Base or a
+put-forward sandbox: the row is hidden and the server refuses.
+(2) **What the model gets.** The type's rules and edge tests, the census, the marked holes with
+their values as the server read them from the catch that carried the mark, the newest mark's
+candidates with counts, the sentence, and, after × on a term, the rule as he left it. The schema
+has no level, scope or id: the rule arrives as `rule_json`, is parsed, `normaliseRule` →
+`checkRule` → the guard, and the server mints the id.
+(3) **The census** (`_shared/sandbox-ask-core.mjs` `censusOf`): the catch's `parts[].holes` of
+the type's members folded into one line per hole group (Ø, drilled, through or blind, the
+nearer edges), with a count per part. More than 40 lines is refused before the model is called
+("the parts of this type hold n hole groups, more than 40; mark fewer holes or narrow the
+sentence"); never cut, never sampled.
+(4) **The millimetre guard** (`guardRule`): every length in the rule's `select` terms and in
+`measure.cc.pitch` and `measure.relation.within` must equal, within 0.05 mm, a value of a marked
+hole, a figure of the candidates (so the engine's own `ceil5` passes) or a number in one of HIS
+turns of the thread, never a reply. The terms of `measure.relation.to` are guarded like `select`.
+"37,5" in his turn is 37.5 only, never 37 and 5 (a list is written "5, 8"). A figure in the rule's
+words (`name`, `measure.callout`, `relation.label`, `specifics`, `mates_with`) is guarded too, since
+the name and callout are printed on the sheet; there it may also equal the rule's own lengths, its
+`at_least` or a figure of its tolerance texts. Tolerance texts, `at_least` and ranks are exempt as
+lengths. A figure that matches none is refused `not_a_hole_value`, naming it.
+(5) **Refusals** are a closed list: `not_a_hole_value`, `house_style`, `needs_code`,
+`ambiguous`, `across_cc`, `shall_and_up` (never `value_in_spec`). A question proposes nothing;
+`set_rule` is refused (`needs_code`, "changing a rule from the Ask is not built; edit the rule's
+row").
+(6) **The probe catch** (D5). After an answer the page asks `requestDrawingTemplateCatch` with
+`probe_rule`; the pump appends it LAST to the sandbox's rules, so its counts are net of every
+rule before it and its overlaps are named before Add. A probe is never the sandbox's own catch:
+`getDrawingTemplateSandbox`, the queued-catch cancel (a probe cancels only probes), the Save
+check and the page's own catch watch all leave it out. No migration was needed for it.
+(7) **The card** (the rail, at the top, above CHANGE): the marks as numbered chips with ×; one
+row, the sentence and Send; the reply as it is written; the rule in words (`describeRule`), its
+terms as chips with ×, "Takes n · m from Base default" on the reference (`probeLine`), the
+members' counts (`<part number> n`, amber when short or not read), the Try-on parts in their own
+muted group, "<rule> loses n holes to <this rule>" per earlier rule; Add and Discard. One bar
+runs from Send until the answer and the probe's counts are both there; Add waits for them. × on
+a term probes again under the same bar. A click on the card rings what the probe takes
+(`is-rule`).
+(8) **Add** is the hand row's path: `dtplSbApply(S, [{op: "add_rule", rule}], {marks})` with the
+turn; the server takes only the newest answer's rule (as he left it), appends his sentences to
+`drawing_template_changes.request` and closes the thread `added`. A second rule is a new thread.
+The server holds "as he left it": the added rule must be the proposal with select terms removed,
+nothing added or changed (`isTrimmedProposal`, review fix 2026-12-01), else 400 "Add takes the one
+rule of the newest answer".
+A hand edit, a removed change, Bring up, Decide, To sandbox and the sandbox's Discard close an
+open thread `moved` (or `discarded`); a rename or a Try-on change moves the rev and the Ask reads
+as closed on the next read (the rev is one of the five facts, contract §0, so a Try-on change made
+to see a part in the card's muted group closes the Ask: Send again after it). Once a thread is
+closed the page's read names its cause (`ask.closed`), which is the chip's title.
+(9) **Marks before a rule** (live proof 12). A Send first keeps its marks with `rule_id` null
+(`applyDrawingTemplateOps` with marks only: the rev does not move), so the Discard dialog counts
+them; Add's marks replace them.
+(10) **Suggest types** (§4.6; `handlers/part-type-suggest.ts`, haiku, one unstreamed call,
+metered). The "No part type" list has **Suggest types**: up to 60 parts per press, from name,
+description and part number (no features); the enum is the non-retired types. A suggestion stands
+on its row as a pill, unticked; a click ticks the row and puts the type in the bulk bar. Nothing
+is assigned until he presses Assign.
+(11) **Not built.** A Threads (n) list for closed sandbox threads (they are readable by
+`change_id` only); amending a rule from the Ask; promoting a drawing's `pos` / `cc` tolerance to
+a rule's `tol.pos` / `tol.cc` (DRAWING_CONTROLS Q24, the next small step); marking an edge hole on
+an edge view; a plan cap (portal-ai enforces none; `PLANS` is unused).
+(12) **What was run.** The cores, the handlers with the model stubbed (streamed and not), portal-api
+on the in-memory database, and the page's own code under node on the stand-in DOM against both
+(`tests/sandbox-ask-*.test.mjs`). **Not run:** 0079 on any database, a real model call, a probe
+through the real worker and engine, the page in a browser, live proof 12.
+(13) **Deploy order.** `supabase db push --remote` (0079) → portal-ai → portal-cellar → portal-api
+(`_shared/` changed: all three) → merge to main (v499). No worker change.
+
 Short names used below: DD = DYNAMIC_DRAWINGS.md, DLG = DRAWING_DIALOGUE.md, UX =
 DRAWINGS_TAB_UX.md. "The engine" is drawset.py with the worker on the Mac.
 
@@ -823,7 +904,9 @@ from a type needs the type to carry its sheet kinds, which is engine work outsid
    stored entity list and view frames (`entities.json`, which already carries both), to one hole
    on the reference's STEP. The mark shows as a numbered chip worded by place, never by
    coordinates: "① Ø5 · 105 from the front edge · 59 up". Several marks are examples of one
-   group. Holes in an edge are marked on their callout or edge view.
+   group. Holes in an edge are marked at their mouth on the face view, as built in phase 2
+   (decided 2026-12-01, DRAWING_CONTROLS §6 Q26); marking on a callout or edge view needs its own
+   frame mapping in `dtplHoleAt` and is not planned.
 2. **Describe.** The engineer types the specifics in the Ask row and sends. No scope control: on
    this page the scope is the rule set that is open.
 3. **Candidates, without AI.** The server describes the marked hole in selector terms and builds
@@ -844,6 +927,14 @@ from a type needs the type to carry its sheet kinds, which is engine work outsid
 
 The same rule can be made by hand in one row (§4.4). AI is never load-bearing: a click and the
 prompt produce the same operation through the same validator.
+
+**Decided 2026-12-01 (DRAWING_CONTROLS §6 Q19-Q26; ASK_THREAD §7).** Steps 2-5 are a **thread**,
+not one shot: the Ask of a drawing (ASK_THREAD) keyed `change:<sandbox id>`, with its transport,
+limits and metering; the size is about 3 days, not 2. A question proposes nothing; a figure the
+guard does not find is refused, named; the census is one line per hole group and is refused
+above 40 lines before the model is called; the card counts the type's members, Try-on parts
+apart; the counts come from a probe catch after the answer (the answer does not wait for it);
+Add closes the thread and a second rule is a new thread. "As built in phase 7" has the detail.
 
 **How the catch is computed.** "Which holes does this rule take on this part" needs the STEP's
 features, no views and no drawing. What is cached per STEP (by its bytes and the engine version)
@@ -1591,7 +1682,7 @@ Every new table carries `organization_id NOT NULL`, goes into `TENANT_TABLES`
 | **`drawing_template_marks`** (new) | organization_id, change, rule id, STEP sha, hole address, description by place, paper point | where a rule came from |
 | **`cad_feature_cache`** (new) | organization_id, CAD file, sha256, engine version, the **raw** features (before edges and classify) | the catch without a render; valid for every type's edges |
 | `drawing_render_jobs` | modes + `sandbox`, `features`, `catch`, `preview`; + `template_item_id`; `issue` and `spec` required only for `issue` and `iterate`; component, CAD revision and CAD file may be empty for `catch` only (a CHECK per mode) | drawing-less and part-less jobs |
-| `drawing_spec_turns` | + rule set, version, change; the scope CHECK gains `type` and `base` (`template` stays legal for stored turns and reads as Base) | an Ask turn on a page has no drawing |
+| `drawing_spec_turns` | + rule set, version, change; the scope CHECK gains `type` and `base` (`template` stays legal for stored turns and reads as Base). **As built (0079):** + `change_id` only; the scope of a sandbox turn stays null (there is none to choose) and the CHECK is unchanged; the close reason gains `added` | an Ask turn on a page has no drawing |
 | `bom_component_history` | the change-type CHECK gains `part_type_changed` | without it the row is refused and nobody sees it |
 
 Not built from the earlier design: `sandbox_of`, `sandbox_component_id`, the sandbox delete
@@ -1740,7 +1831,7 @@ the other.
 | 4 Engine II | per-group datum; the top-edge stub; thickness datum; c/c direction, pairs before bands, "shall be"; tolerance per rule and its check; the verification mirrors; relations; the layout guard; new proof cases | 14.5 | as phase 2 (no screen) | each new behaviour pinned; a constructed STEP with one hole at 31.5 fails "shall be c/c 32"; two datums on one panel as a sheet |
 | 5 The sandbox draws | the two fixes of §7 (On and live head) and the drawing surface's builders extracted; Render with the working copy; Try on renders; Compare; Bring up | 3 | by hand and by mark, **drawn** | **he can play**: the reference and other parts drawn by his rules, nothing real touched |
 | 6 Decide and Save | `run_preview_job`; the preview table with the No part type group; the Save modal and its checks; who saved; Restore; the title block line; the Base change across types; **one way in** for the Base (the Mac's `flat_panel` read-only, Promote at Template scope closed; decision 8) | 9 | … and **decided as a version** | a version exists only after its effect was rendered; M1-M4 run here; a hand edit on the Mac makes no Base version. **Built 2026-11-28 (0073, v479), not deployed; see "As built in phase 6". M1-M3 are acts on real register data and are the owner's to run; M4 waits for phase 8's rebase target rule; M3 will not read "No difference" on a drawing with c/c rows** |
-| 7 Ask | `proposeDrawingRule`, the census, the guard; `suggestPartTypes` | 2 | **by mark and words** | a mark and a sentence become a rule that holds on the other parts |
+| 7 Ask | `proposeDrawingRule` on the Ask thread, the census, the guard, the probe catch; `suggestPartTypes` | 3 | **by mark and words** | a mark and a sentence become a rule that holds on the other parts. **Built 2026-12-01 (0079, v499), deployed 2026-12-01, not yet run live; see "As built in phase 7"** |
 | 8 On the drawing, effectivity | rail lines, scope Type, To sandbox, the rule behind each row; Rebase across names; behind by effect, not previewed, Preview the rest, Type changed, the release fact, Rebase drafts | 5.5 | … and from a drawing | who is on what, by effect. **Built 2026-11-29 (0075, v487), not deployed; see "As built in phase 8".** |
 | 9 First types | Side panel's rules (M6), Side Panel Left (M5); Shelf, Back panel, Plinth and Top worked out in the sandbox with the owner; the three side-panel specs retired | 3 | | the model on real parts |
 | | | **66.5** | | |
@@ -1874,7 +1965,7 @@ owner's word at 09:16: Side panel v1 (see 9). The Base still ends at v3.
 | 9 | **fails its acceptance; Save held** | "M3 first version", From RR-DWG-202611-X4VLYLQY: the seed carries one rule, "Ø12 c/c 448, in a face" (takes 0), and lists NOT CARRIED "Ø12 c/c 448 in an edge · the rule pairs holes in a face only". Decide: 2 of 2 PASS, Right "231 → 231 · Ø12 c/c 448: takes 0 · 1 tolerance changed · base default 53", Left "233 → 231 · +8 · −10 · 200 moved · 4 → 3 sheets". Not "No difference" (as "As built in phase 6" foresaw). A v1 whose only rule takes nothing is not a sensible first version, so the owner chose: **v1 is §3.7's rules**, and the seed sandbox stays unsaved. **Saved 09:16**: "Side panel rules §3.7" brought back to §3.7 rules 1-7 exactly (rule 4 can be, up from the bottom edge; at least 2 on 1-4; Ø +0.05 -0 on 6; "foot bore", depth +1 -0 on 7; proof 5's extra "Lower pair" removed): Takes 8 · 9 · 9 · 4 · 3 · 1 · 2, Base default 19. Rules 8 (CTQ, a relation) and 9 (the groove) cannot be entered from the rule form, so v1 lacks them. Decide: 2 of 2 PASS; Right "231 → 231 · Pin pairs, front: 4 now c/c · Shelf supports, rear: 9 now from the rear edge · Back panel fixing: 4 now from the rear edge · Back panel fixing: 2 now c/c · Top fixing: 3 now from the top edge · 2 tolerances changed · base default 19"; Left "233 → 231 · 7 tolerances changed · 2 values changed · +2 · −4 · 189 moved · 4 → 3 sheets" (it leaves its own spec). Save dialog: Previewed 2 of 2, 2 PASS, Drafts 2 · v1 available, Released 0. History: v1 · Base v3 · Drawing Templates · By mathias@valcyra.com · Proof 2 of 2. DB: `side_panel` v1, kind template, pins Base v3, coverage 2 of 2 not sampled, the sandbox `saved`; Base versions 1-3 only; neither drawing has a new patch, job or revision. Mac: the next two registrations (09:19:13, 09:24:13) registered the same 5 specs; no `side_panel.yaml` in `specs/`; DB: no catalogue row after v1 |
 | 10, 17, 18 | wait | Phase 8 (rebase target, To sandbox, Type changed) |
 | 11, 13, 14, 19 | not run | Possible now that v1 exists; each makes a further version, so they wait for the owner's word |
-| 12 | wait | Phase 7: the sandbox has no Ask row; `proposeDrawingRule` is not built. A mark is held in the page until a rule uses it (the Discard dialog counts 0 marks for a sandbox showing MARKS (1)) |
+| 12 | wait | Phase 7: the sandbox has no Ask row; `proposeDrawingRule` is not built. A mark is held in the page until a rule uses it (the Discard dialog counts 0 marks for a sandbox showing MARKS (1)). **Phase 7 deployed 2026-12-01 (v499), not yet run:** a Send keeps the marks first (`rule_id` null), so the Discard dialog counts them; to be run after the deploy |
 | 15, 22 | not run | Need a second signed-in session; 22's delete step would delete a real drawing |
 | 16 | pass | Base sandbox "Live proof general tolerance" (ISO 2768-m → -f), put forward: "Base · … → v4", rows grouped "Side panel · 1 row" and "No part type · 49 rows". Back to sandbox, Discard. DB: `flat_panel` 1 mac · 2 mac · 3 portal, no version made today. Mac: `specs/flat_panel.yaml` not rewritten (last written 07:42 by proof 20) |
 | 20 | half | Mac: `general` hand-edited to ISO 2768-f; the next registration (07:42:33) logged "flat_panel: change the Base on Drawing Templates; the file is put back" and "flat_panel.yaml <- v3 (portal)"; the edit kept as `.bak`; no new version. The scheduled registration was awaited instead of a restart (the same code path). A type sandbox still saved afterwards (9). Promote at Template scope not tried |

@@ -113,7 +113,9 @@ test("create starts from emptyRuleBody; discard cancels queued items; the type p
 test("getDrawingTemplateSandbox answers sandbox, part_type, parts, catch and marks", () => {
   const b = block("getDrawingTemplateSandbox");
   // phase 5 added renders and saved beside the five (tests/drawing-templates-phase5-api.test.mjs)
-  assert.match(b, /return json\(\{ sandbox, part_type, parts, catch: caught, marks: marks \|\| \[\], renders, saved, counts \}\);/);
+  // step 9 (DT phase 7) added ask (the open sandbox thread) and reads the newest catch that is not a probe
+  assert.match(b, /return json\(\{ sandbox, part_type, parts, catch: caught, marks: marks \|\| \[\], renders, saved, counts, ask \}\);/);
+  assert.match(b, /newestOwnCatches\(tdb, row\.id\),/);
   assert.match(b, /loadSandboxParts\(tdb, part_type, sandbox\.try_component_ids\)/);
   const view = between("function sandboxView(", "/** The 409 every sandbox write");
   // Phase 6: a Base sandbox words its own operations; a type's as before.
@@ -131,9 +133,11 @@ test("the catch request: a sandbox only; features queued first; an older queued 
   const feats = b.indexOf("queueFeatureItems(tdb, session, parts)");
   const ins = b.indexOf('purpose: "catch"');
   assert.ok(feats > 0 && feats < ins, "features are not queued ahead of the catch");
-  assert.match(b, /request: \{ body_sha256: row\.body_sha256 \?\? null, mark \}/);
-  assert.match(b, /\.eq\("change_id", row\.id\)\.eq\("purpose", "catch"\)\.eq\("status", "queued"\)/);
-  assert.match(b, /return json\(\{ item_id: item\.id, queued_features \}\);/);
+  // step 9 (D5): a probe_rule rides on the request; a probe replaces queued probes, a catch its own kind.
+  assert.match(b, /request: \{ body_sha256: row\.body_sha256 \?\? null, mark, \.\.\.\(probe_rule \? \{ probe_rule \} : \{\}\) \}/);
+  assert.match(b, /await cancelQueuedCatches\(tdb, row\.id, probe_rule != null, at\);/);
+  assert.match(between("async function cancelQueuedCatches(", "/** The five facts"), /\.eq\("change_id", changeId\)\.eq\("purpose", "catch"\)\.eq\("status", "queued"\)/);
+  assert.match(b, /return json\(\{ item_id: item\.id, queued_features, probe: probe_rule != null \}\);/);
   const g = block("getDrawingTemplateCatch");
   assert.match(g, /item\.purpose !== "catch"/);
   assert.match(g, /return json\(\{ item, job: job \?\? null \}\);/);
@@ -341,9 +345,9 @@ test("apply: marks are stored before the guarded write and taken out again when 
 });
 
 test("apply and remove answer the sandbox's marks beside the sandbox, read as the page read does", () => {
-  for (const a of ["applyDrawingTemplateOps", "removeDrawingTemplateOp"]) {
-    assert.match(block(a), /return json\(\{ sandbox: await sandboxAnswer\(tdb, next\), marks: await loadSandboxMarks\(tdb, row\.id\) \}\);/, `${a} does not answer marks`);
-  }
+  assert.match(block("removeDrawingTemplateOp"), /return json\(\{ sandbox: await sandboxAnswer\(tdb, next\), marks: await loadSandboxMarks\(tdb, row\.id\) \}\);/, "removeDrawingTemplateOp does not answer marks");
+  // step 9: Add from the Ask answers thread_closed "added" beside them
+  assert.match(block("applyDrawingTemplateOps"), /return json\(\{ sandbox: await sandboxAnswer\(tdb, next\), marks: await loadSandboxMarks\(tdb, row\.id\), \.\.\.\(addTurn \? \{ thread_closed: "added" \} : \{\}\) \}\);/, "applyDrawingTemplateOps does not answer marks");
   const r = block("removeDrawingTemplateOp");
   assert.ok(r.indexOf('.delete().in("id", gone)') < r.indexOf("marks: await loadSandboxMarks"), "remove reads the marks before dropping the dead ones");
   assert.match(block("getDrawingTemplateSandbox"), /loadSandboxMarks\(tdb, row\.id\),/);

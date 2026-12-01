@@ -49,6 +49,8 @@
       "batchSuggestComponents",     // PROP-075
       "scanBomAnomalies",           // PROP-076
       "proposeDrawingSpecOps",      // dynamic drawings, layer 2 (DRAWING_DIALOGUE)
+      "proposeDrawingRule",         // Ask on Drawing Templates (DRAWING_TEMPLATES phase 7)
+      "suggestPartTypes",           // a part type per untyped part (DRAWING_TEMPLATES §4.6)
     ]),
     "portal-cellar": new Set([
       "addDirective", "syncDirectiveRelations", "inferDirectiveRelations",

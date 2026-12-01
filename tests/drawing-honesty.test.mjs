@@ -384,6 +384,7 @@ test("docs: DRAWING_CONTROLS's honesty-pass line anchors land on the code they n
   const dc = read("docs/DRAWING_CONTROLS.md");
   const core = read("supabase/functions/_shared/drawing-spec-core.mjs").split("\n");
   const api = read("supabase/functions/portal-api/index.ts").split("\n");
+  const ds = read("supabase/functions/portal-ai/handlers/drawing-spec.ts").split("\n");
   const at = (lines, n) => lines[n - 1] ?? "";
   const cite = (re, what) => { const m = dc.match(re); assert.ok(m, `cite not found: ${what}`); return m.slice(1).map(Number); };
   // [doc pattern capturing the cited line(s), file, what each cited line must hold]
@@ -401,6 +402,7 @@ test("docs: DRAWING_CONTROLS's honesty-pass line anchors land on the code they n
     [/`VIEW_KIND_ARGS`, core `:(\d+)`\)/, core, [/VIEW_KIND_ARGS = /]],
     [/\(`index\.ts:(\d+)`, `:(\d+)`\)/, api, [/const viewCtx = viewContext\(\{ version: headVersion/, /\.\.\.\(inert\.length \? \{ inert \}/]],
     [/before `applySpecOps` \(`index\.ts:(\d+)`\)/, api, [/contextRefusal\(op, viewCtx\)/]],
+    [/after the `set_sheet_plan` check \(`drawing-spec\.ts:(\d+)`, the call at `:(\d+)`\)/, ds, [/op\.op === "set_sheet_plan"/, /contextRefusal\(op, viewCtx\)/]],
   ];
   for (const [re, lines, wants] of checks) {
     const ns = cite(re, re.source);

@@ -149,31 +149,35 @@ AutoCAD's CHECKSTANDARDS checks layer names and styles. Here verify and the mirr
 
 ### 3.5 Views and sheets
 
+Re-anchored 2026-12-01 (step 11a): core lines are the working tree's; drawset lines are `drawset.py` at 373da35 with `engine-step11a.patch` applied.
+
 | Control | AutoCAD | Today (evidence) | Should live | Value — why | Effort — risk |
 |---|---|---|---|---|---|
-| Edge views x/y min/max | VIEWBASE, projected | `Prompt` add/remove/set (`drawset.py:2167-2174`; core `:111-113`) | as today | — | — |
-| Front / rear edge view | projected view | `Code` (`drawing-spec.ts:128`) | Type | **H** — cam and dowel bores on those edges are now only words in callouts | M–L |
-| Section, normal x | VIEWSECTION | `Prompt` (core `:111`, `normal: ['x']`) | Drawing + Type | — | — |
-| Section, other normals | VIEWSECTION | `Code` (`drawing-spec.ts:128`) | Type ("always a section through Ø35") | M–H | L |
-| Groove section cut position | VIEWSECTION | `Fixed` mid-length (`drawset.py:3743-3745`) | Callout / Type (`at: end \| at hole`) | M — operators check where the groove meets a hole or ends | S–M |
-| Detail view on a panel | VIEWDETAIL | `Refused (v490)`: `contextRefusal` rule 1a on a panel (core `:639`, words `HONESTY_WORDS.detail` `:414`); a stored one is flagged (`inertInPatch` `:683`). Drawn only on the door `hinge_sheet` (`drawset.py:3924-3925`) | Build later as Type/Drawing | M — a 2:1 detail ends layout fights in dense top bands | M build |
-| Cup section on a panel | VIEWSECTION | `Refused (v490)`: rule 1b (core `:640`); read only on `hinge_sheet` (`drawset.py:4053-4059`) | Build with section normals | M | — |
-| Section caption | text | `Refused (v490)` per view kind in validation: `add_view` takes what `VIEW_KIND_ARGS` lists (core `:181`, `:438-441`); `set_view` caption on an `L-L` id (core `:558-559`). Edge and detail views read it (`drawset.py:3571`, `:4008`) | as today | L | — |
+| Edge views on y_min / y_max | VIEWBASE, projected | `Prompt` add/remove/set (`drawset.py:1050-1063`; core `:133-135`) | as today | — | — |
+| Front / rear edge view | projected view | `Refused (11a)`: `add_view edge` on `x_min` / `x_max` (`viewRefusal`, core `:881`; words `HONESTY_WORDS.edge_front_rear` `:423`); a stored one is flagged. The engine fails it by name (`check_views`, `drawset.py:2587`); before 11a it crashed in OCC | Type (step 11c; on the overview for short parts, else an `edge` host sheet, §6 D3) | **H** — cam and dowel bores on those edges are now only words in callouts | M–L |
+| Edge view on z_min / z_max | — | `Refused (11a)`, house rule: "z_min and z_max are the panel's faces, not edges" (`HONESTY_WORDS.edge_face`, core `:424`); the engine fails it by name (`drawset.py:2589`) | Never | — | — |
+| Section, normal x | VIEWSECTION | `Prompt` (core `:134`, `normal: ['x']`; `section_view`, `drawset.py:3977`). A missing `normal` is drawn as x | Drawing + Type | — | — |
+| Section, other normals | VIEWSECTION | `Code`: validation takes `normal: x` only (core `:134`); the engine fails any other by name since 11a (`drawset.py:2592`), no longer a ValueError | y in step 11c; z never (§6 D4) | M–H | L |
+| Section through a front / rear-edge hole | VIEWSECTION | `Refused (11a)`: a `through` along X (`HONESTY_WORDS.section_front_rear`, core `:425`); with no axis, judged from the render's holes. The engine fails it by name (`drawset.py:2601`); before 11a it drew an empty section | Drawing + Type (step 11c) | M | — |
+| Groove section cut position | VIEWSECTION | `Fixed` mid-length (`drawset.py:4127`) | Callout / Type (step 11b: `at: mid \| end_min \| end_max \| hole`, never mm, §6 D5) | M — operators check where the groove meets a hole or ends | S–M |
+| Detail view on a panel | VIEWDETAIL | `Refused (v490)`: `contextRefusal` rule 1a on a panel (core `:639`, words `HONESTY_WORDS.detail` `:414`); a stored one is flagged (`inertInPatch` `:683`). Drawn only on the door `hinge_sheet` (`drawset.py:4317`) | Type/Drawing in step 11d (region by feature or selector, never a box, §6 D10) | M — a 2:1 detail ends layout fights in dense top bands | M build |
+| Cup section on a panel | VIEWSECTION | `Refused (v490)`: rule 1b (core `:640`); read only on `hinge_sheet` (`drawset.py:4318`, `:4404-4447`) | Step 11d: a plain section through a blind hole (§6 D6); `cup_section` stays door-only | M | — |
+| Section caption | text | `Refused (v490)` per view kind in validation: `add_view` takes what `VIEW_KIND_ARGS` lists (core `:181`, `:438-441`); `set_view` caption on an `L-L` id (core `:558-559`). Edge and detail views read it (`drawset.py:3957`, `:4401`) | as today | L | — |
 | Section face labels | text | `Refused (v490)` under a type's rules (rule 3b, core `:641`, `:650`); never on an edge or detail view (`VIEW_KIND_ARGS`, core `:181`) | as today | L | — |
-| View scale | VIEWEDIT | `Prompt` `SCALES` (core `:59`). An edge view's own scale: `add_view edge scale` `Refused (v490)` (core `:441`); `set_view` scale on a panel's single-letter id `Refused (v490)` too (rule 4a, owner decision 2026-11-30; `contextRefusal`, core `:653`); a stored one keeps rendering and is flagged (`inertInPatch`). Engine: an edge view drawn at its sheet's scale (`engine-step2-final.patch`, not applied) | as today | M — a differing edge scale distorted thickness (`drawset.py:3491-3501`) | — |
-| View caption scale text | text | `Fixed` derived (`drawset.py:3391-3406`) | Never typed | — | — |
-| Views at type level | — | `Prompt` drawing only: view ids are per part, so they cannot be promoted (core `:130`, OP_LEVEL drawing) | Type, selector-addressed ("section through holes matching rule R") | **H** — 51 parts share one type | M — after rules are proposable and other normals exist |
-| Isometric / auxiliary view | VIEWBASE iso | `Not drawn` | Base-Sheet option: an orientation iso on the overview | M — cuts flip errors on the bed | M |
-| Broken view | break lines | `Prompt` derived per band at `y_range` (`drawset.py:2472`, `:386-401`) | as today | — | — |
-| View placement | MOVE | `Fixed` engine (`drawset.py:3350`, `:3388-3390`) | Never — every text must stay findable by verify | — | — |
+| View scale | VIEWEDIT | `Prompt` `SCALES` (core `:59`). An edge view's own scale: `add_view edge scale` `Refused (v490)` (core `:441`); `set_view` scale on a panel's single-letter id `Refused (v490)` too (rule 4a, owner decision 2026-11-30; `contextRefusal`, core `:653`); a stored one keeps rendering and is flagged (`inertInPatch`). Engine: an edge view drawn at its sheet's scale (`engine-step2-final.patch`, applied; `drawset.py:3843-3846`) | as today | M — a differing edge scale distorted thickness | — |
+| View caption scale text | text | `Fixed` derived (`drawset.py:3840-3862`) | Never typed | — | — |
+| Views at type level | — | `Prompt` drawing only: view ids are per part, so they cannot be promoted (core `:152`, OP_LEVEL drawing) | Type, selector-addressed ("section through holes matching rule R"): step 11f by hand, 11g from the Ask; a stable `name` per type view (§6 D11) | **H** — 51 parts share one type | M — after rules are proposable and other normals exist |
+| Isometric / auxiliary view | VIEWBASE iso | `Not drawn` | Base-Sheet option: an orientation iso on the overview (deferred until asked, §6 D1) | M — cuts flip errors on the bed | M |
+| Broken view | break lines | `Prompt` derived per band at `y_range` (`drawset.py:2484`, `:431-447`) | as today | — | — |
+| View placement | MOVE | `Fixed` engine (`drawset.py:3836-3838`) | Never — every text must stay findable by verify | — | — |
 | Hatch pattern / scale | HATCH | `Fixed` `'////'`, density not scale-aware (`door_dwg.py:157`; `drawset.py:245`) | Base-HS (scale-aware); material hatch via Data | L | S |
-| Section marker style | — | `Fixed` (`drawset.py:3639-3645`) | Base-HS v2 | L | S |
-| Sheet split, bands, face order | layouts | `Prompt` `y_range`; `set_sheet_plan` face_order promotable + Base (core `:103`; rules `:758`); bands derived from 245 mm (`drawset.py:2194`) | Type intent: "max N sheets", "split between hole groups" | M | M |
+| Section marker style | — | `Fixed` (`drawset.py:4111-4116`) | Base-HS v2 | L | S |
+| Sheet split, bands, face order | layouts | `Prompt` `y_range`; `set_sheet_plan` face_order promotable + Base (core `:126`; rules `:758`); bands derived from 245 mm (`drawset.py:2484`) | Type intent: "max N sheets", "split between hole groups" | M | M |
 | Sheet kinds | layouts | `Prompt`; door kinds hard-coded to the M door family (`door_dwg.py:20-22`) | Code (door generalisation) | L | L |
-| Orientation | VIEWROTATE | `Prompt` `orient` (core `:113-114`). The fit check (item 5 of §5 step 2) is built, not applied: it ships in the one engine patch, `engine-step2-final.patch`, with the plan-proof pin `run_plan.py:1054-1057` moved by owner decision (2026-11-30). Until the patch is applied a patched sheet that overflows still overflows silently. Once applied, only a sheet whose orient, scale or y_range a patch set is checked, and an overflow fails the render by name | Drawing | L–M | — |
-| Paper size | PAGESETUP | `Fixed` A3 (`drawset.py:336-343`, `:373`). The create modal's size, scale and projection fields were removed 2026-11-25 (8ccbc18, v459); the extract's unused keys left in v490 (`portal-ai/index.ts:1245`) | Base-Sheet, only if Postęp asks | L | M A2 |
-| Frame / margins | — | `Fixed` ISO 5457 (`drawset.py:342`) | Never | — | — |
-| Mirror / handed parts | MIRROR, "LH shown" | `Not drawn` as a statement. The engine composes mirror pairs: names survive mirroring (`drawset.py:530-539`), band follows its edge (`:3361`), view on the opposite face (`:3811`); yet Side Panel Left and Right are separate drawings and nothing prints the hand or names the twin | Data: a mirror-pair link → title block "LH; RH = drawing N"; later one drawing for both hands | **H** — wrong hand is scrap on a long side panel | S to print; M for a shared drawing |
+| Orientation | VIEWROTATE | `Prompt` `orient` (core `:136-137`). The fit check (item 5 of §5 step 2) is built, not applied: it ships in the one engine patch, `engine-step2-final.patch`, with the plan-proof pin `run_plan.py:1054-1057` moved by owner decision (2026-11-30). Until the patch is applied a patched sheet that overflows still overflows silently. Once applied, only a sheet whose orient, scale or y_range a patch set is checked, and an overflow fails the render by name | Drawing | L–M | — |
+| Paper size | PAGESETUP | `Fixed` A3 (`drawset.py:371`, `:415`). The create modal's size, scale and projection fields were removed 2026-11-25 (8ccbc18, v459); the extract's unused keys left in v490 (`portal-ai/index.ts:1245`) | Base-Sheet, only if Postęp asks | L | M A2 |
+| Frame / margins | — | `Fixed` ISO 5457 (`drawset.py:384`) | Never | — | — |
+| Mirror / handed parts | MIRROR, "LH shown" | `Not drawn` as a statement. The engine composes mirror pairs: names survive mirroring (`drawset.py:583-588`), band follows its edge (`:3780`), view on the opposite face (`:4253`); yet Side Panel Left and Right are separate drawings and nothing prints the hand or names the twin | Data: a mirror-pair link → title block "LH; RH = drawing N"; later one drawing for both hands | **H** — wrong hand is scrap on a long side panel | S to print; M for a shared drawing |
 
 ### 3.6 Title block, revision, release
 
@@ -403,9 +407,57 @@ Smallest high-value first, with the dependencies the critic found put in place.
 - *Changes:* numbered balloons and a characteristic list from the sidecar (with a 100 % / first-off column as data); CTQ on a single dimension; revision deltas and an issue note from the sidecar diff.
 - *Unlocks:* "mark the cam-bore depth as CTQ", "show what changed since Rev A"; a first-article report for Postęp keyed to "#n".
 
-**11. New views (L).**
-- *Changes:* front/rear edge views, sections with y/z normals, panel `cup_section`, groove-section cut position, detail views on panels, optional iso; then selector-addressed views at type level.
-- *Unlocks:* "always a section through the Ø35 cup" across all 51 parts (needs step 9 too); "show that edge", "enlarge this".
+**11. New views (L in all). Split 2026-12-01 into 11a-11g (§6 D1).**
+- *Changes:* front/rear edge views, y-normal sections, a panel detail view and a "cup" section as a plain section, the groove-section cut position, views on a named sheet that own their feature, then views at type level. Iso is deferred until asked.
+- *Unlocks (rescoped 2026-12-01, §6 D6):* "a section through the Ø35 cup" means, in step 11, a section through a selected blind hole on the members of a panel type (11d, then 11f). The Ø35 cup is a door feature and doors stay on `doors_m`; door sheets from a type are a separate step, so step 11 does not reach "all 51 parts". Also "show that edge" (11c), "enlarge this" (11d), "show this on sheet 2" (11e).
+- *Rules for every sub-step:* each is its own proof run and deploy, and no existing proof pin moves: every new view is opt-in. Every new view kind and every type view works on composed drawings only; elsewhere it is refused in context and a stored one is flagged (D8). A view that does not fit fails by name, and no sheet is ever added on its own; new captions and footprints are recorded, so the layout guard and `text_overlaps` see them (D9).
+- *The split* (S about half a day, M 1-2 days, L 3-5 days; roughly 3-4 weeks in all):
+
+  | Step | What | Size | Needs |
+  |---|---|---|---|
+  | 11a | Groundwork, no new pictures: view letters skip P-S; named failures instead of crashes; the `along_mode` KeyError; the portal refuses what the engine cannot draw and flags stored ones | S-M | — |
+  | 11b | Groove-section cut position: `at: mid \| end_min \| end_max \| hole{address}`, default mid, never mm (D5) | S-M | 11a |
+  | 11c | y-normal sections, then front/rear edge views (the H-value item). A front/rear edge view sits on the overview for short parts, else on a new `edge` host sheet; drawn only when asked for, it becomes the home of its holes' dimensions (D3). z stays refused (D4). Lifts the 11a refusals for x | L | 11a |
+  | 11d | Panel detail view (region by feature or selector, never a box, D10) and a "cup" section as a plain section through a blind hole (D6). Before it lifts any step-2 refusal, a read-only production count of the stored patches it would wake, with the owner's OK (D12) | M-L | 11c |
+  | 11e | Q17 as views: a view on a named sheet that owns the feature; the face then says "see sheet N / detail X" (D7) | M | 11d |
+  | 11f | Type views by hand: a `views[]` key in the type body, addressed by selector, with a stable `name` (D11) | L | 11c, 11d, step 9 |
+  | 11g | Type views from the Ask | S-M | 11f |
+
+- **11a. Deployed 2026-12-01, not verified.** The engine half is fusion_scripts 626cf42 (19 files on 373da35); the portal half is v500 with portal-ai, portal-cellar and portal-api deployed. As built:
+  - *Letters (engine).* `VIEW_LETTERS` = `ABCDEFGHJKLMNTUVWXYZ` beside `DATUM_LETTERS` (`drawset.py:43`): the datum letters P, Q, R and S are skipped by both the minting in `apply_patch` (`:1060`) and `derive_template` (`:2454`). Up to 13 views a part is named exactly as before. The new case `step11a_letters_past_O` mints ten edge views (D to N); a groove section re-added without an id is `T-T` (it was `P-P`). No proof input derives more than 3 views, so the `derive_template` skip is proven by both loops reading the one constant and by the full suite.
+  - *Named failures (engine).* `Set.check_views` (`drawset.py:2555`, called at `:2689` after `check_patched_fit`) runs once the parts are loaded and before any view is projected or sectioned. A view the engine cannot draw fails with kind `view`: `RENDER FAILED: <text>`, exit 4, no file. It reads overview and face sheets only; door sheet kinds read their own views and are not checked. The engine's words:
+
+    | When | Engine text | Before 11a |
+    |---|---|---|
+    | a section with a normal other than x | `section <id>: only a section across the panel (normal x) is drawn; normal y comes with step 11c` | `ValueError` |
+    | no hole of the `through` class | `section <id>: no Ø<D> hole along <axis> on this part` (no "along" when no axis is given) | `StopIteration` |
+    | a section through a front/rear-edge hole | `section <id>: a section through a front- or rear-edge hole is not drawn yet (step 11c)` | an empty section; the layout guard failed on stray texts |
+    | an edge view on x | `view <id>: a front- or rear-edge view is not drawn yet (step 11c)` | OCC `gp_Dir` error |
+    | an edge view on z | `view <id>: z_min and z_max are the faces, not edges` | OCC `gp_Dir` error |
+    | an overview listing detail, cup_section or another kind it cannot draw | `sheet N: an overview does not draw a <kind> view` | skipped in silence |
+    | a face sheet listing views no overview lists | `sheet N is a face sheet: it draws no views; list <ids> on an overview sheet` | ignored |
+    | a sheet listing an unknown id (a spec rendered as written; a patch drops unknown ids) | `sheet N lists <id>: there is no such view on this drawing` | `KeyError` or ignored |
+
+    A missing `normal` is drawn as x. A `through` without `axis` (or `open_at`) matches any (`section_hole`, `:1309`, the one matcher for the check and the drawing). A face sheet that lists a view an overview also lists renders as before 11a. No case relied on the old silent skips.
+  - *The `along_mode` KeyError (engine).* Under composed rules a front/rear-edge hole with a c/c along the edge and one across the thickness raised `KeyError` (Left + seed type + pairs 32: `KeyError: 'H54'`). The two pair finders ordered from different faces and chained one hole to two anchors. Now, on a composed render only, `_pairs_edge` does not run for the front/rear axis (`drawset.py:1837`); those holes are paired once, by `_pairs_side`, as the rule path already did. Legacy renders are unchanged: the legacy plan is byte-identical. New fixture script `proofs/fixtures/make_synthetic_rear_pairs_32_8.py` (Left, and its mirror). The legacy loss of "c/c 8 at 1532" is not changed, and is pinned as it is (ROADMAP Discovered While Building).
+  - *Refusals (portal).* In `contextRefusal` (hook `viewRefusal`, core `:881`), so the Ask, Apply and Promote all refuse them with their category; `validateOp` stays context-free. The words are in `HONESTY_WORDS` (core `:423-427`). They say what the engine says, in the portal's own words ("not built yet"; "the panel's faces"):
+
+    | Op | Words | Category / lives in |
+    |---|---|---|
+    | `add_view {kind: edge}` on `x_min` / `x_max` | "a front- or rear-edge view is not built yet (step 11c)" | needs_code / drawset.py |
+    | `add_view {kind: edge}` on `z_min` / `z_max` | "z_min and z_max are the panel's faces, not edges" | house_style / house_rule (z is never an edge, D4) |
+    | `add_view {kind: section}` through a hole along X | "a section through a front- or rear-edge hole is not built yet (step 11c)" | needs_code / drawset.py |
+    | `set_sheet` / `add_sheet` listing views on a face sheet | "sheet N is a face sheet: it draws no views; list <ids> on an overview sheet" | needs_code / drawset.py |
+    | `set_view` range knob the view's kind does not read | "x_shown does not apply to a section view" | needs_code / portal |
+
+    When `through` has an axis the core knows the answer itself: X is the front/rear axis of every panel drawset draws. With no axis it is judged from the render's holes (every hole of that Ø along X). Each stored one is flagged "does nothing" with the same words (`inertInPatch`, `inertOp`) and never removed.
+  - *Inert flags (portal).* Also flagged: an `add_view` no sheet lists ("no sheet lists this view, so it is not drawn; list it on an overview sheet (set_sheet views or add_sheet views)"). A sheet's kind and a view's kind are read from the per-part body, else the template's shape, else the render's rows (`viewFacts`, `renderFacts`); unknown flags nothing. portal-api reads the render's rows only when an op needs a view's kind (`needsRenderFacts`); the facts never leave the server.
+  - *Address check (portal, `ask-thread-core.mjs` `addressCheck`).* From the last render, plus what the patch already adds: a `set_view` / `remove_view` on a section id not on the drawing, a `set_sheet` / `remove_sheet` past the last sheet, and an `add_view through {D}` with no such hole class are refused (category ambiguous). Unknown means no refusal.
+  - *The page.* A pending view or sheet difference shows its own line (`view C-C removed`, `sheet 1 · views A, B-B, C-C, D-D`) and no longer hides the other pending lines (`drPendingLines`, `drRevertOps` `views: "skip"`). Revert still refuses views and sheets.
+  - *The Ask.* The needs_code list names the 11a refusals in the core's words; "one dimension on another sheet" comes as a view on that sheet that owns the feature (11e), until then the refusal; example 18 says the same.
+  - *Proof.* Engine, in the scratch tree: 126 cases (111 + 15 new), catch 15, style 14, plan 48 (133 renders), stamp 7, none failed; every existing case identical with every pin; the oracle `left_revF` still `dl d8471e84`. The patch applies with `git apply --check -p1` to a fresh `git archive` of 373da35. Portal: `tests/drawing-controls-step11a.test.mjs` and the moved pins (the stock "valid edge view" is now `y_min` / `y_max`). Cache v500.
+  - *Not done.* The production count of stored patches that 11a now fails by name (a face sheet listing a view no overview lists; an overview listing detail or cup_section): it needs a read-only query with the owner's OK. Until it runs, re-rendering an older draft can fail by name where it used to render. Door sheets' views are not checked. The page is not verified in a browser.
+  - *Deploy order.* The engine patch first, so a stored rear-edge view fails by name instead of crashing; then portal-ai, portal-cellar and portal-api (`_shared/` changed); then main. No migration.
 
 **12. Feature classes: countersink/cone, slot, thread/insert, fit codes (M).**
 - *Unlocks:* countersunk fixings no longer fail the render (`drawset.py:516-517`); "Ø8 H9".
@@ -435,7 +487,7 @@ Smallest high-value first, with the dependencies the critic found put in place.
 14. **A c/c's tolerance (step 8).** A paired hole prints the c/c tolerance, not the position tolerance, so a `pos` on it reaches nothing. **Decided 2026-11-30: its own kind.** `override_dimension {at, kind: "cc", tol}` on either hole sets the pair's tolerance; both holes resolve the same value. A CTQ keeps the Base `hole_position` (step 10).
 15. **Drawings without rules (step 8).** **Decided 2026-11-30: composed only.** On a drawing known not to be composed a `pos` tol, a `cc` tol and any `side` are refused in context (words in `HONESTY_WORDS`, like step 4's `pos_t`); a stored one is flagged, never removed. Unknown composition refuses nothing; the engine names the override in `unmatched_overrides` on a legacy render and draws nothing from it.
 16. **Side hint (step 8).** **Decided 2026-11-30: `side: left | right` only**, the side of the sheet as printed, on `kind pos_y` (that hole's height row) and `kind cc` (the pair: both holes move together), composed face sheets only. No column number, no `beyond`; the first-fit columns and the layout guard still run, a hint that cannot apply is reported in `unmatched_overrides`, and Release's overlap gate (step 7) stays the net.
-17. **Relocation, "on sheet N" (step 8).** **Decided 2026-11-30: not in step 8.** It stays refused; the words point at `set_sheet` / `add_sheet` for whole views. Revisit with step 11.
+17. **Relocation, "on sheet N" (step 8).** **Decided 2026-11-30: not in step 8.** It stays refused; the words point at `set_sheet` / `add_sheet` for whole views. Revisit with step 11. **Answered 2026-12-01 (D7 below): relocation exists only as a view on a named sheet that owns the feature;** the face row is then replaced by "see sheet N / detail X", not printed twice (a duplicate waits for step 10's reference flag). Moving a single row stays refused. Built in step 11e; until then the Ask refuses it and names the view to come.
 18. **Reference flag (step 8).** **Decided 2026-11-30: moved to step 10.** "Suppressing one dimension" stays refused.
 
 Step 9 (DRAWING_TEMPLATES phase 7). **All eight decided 2026-12-01: "Yes, as recommended".**
@@ -448,3 +500,18 @@ Step 9 (DRAWING_TEMPLATES phase 7). **All eight decided 2026-12-01: "Yes, as rec
 24. **Promoting a drawing's `pos` / `cc` tolerance to a type rule (step 9).** **Decided: not in step 9.** It is the next small step (step 9 above; ROADMAP Next).
 25. **`suggestPartTypes` (step 9).** **Decided: haiku, from name, description and part number, up to 60 parts per call**, the enum the non-retired types, one type or none per part with a short reason, validated against the enum, metered. Suggestions show unticked in the No part type list; nothing is assigned until the owner presses Assign.
 26. **Edge holes (step 9).** **Decided: marked at their mouth on the face view, as built.** DRAWING_TEMPLATES §3.9 step 1 amended to match.
+
+Step 11 (new views). **All twelve decided 2026-12-01: "as recommended".** D here means step 11's decisions, not step 2's D1-D8.
+
+- **D1. The split.** Step 11 is 11a groundwork, 11b groove cut position, 11c y-sections and front/rear edge views, 11d panel detail and blind-hole section, 11e Q17 as owning views, 11f type views by hand, 11g type views from the Ask. Iso is deferred. *Why:* the letter collision, the crashes and the KeyError would hit every later sub-step; fixing them first moves no pin.
+- **D2. Refuse in code now** what the engine cannot draw: front/rear (`x_*`) edge views, `z_*` "edge" views, and a section through a front/rear-edge hole. 11c lifts the refusals for x; they stay for z. *Why:* a hand-written or carried patch crashed the render; the prompt's words alone did not stop it.
+- **D3. Where a front/rear edge view lives (11c).** On the overview for short parts, otherwise on a new `edge` host sheet. It is drawn only when asked for, and becomes the home of its holes' dimensions. *Why:* at 1:10 a Ø2 hole is 0.2 mm on paper, and sheet 2 has no room left. A new sheet kind changes the sheet count suppliers see, so it is opt-in.
+- **D4. Normals (11c).** y is built; z is refused with words. *Why:* no named use for a plan cut on a flat panel.
+- **D5. Groove cut words (11b).** `at: mid | end_min | end_max | hole{address}`, default mid, never mm. *Why:* no typed values (§4), and the default keeps every pin.
+- **D6. The Ø35 cup unlock is rescoped.** In step 11 it means a section through a selected blind hole on the members of a panel type. Door sheets from a type become a separate step. *Why:* the cup is a door feature, and doors stay on `doors_m`.
+- **D7. Q17 is answered.** Relocation exists only as a view on a named sheet that OWNS the feature; the face then says "see sheet N / detail X". Moving a single row stays refused. *Why:* a row moved on its own would be a coordinate in another name, and the sheet a feature lands on must be known before the plan resolves.
+- **D8. Composed only.** Every new view kind and every type view works on composed drawings only. Elsewhere it is refused in context, and a stored one is flagged. *Why:* only composed renders are verified row by row, and legacy pins are frozen (Q10).
+- **D9. Overflow and overlap.** A view that does not fit fails by name; no sheet is ever added on its own. New captions and footprints are recorded, so the layout guard and `text_overlaps` see them. *Why:* today captions and hatches are invisible to the step-7 gate.
+- **D10. Detail region.** Given by a feature or a selector, never by box coordinates, on panels. *Why:* §4 and the Q16 reasoning.
+- **D11. Type-view identity.** A type view has a stable `name` in the type body; its letter is minted per drawing, and its class is stored beside its id. *Why:* without it a drawing's `set_view {"C-C"}` points at different things on different parts.
+- **D12. Waking stored ops.** Before 11d lifts any step-2 refusal, a read-only production count of the stored patches it would wake is run, with the owner's OK. Not in 11a.

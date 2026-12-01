@@ -31,7 +31,7 @@ import { json } from "../../_shared/http.ts";
 import type { Timer } from "../../_shared/timing.ts";
 import {
   SPEC_VOCAB, OPS, OP_LEVEL, LEVELS, REFUSAL_CATEGORIES, LIVES_IN, TOLERANCE_KINDS, OVERRIDE_KINDS, POS_OVERRIDE_KINDS,
-  VIEW_KIND_REQUIRED, VIEW_KIND_ARGS, levelOf, validateOps, isBareNumber, viewContext, contextRefusal,
+  VIEW_KIND_REQUIRED, VIEW_KIND_ARGS, levelOf, validateOps, isBareNumber, viewContext, contextRefusal, HONESTY_WORDS, addRenderFacts,
   liveHead, chainTail, onVersionId, headVersionId,
 } from "../../_shared/drawing-spec-core.mjs";
 import {
@@ -103,7 +103,7 @@ function vocabularyCard(): string {
   // What each view kind takes is what drawset reads for it (VIEW_KIND_ARGS); anything else is refused.
   const takes = Object.entries(VIEW_KIND_ARGS as Record<string, readonly string[]>)
     .map(([k, v]) => `${k} → ${v.join(", ")}${k === "edge" ? " (drawn at its sheet's scale)" : ""}`).join("; ");
-  return `${lines.join("\n")}\n\nArgument types:\n${types}\n\nView kinds and what each needs: ${Object.entries(VIEW_KIND_REQUIRED as Record<string, string[]>).map(([k, v]) => `${k} → ${v.join(" + ")}`).join("; ")}.\nWhat each view kind takes: ${takes}.\ndetail and cup_section are drawn only on a door's hinge sheet.`;
+  return `${lines.join("\n")}\n\nArgument types:\n${types}\n\nView kinds and what each needs: ${Object.entries(VIEW_KIND_REQUIRED as Record<string, string[]>).map(([k, v]) => `${k} → ${v.join(" + ")}`).join("; ")}.\nWhat each view kind takes: ${takes}.\ndetail and cup_section are drawn only on a door's hinge sheet. An edge view is drawn on y_min or y_max (the bottom and top edges); a view is drawn only where an overview sheet lists it (set_sheet views or add_sheet views).`;
 }
 
 export const DRAWING_SPEC_PROMPT_V2 = `You turn an engineer's request about one production drawing into OPERATIONS over a closed vocabulary. The drawing is rendered by a program (drawset) from the part's STEP file, a house template and a per-drawing patch; the patch is the only thing that can change here. You propose; the engineer applies. You never write the patch yourself.
@@ -125,7 +125,7 @@ HOUSE RULES THAT BIND THE SPEC
 - Names only on a diameter callout (kind dia). Standard scales only. One callout per hole. No hole table, no NOTES block; only the House style legend of the words the Base renames, filled arrows, ISO 2768 only as the general tolerance.
 - Addresses: copy \`at\` exactly from the dimension rows you were given. Never invent a position. If the marked rows span two feature classes and the request does not say which, ask a question and propose nothing.
 
-WHAT IS CODE, NOT SPEC (refuse with needs_code and the file named): a new dimension kind (board thickness and edge round are not new: they are tolerance kinds); a cone or countersink callout; a slot class; a section with a normal other than x; a front- or rear-edge view; moving a text, except the side of a height row or a c/c (side above); the c/c–CTQ overprint (drawset.py face_sheet, right y-stack column 0); a tolerance per direction of one hole; suppressing one dimension or showing it as a reference; one dimension on another sheet (only whole views move: set_sheet views or add_sheet views); a hole table; a NOTES block; a non-standard scale; any typed length. Anything about the 3D model or the STEP file: not_in_step, lives_in STEP. Anything that contradicts a house rule above: house_style, lives_in house_rule.
+WHAT IS CODE, NOT SPEC (refuse with needs_code and the file named): a new dimension kind (board thickness and edge round are not new: they are tolerance kinds); a cone or countersink callout; a slot class; a section with a normal other than x (normal y comes with step 11c); a front- or rear-edge view, add_view edge on x_min or x_max ("${HONESTY_WORDS.edge_front_rear}"); a section through a front- or rear-edge hole, a hole along X ("${HONESTY_WORDS.section_front_rear}"); a view listed on a face sheet (a face sheet draws no views; a view is drawn on an overview sheet); moving a text, except the side of a height row or a c/c (side above); the c/c–CTQ overprint (drawset.py face_sheet, right y-stack column 0); a tolerance per direction of one hole; suppressing one dimension or showing it as a reference; one dimension on another sheet (only whole views move: set_sheet views or add_sheet views); a hole table; a NOTES block; a non-standard scale; any typed length. One dimension shown on another sheet comes as a view on that sheet that owns the feature, its face then saying "see sheet N" (step 11e); until then it is the refusal above. Anything about the 3D model or the STEP file: not_in_step, lives_in STEP. Anything that contradicts a house rule above: house_style, lives_in house_rule; an edge view on z_min or z_max is one ("${HONESTY_WORDS.edge_face}").
 
 SCOPE
 The engineer chose a scope before asking: callout, drawing or template. You never choose or change it; propose the operations the request needs and let the levels in the vocabulary card speak. Under scope callout, prefer operations that carry an \`at\` taken from the marked rows; when the request plainly reaches past them (a kind tolerance, a sheet plan, a datum for every hole), still propose the operation without \`at\`: the portal offers it unticked, and the engineer decides. Never refuse a request only because of the scope. Under scope template, prefer kind-level and rule-level operations (set_tolerance, set_datum, set_sheet_plan, set_hole_rule …) over per-feature overrides.
@@ -168,7 +168,7 @@ TOLERANCE KINDS AND FACES
 ONE HOLE'S POSITION TOLERANCE, A C/C AND A SIDE
 16. Marked: one row "Ø35 at (22.5, 1319) pos_y 1319". Ask: "tighten the hinge-cup position to ±0.2". → override_dimension {at: <copied>, kind: "pos", tol: "±0.2"}.
 17. Marked: one row "Ø5 at (37, 2150) cc 32". Ask: "put the c/c on the other side". → override_dimension {at: <copied>, kind: "cc", side: "left" | "right"}: the side he names; when he does not name one, ask which side (left or right of the sheet) and propose nothing. Ask: "c/c ±0.05" on the same row → override_dimension {at: <copied>, kind: "cc", tol: "±0.05"}.
-18. Ask: "show the 37 on sheet 2 instead" or "drop this dimension". → refusal needs_code, lives_in drawset.py; a whole view moves with set_sheet views or add_sheet views.`;
+18. Ask: "show the 37 on sheet 2 instead" or "drop this dimension". → refusal needs_code, lives_in drawset.py; one dimension on another sheet comes as a view on that sheet that owns the feature (step 11e). A whole view moves onto an overview sheet with set_sheet views or add_sheet views; a face sheet draws no views.`;
 
 const PROPOSAL_SCHEMA = {
   type: "object",
@@ -574,6 +574,8 @@ export async function proposeDrawingSpecOps(body: any, ctx: Ctx): Promise<Respon
   const dimsPath = job?.result?.artifacts?.dimensions;
   const dims = await loadDims(db, docBucket, dimsPath);
   if (dims === null) return json({ error: ASK_SENTENCES.dims_unread }, 502);
+  // Step 11a: the render's views, sheets and holes judge a view op (a section's kind, a face sheet).
+  addRenderFacts(viewCtx, dims);
 
   // ---- what the model is sent: stored, and replayed as stored (§3.4) ---------
   const bodyKeys = ["tolerances", "datums", "plan", "edge_names", "edge_band", "features", "pairs", "ctq"];

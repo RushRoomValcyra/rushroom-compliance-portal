@@ -48,7 +48,7 @@ test("docs and shells: SYSTEM_OVERVIEW lists the dynamic-drawings actions and th
   for (const a of ["getDrawingSpec", "applyDrawingSpecOps", "proposeDrawingSpecOps", "promoteDrawingSpecOps", "rebaseDrawingSpec", "drawing_spec_versions", "drawing_spec_patches", "drawing_spec_turns"]) assert.ok(so.includes(a), `${a} missing from SYSTEM_OVERVIEW`);
   const claude = read("CLAUDE.md");
   assert.match(claude, /Supabase Postgres \(36 tables\)/);   // 36 since 0077 (standard_cost_versions)
-  assert.match(claude, /Frontend cache version: \?v=4(7[3-9]|8[0-9]|9[0-9])/);
+  assert.match(claude, /Frontend cache version: \?v=(4(7[3-9]|8[0-9]|9[0-9])|5\d\d)/);  // 500: Drawing Controls step 11a
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     for (const a of ["app.js", "styles.css", "viewer.js"]) assert.ok(Number((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1]) >= 472, `${f}: ${a}`);

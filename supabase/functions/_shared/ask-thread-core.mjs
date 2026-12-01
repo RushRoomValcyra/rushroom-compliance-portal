@@ -9,7 +9,7 @@
 // the page loads that file.
 import {
   SPEC_VOCAB, OPS, validateOp, touchedEntities, atEquals, canonicalJson,
-  OPEN_PATCH_STATUSES,
+  OPEN_PATCH_STATUSES, renderFacts, HONESTY_WORDS,
 } from "./drawing-spec-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -57,6 +57,10 @@ export const ASK_SENTENCES = Object.freeze({
   rejected: "Some operations could not be applied; nothing was written",
   step_moved: "The step changed under this request; reload the drawing",
   no_match: "the address matches no row of this issue",
+  // Step 11a: a view, a sheet or a hole class the last render does not have (addressCheck).
+  no_view: "view {id} is not on this drawing; its views are {ids}",
+  no_sheet: "sheet {n} is not on this drawing; it has {count}",
+  no_hole: "no Ø{D} hole{along} on this part",
   too_many_ops: "split the request",
 });
 /** Which of the six facts moved, in the chip's words (§3.3). */
@@ -311,7 +315,31 @@ const onlyAtSame = (a, b) => {
   const x = sortPositions(a), y = sortPositions(b);
   return x.every((p, i) => near(p[0], y[i][0]) && near(p[1], y[i][1]));
 };
-/** null when the op points at something on this issue, else ASK_SENTENCES.no_match (§3.5 item 1). */
+/** A letter view id as drawset mints it (A, B-B). Only a section id (B-B) is judged missing:
+ *  a section always writes rows, while an edge or detail view (A) writes rows only per hole
+ *  (drawset edge_view), so a rendered one can have none. A hand-named id (a door's cup) is never judged. */
+const LETTER_VIEW_ID = /^(?:[A-Z]|([A-Z])-\1)$/;
+const SECTION_VIEW_ID = /^([A-Z])-\1$/;
+/** The view ids the live patch already names but the last render may not draw yet: its
+ *  explicit add ids, its set keys and every id a sheet set or add lists. null when an added
+ *  view's id is not named anywhere in the patch (drawset mints it; it is not known here). */
+function pendingViewIds(patch, rendered) {
+  const v = isObj(patch) && isObj(patch.views) ? patch.views : {};
+  const sh = isObj(patch) && isObj(patch.sheets) ? patch.sheets : {};
+  const ids = new Set(Object.keys(isObj(v.set) ? v.set : {}));
+  const adds = (Array.isArray(v.add) ? v.add : []).filter(isObj);
+  adds.forEach((a) => { if (a.id != null) ids.add(String(a.id)); });
+  const take = (k) => { if (isObj(k) && Array.isArray(k.views)) k.views.forEach((x) => ids.add(String(x))); };
+  Object.values(isObj(sh.set) ? sh.set : {}).forEach(take);
+  (Array.isArray(sh.add) ? sh.add : []).forEach(take);
+  const unnamed = adds.filter((a) => a.id == null).length;
+  const named = [...ids].filter((x) => !rendered.includes(x) && !adds.some((a) => String(a.id) === x)).length;
+  return unnamed > named ? null : ids;
+}
+const fill = (t, o) => Object.entries(o).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), t);
+/** null when the op points at something on this issue, else ASK_SENTENCES.no_match (§3.5 item 1).
+ *  Step 11a: a view, sheet or hole class is read from the last render's rows (renderFacts);
+ *  when those rows do not show it either way, nothing is refused. */
 export function addressCheck(op, dims, patch) {
   const s = stripPageFields(op);
   if (!isObj(s)) return ASK_SENTENCES.no_match;
@@ -332,6 +360,39 @@ export function addressCheck(op, dims, patch) {
       if (s.op === "remove_hole_rule" && Array.isArray(patch?.features) && patch.features.some((f) => f && near(Number(f.D), Number(s.D))
         && String(f.axis || "").toUpperCase() === String(s.axis || "").toUpperCase() && onlyAtSame(f.only_at ?? null, s.only_at ?? null))) return null;
       return ASK_SENTENCES.no_match;
+    }
+    case "set_view": case "remove_view": {
+      // Judged against the last render's views AND the live patch's pending ones (a view the
+      // head adds that is not rendered yet is on this drawing as the Patch rail shows it).
+      const f = renderFacts(rows, null);
+      const ids = f ? Object.keys(f.views).filter((x) => LETTER_VIEW_ID.test(x)) : [];
+      const id = String(s.id);
+      if (!ids.length || !SECTION_VIEW_ID.test(id) || ids.includes(id)) return null;
+      const pend = pendingViewIds(patch, ids);
+      if (pend === null || pend.has(id)) return null;
+      const known = [...new Set([...ids, ...[...pend].filter((x) => LETTER_VIEW_ID.test(x))])];
+      return fill(ASK_SENTENCES.no_view, { id, ids: known.sort().join(", ") });
+    }
+    case "set_sheet": case "remove_sheet": {
+      // The render's sheets plus the sheets the live patch adds (drawset numbers them after
+      // the drawing's own, before any remove: apply_patch).
+      const f = renderFacts(rows, null);
+      if (!f || !f.sheet_count) return null;
+      const adds = isObj(patch) && isObj(patch.sheets) && Array.isArray(patch.sheets.add) ? patch.sheets.add.length : 0;
+      const count = f.sheet_count + adds;
+      if (!(Number(s.sheet) > count)) return null;
+      return fill(ASK_SENTENCES.no_sheet, { n: s.sheet, count: count === 1 ? "1 sheet" : `sheets 1–${count}` });
+    }
+    case "add_view": {
+      if (!isObj(s.through)) return null;
+      const f = renderFacts(rows, null);
+      if (!f) return null;
+      const axis = s.through.axis ? String(s.through.axis).toUpperCase() : null;
+      const holes = f.holes.filter((h) => near(h.D, Number(s.through.D)) && (!axis || h.axis === axis));
+      if (!holes.length) return fill(ASK_SENTENCES.no_hole, { D: Number(s.through.D), along: axis ? ` along ${axis}` : "" });
+      // No axis given, and every hole of the class is drilled into a front or rear edge (along X).
+      if (s.kind === "section" && !axis && holes.every((h) => h.axis === "X")) return HONESTY_WORDS.section_front_rear;
+      return null;
     }
     default:
       return null;

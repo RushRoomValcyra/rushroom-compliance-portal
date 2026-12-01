@@ -124,8 +124,8 @@ test("opKey: a row for every operation of SPEC_VOCAB, and Ø5 and Ø8 hole rules
   const d = C.diffProposals([r5, r8], [r8]);
   assert.deepEqual(d.change, [null]); assert.equal(d.dropped.length, 1); assert.equal(d.dropped[0].D, 5);
   // add_view: every argument is the key
-  const v1 = { op: "add_view", kind: "edge", edge: "x_min", reason: "" };
-  assert.notEqual(C.opKey(v1), C.opKey({ ...v1, edge: "x_max" }));
+  const v1 = { op: "add_view", kind: "edge", edge: "y_min", reason: "" };
+  assert.notEqual(C.opKey(v1), C.opKey({ ...v1, edge: "y_max" }));
 });
 
 test("diffProposals: new, changed, dropped; a mutated digit in an address is one dropped and one new", () => {

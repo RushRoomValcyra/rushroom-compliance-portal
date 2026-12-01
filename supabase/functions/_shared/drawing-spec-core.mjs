@@ -419,17 +419,17 @@ export const HONESTY_WORDS = Object.freeze({
   pos_tol_not_composed: "this drawing is drawn without rules, so a hole's position tolerance is the Base's hole position tolerance; set Position on the type's rule or Hole positions for all",
   cc_tol_not_composed: "this drawing is drawn without rules, so a c/c prints no tolerance; a c/c tolerance applies on a drawing composed by a type's rules (set c/c on the type's rule)",
   side_not_composed: "this drawing is drawn without rules, so the side a height row or a c/c stands on is the engine's; a side applies on a drawing composed by a type's rules",
+  // Step 11a (DRAWING_CONTROLS §5 step 11): what the engine cannot draw; it fails such a view by name.
+  edge_front_rear: "a front- or rear-edge view is not built yet (step 11c)",
+  edge_face: "z_min and z_max are the panel's faces, not edges",
+  section_front_rear: "a section through a front- or rear-edge hole is not built yet (step 11c)",
+  face_sheet_views: "{sheet} is a face sheet: it draws no views; list {ids} on an overview sheet",
+  view_unlisted: "no sheet lists this view, so it is not drawn; list it on an overview sheet (set_sheet views or add_sheet views)",
 });
-/** Which HONESTY_WORDS a stored or new override_dimension meets on a drawing
- *  known NOT to be composed (step 4 pos_t; step 8 pos tol, cc tol, side). null: none. */
-function notComposedWhy(o) {
-  if (!isObj(o) || isOverrideClear(o)) return null;
-  if (o.kind === "pos_t") return HONESTY_WORDS.pos_t_not_composed;
-  if (o.kind === "pos" && o.tol !== undefined) return HONESTY_WORDS.pos_tol_not_composed;
-  if (o.kind === "cc" && o.tol !== undefined) return HONESTY_WORDS.cc_tol_not_composed;
-  if (o.side !== undefined) return HONESTY_WORDS.side_not_composed;
-  return null;
-}
+/** The edges an edge view is not drawn on: x (front and rear) until step 11c, z (the faces) never. */
+const FRONT_REAR_EDGES = ["x_min", "x_max"], FACE_EDGES = ["z_min", "z_max"];
+/** sheet N (null: an added sheet) is a face sheet that lists views: HONESTY_WORDS.face_sheet_views filled in. */
+const faceSheetViewsWhy = (sheet, ids) => HONESTY_WORDS.face_sheet_views.replace("{sheet}", sheet == null ? "the added sheet" : `sheet ${sheet}`).replace("{ids}", ids.join(", "));
 const sectionKindCaptionWhy = (kind) => `a ${kind} view prints its own caption (SECTION and its scale); caption applies to edge and detail views`;
 const sectionCaptionWhy = (id) => `${id} is a section; a section prints its own caption (SECTION ${id} and its scale); caption applies to edge and detail views`;
 const doorSheetWhy = (kind) => `a ${kind} is a door sheet; a panel is drawn on overview and face sheets`;
@@ -602,24 +602,24 @@ const hasRuleSet = (body, baseBody) => {
   return rulesOf(baseBody).some((r) => !off.has(r.id));
 };
 
-/** viewContext({ version, baseBody, patch, job }) → { panel, composed, composed_from }
+/** viewContext({ version, baseBody, patch, job, dims }) → { panel, composed, composed_from, facts }
  *  version:  the drawing_spec_versions row the live head is on ({ id, kind, body })
  *  baseBody: the Base body when version is a type version, else null
  *  patch:    the live head's patch snapshot (or null)
- *  job:      the current issue's render job ({ spec_version_id, result }) or null
+ *  job:      the current issue's render job ({ spec_version_id, result }) or null; dims: its dimension rows (optional)
  *  panel: a template version, or a per-part spec with no door sheet (in its body or added by the patch).
  *  composed: the render's fact (result.layout, drawset.py:5380-5382) when that render is on
  *  the version; otherwise rules or stated edges in the type or Base body (drawset.py:2306-2370). */
-export function viewContext({ version, baseBody, patch, job } = {}) {
+export function viewContext({ version, baseBody, patch, job, dims } = {}) {
   if (!isObj(version)) return { panel: null, composed: null, composed_from: null };
   const body = isObj(version.body) ? version.body : {};
   const patchDoor = isObj(patch) && isObj(patch.sheets) && doorSheetIn(patch.sheets.add);
   const panel = version.kind === "template" ? true : !(doorSheetIn(body.sheets) || patchDoor);
   if (isObj(job) && isObj(job.result) && job.spec_version_id != null && job.spec_version_id === version.id) {
-    return { panel, composed: job.result.layout != null, composed_from: "render" };
+    return { panel, composed: job.result.layout != null, composed_from: "render", facts: viewFacts(version, patch, dims, panel) };
   }
   const composed = hasRuleSet(body, baseBody) && panel && !patchDoor;
-  return { panel, composed, composed_from: "spec" };
+  return { panel, composed, composed_from: "spec", facts: viewFacts(version, patch, dims, panel) };
 }
 
 const refusal = (op, why, category, lives_in) => ({ reason: `${op}: ${why}`, category, lives_in });
@@ -628,7 +628,7 @@ const refusal = (op, why, category, lives_in) => ({ reason: `${op}: ${why}`, cat
  *  already normalised by validateOp. Only a NEW op meets this. */
 export function contextRefusal(op, ctx) {
   if (!isObj(op) || !isObj(ctx)) return null;
-  const panel = ctx.panel === true, composed = ctx.composed === true;
+  const panel = ctx.panel === true, composed = ctx.composed === true, step11a = viewRefusal(op, ctx); if (step11a) return step11a;
   switch (op.op) {
     case "override_dimension":
       // Known not composed only (null / unknown never refuses): the engine applies a
@@ -663,7 +663,7 @@ export function contextRefusal(op, ctx) {
  *  now: validateOp's step-2 refusals (context-free), else contextRefusal. null: it draws. */
 export function inertOp(op, ctx) {
   if (!isObj(op) || typeof op.op !== "string") return null;
-  if (op.op === "add_view" && VIEW_KINDS.includes(op.kind)) {
+  if (op.op === "add_view" && VIEW_KINDS.includes(op.kind) && !notBuiltViewWhy(op, isObj(ctx) && isObj(ctx.facts) ? ctx.facts.render : null)) {
     for (const k of ["caption", "scale", "labels"]) {
       const why = op[k] !== undefined ? addViewArgWhy(op.kind, k) : null;
       if (why) return why;
@@ -686,9 +686,15 @@ export function inertInPatch(patch, ctx) {
   const c = isObj(ctx) ? ctx : {};
   const panel = c.panel === true, composed = c.composed === true;
   const views = isObj(patch.views) ? patch.views : {};
+  const facts = isObj(c.facts) ? c.facts : null;
+  const unlisted = new Set(unlistedAdds(patch, facts));
   (Array.isArray(views.add) ? views.add : []).forEach((v, i) => {
     if (!isObj(v)) return;
     if (panel && (v.kind === "detail" || v.kind === "cup_section")) { out.push({ key: `views.add[${i}]`, why: HONESTY_WORDS[v.kind] }); return; }
+    // Step 11a: a view the engine does not draw (it fails the render by name), or one no sheet lists.
+    const notBuilt = notBuiltViewWhy(v, facts?.render);
+    if (notBuilt) { out.push({ key: `views.add[${i}]`, why: notBuilt }); return; }
+    if (unlisted.has(i)) { out.push({ key: `views.add[${i}]`, why: HONESTY_WORDS.view_unlisted }); return; }
     if (v.caption !== undefined && SECTION_VIEW_KINDS.includes(v.kind)) out.push({ key: `views.add[${i}].caption`, why: sectionKindCaptionWhy(v.kind) });
     if (v.scale !== undefined && v.kind === "edge") out.push({ key: `views.add[${i}].scale`, why: HONESTY_WORDS.edge_scale });
     if (v.labels !== undefined) {
@@ -703,6 +709,10 @@ export function inertInPatch(patch, ctx) {
     if (knobs.scale !== undefined && edge) out.push({ key: `views.set.${id}.scale`, why: HONESTY_WORDS.edge_scale });
     if (knobs.labels !== undefined && (edge || composed)) out.push({ key: `views.set.${id}.labels`, why: composed ? HONESTY_WORDS.labels_composed : HONESTY_WORDS.edge_labels });
     if (edge) for (const k of RANGE_KNOBS) if (knobs[k] !== undefined) out.push({ key: `views.set.${id}.${k}`, why: HONESTY_WORDS.edge_range });
+    // Step 11a: a range knob the view's kind does not read (x_shown on a plain section), the kind
+    // read from the drawing's views when known (the per-part body, else the render's rows).
+    const kind = edge ? null : viewKindOf(facts, id, panel);
+    if (kind) for (const k of RANGE_KNOBS) if (knobs[k] !== undefined && !VIEW_KIND_ARGS[kind].includes(k)) out.push({ key: `views.set.${id}.${k}`, why: kind === "edge" ? HONESTY_WORDS.edge_range : addViewArgWhy(kind, k) });
   }
   if (composed) for (const edge of Object.keys(isObj(patch.edge_names) ? patch.edge_names : {})) out.push({ key: `edge_names.${edge}`, why: HONESTY_WORDS.name_edge });
   if (c.composed === false) (Array.isArray(patch.overrides) ? patch.overrides : []).forEach((o, i) => {
@@ -711,10 +721,208 @@ export function inertInPatch(patch, ctx) {
     if (why) out.push({ key: o.kind === "pos_y" && o.from !== undefined ? `overrides[${i}].side` : `overrides[${i}]`, why });
   });
   const sheets = isObj(patch.sheets) ? patch.sheets : {};
-  if (panel) (Array.isArray(sheets.add) ? sheets.add : []).forEach((s, i) => {
-    if (isObj(s) && DOOR_SHEET_KINDS.includes(s.kind)) out.push({ key: `sheets.add[${i}]`, why: doorSheetInertWhy(s.kind) });
+  // Step 11a: views listed on a face sheet (a face sheet draws none; the engine fails it by name).
+  for (const [n, knobs] of Object.entries(isObj(sheets.set) ? sheets.set : {})) {
+    if (isObj(knobs) && Array.isArray(knobs.views) && knobs.views.length && sheetKindOf(facts, Number(n), patch) === "face") out.push({ key: `sheets.set.${n}.views`, why: faceSheetViewsWhy(Number(n), knobs.views) });
+  }
+  (Array.isArray(sheets.add) ? sheets.add : []).forEach((s, i) => {
+    if (!isObj(s)) return;
+    if (panel && DOOR_SHEET_KINDS.includes(s.kind)) out.push({ key: `sheets.add[${i}]`, why: doorSheetInertWhy(s.kind) });
+    else if (s.kind === "face" && Array.isArray(s.views) && s.views.length) out.push({ key: `sheets.add[${i}].views`, why: faceSheetViewsWhy(null, s.views) });
   });
   return out;
+}
+
+/** Which HONESTY_WORDS a stored or new override_dimension meets on a drawing
+ *  known NOT to be composed (step 4 pos_t; step 8 pos tol, cc tol, side). null: none. */
+function notComposedWhy(o) {
+  if (!isObj(o) || isOverrideClear(o)) return null;
+  if (o.kind === "pos_t") return HONESTY_WORDS.pos_t_not_composed;
+  if (o.kind === "pos" && o.tol !== undefined) return HONESTY_WORDS.pos_tol_not_composed;
+  if (o.kind === "cc" && o.tol !== undefined) return HONESTY_WORDS.cc_tol_not_composed;
+  if (o.side !== undefined) return HONESTY_WORDS.side_not_composed;
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Step 11a (DRAWING_CONTROLS §5 step 11): what the engine cannot draw yet is
+// refused in code, a stored one is flagged, and a view or sheet difference is
+// judged against the drawing's own views and sheets when they are known.
+// ---------------------------------------------------------------------------
+/** The view letters drawset mints, in order: I and O never, and since step 11a
+ *  never P, Q, R or S, the datum letters (drawset.py DATUM_LETTERS). */
+export const VIEW_LETTERS = "ABCDEFGHJKLMNTUVWXYZ";
+
+/** Why an add_view (new or stored) is not drawn by the engine at all: an edge view on a
+ *  front/rear (x) edge or on a face (z); a section through a front/rear-edge hole. null: it may be.
+ *  STEP x is the front/rear axis of every panel drawset draws (the front edge sits at x min or x max,
+ *  drawset.py frame check), so a hole drilled along X enters a front or rear edge. A `through`
+ *  without an axis is judged from the render's holes when they were read (`render`, renderFacts):
+ *  every hole of that Ø along X, the section is through a front/rear-edge hole. */
+function notBuiltViewWhy(v, render) {
+  if (!isObj(v)) return null;
+  if (v.kind === "edge" && FRONT_REAR_EDGES.includes(v.edge)) return HONESTY_WORDS.edge_front_rear;
+  if (v.kind === "edge" && FACE_EDGES.includes(v.edge)) return HONESTY_WORDS.edge_face;
+  if (v.kind === "section" && isObj(v.through)) {
+    const axis = String(v.through.axis || "").toUpperCase();
+    if (axis === "X") return HONESTY_WORDS.section_front_rear;
+    if (!axis && isObj(render) && Array.isArray(render.holes)) {
+      const cls = render.holes.filter((h) => near(h.D, Number(v.through.D)));
+      if (cls.length && cls.every((h) => h.axis === "X")) return HONESTY_WORDS.section_front_rear;
+    }
+  }
+  return null;
+}
+/** Where each of notBuiltViewWhy's words lives: a front/rear view is code (step 11c); z is never an edge (house rule). */
+const notBuiltCategory = (why) => (why === HONESTY_WORDS.edge_face ? ["house_style", "house_rule"] : ["needs_code", "drawset.py"]);
+
+/** The drawing's views and sheets as the render's dimension rows show them (labels
+ *  "overview", "face N", "view A", "section B-B", "detail D"). null when there are no rows.
+ *  A section's kind is read on a panel only: groove rows → groove_section, hole rows → section
+ *  (a door's cup section is labelled apart and keeps no kind here). */
+export function renderFacts(dims, panel) {
+  const rows = (Array.isArray(dims) ? dims : []).filter(isObj);
+  if (!rows.length) return null;
+  const views = {}, sheets = {}, holes = [], rowTypes = {};
+  let sheet_count = 0;
+  for (const r of rows) {
+    const n = Number(r.sheet);
+    if (Number.isInteger(n) && n > 0) sheet_count = Math.max(sheet_count, n);
+    const label = String(r.view ?? "");
+    if (label === "overview") sheets[n] = sheets[n] || "overview";
+    else if (/^face \d+$/.test(label)) sheets[n] = "face";
+    const m = /^(view|section|detail) (\S+)$/.exec(label);
+    if (m) {
+      const id = m[2];
+      if (!(id in views)) { views[id] = m[1] === "view" && panel === true ? "edge" : m[1] === "detail" ? "detail" : null; rowTypes[id] = new Set(); }
+      if (isObj(r.at)) rowTypes[id].add(r.at.type);
+      if (m[1] === "section" && panel === true) views[id] = rowTypes[id].has("groove") ? "groove_section" : rowTypes[id].has("hole") ? "section" : null;
+    }
+    if (isObj(r.at) && r.at.type === "hole" && isNum(Number(r.at.D))) holes.push({ D: Number(r.at.D), axis: String(r.at.axis || "").toUpperCase() });
+  }
+  return { views, sheets, sheet_count, holes };
+}
+
+/** The facts viewContext carries beside panel and composed: what the version itself says
+ *  (a per-part body's views and sheets; a template's derived sheets: 1 overview, then face
+ *  sheets), how many sheets the patch adds, and the render's rows when they were read. */
+function viewFacts(version, patch, dims, panel) {
+  const body = isObj(version?.body) ? version.body : {};
+  const template = version?.kind === "template";
+  const own = (list) => (!template && Array.isArray(list) ? list.filter(isObj) : null);
+  const views = own(body.views), sheets = own(body.sheets);
+  const adds = isObj(patch) && isObj(patch.sheets) && Array.isArray(patch.sheets.add) ? patch.sheets.add.length : 0;
+  return {
+    template,
+    views: views ? Object.fromEntries(views.filter((v) => v.id != null).map((v) => [String(v.id), v.kind ?? null])) : null,
+    sheets: sheets ? sheets.map((sh, i) => ({ sheet: Number(sh.sheet ?? i + 1), kind: sh.kind ?? null, views: Array.isArray(sh.views) ? sh.views.map(String) : [] })) : null,
+    adds,
+    render: renderFacts(dims, panel),
+  };
+}
+
+/** The kind of sheet `n` as a stored or new set_sheet meets it (drawset applies a set to the
+ *  sheets before the patch adds or removes any). null: not known. */
+function sheetKindOf(facts, n, patch) {
+  if (!isObj(facts) || !Number.isInteger(n)) return null;
+  if (Array.isArray(facts.sheets)) return (facts.sheets.find((sh) => sh.sheet === n) || {}).kind ?? null;
+  const adds = isObj(patch) && isObj(patch.sheets) && Array.isArray(patch.sheets.add) ? patch.sheets.add.length : facts.adds || 0;
+  const r = facts.render;
+  if (facts.template && n === 1) return "overview";
+  // A template with no sheets added: 1 overview, then one or more face sheets (derive_template).
+  // Sheet 2 always exists; a later number only up to the render's sheet count, else not known.
+  if (facts.template && adds === 0) return n === 2 || (r && n <= r.sheet_count) ? "face" : null;
+  return r && n <= r.sheet_count - adds ? r.sheets[n] ?? null : null;
+}
+
+/** The kind of view `id`: the per-part body's, else the render's (a panel's). null: not known. */
+function viewKindOf(facts, id, panel) {
+  if (!isObj(facts)) return null;
+  if (isObj(facts.views) && facts.views[id]) return facts.views[id];
+  const r = facts.render;
+  return panel === true && r && VIEW_KINDS.includes(r.views[id]) ? r.views[id] : null;
+}
+
+/** The ids drawset would mint for the patch's added views (drawset.py apply_patch), or null
+ *  when the drawing's own view ids are not known (a template: they are derived per part). */
+function mintedIds(patch, facts) {
+  if (!isObj(facts) || !isObj(facts.views)) return null;
+  const used = new Set(Object.keys(facts.views));
+  return (isObj(patch.views) && Array.isArray(patch.views.add) ? patch.views.add : []).map((v) => {
+    const L = [...VIEW_LETTERS].find((c) => !used.has(c) && !used.has(`${c}-${c}`));
+    const id = L === undefined ? null : isObj(v) && (v.kind === "edge" || v.kind === "detail") ? L : `${L}-${L}`;
+    if (id) used.add(id);
+    return id;
+  });
+}
+
+/** The positions in views.add no sheet lists: drawset draws a view only where a sheet lists
+ *  its id. Known for a per-part spec (its ids and sheets are in the body); for a template
+ *  only when the patch lists no view on any sheet. Unknown gives none. */
+function unlistedAdds(patch, facts) {
+  const adds = isObj(patch?.views) && Array.isArray(patch.views.add) ? patch.views.add : [];
+  if (!adds.length || !isObj(facts)) return [];
+  const sh = isObj(patch.sheets) ? patch.sheets : {};
+  const set = isObj(sh.set) ? sh.set : {};
+  const listed = new Set();
+  const take = (ids) => { if (Array.isArray(ids)) ids.forEach((x) => listed.add(String(x))); };
+  if (Array.isArray(facts.sheets)) facts.sheets.forEach((s) => take(isObj(set[String(s.sheet)]) && Array.isArray(set[String(s.sheet)].views) ? set[String(s.sheet)].views : s.views));
+  else Object.values(set).forEach((k) => take(isObj(k) ? k.views : null));
+  (Array.isArray(sh.add) ? sh.add : []).forEach((s) => take(isObj(s) ? s.views : null));
+  const minted = mintedIds(patch, facts);
+  if (minted) {
+    const removed = new Set((Array.isArray(patch.views.remove) ? patch.views.remove : []).map(String));
+    return minted.map((id, i) => (id && !listed.has(id) && !removed.has(id) ? i : -1)).filter((i) => i >= 0);
+  }
+  return facts.template && listed.size === 0 ? adds.map((_, i) => i) : [];
+}
+
+/** contextRefusal's step-11a rules (a NEW op; the words are HONESTY_WORDS'). null: none. */
+function viewRefusal(op, ctx) {
+  const facts = isObj(ctx.facts) ? ctx.facts : null;
+  switch (op.op) {
+    case "add_view": {
+      const why = notBuiltViewWhy(op, facts?.render);
+      return why ? refusal("add_view", why, ...notBuiltCategory(why)) : null;
+    }
+    case "add_sheet":
+      return op.kind === "face" && Array.isArray(op.views) && op.views.length ? refusal("add_sheet", faceSheetViewsWhy(null, op.views), "needs_code", "drawset.py") : null;
+    case "set_sheet":
+      return Array.isArray(op.views) && op.views.length && sheetKindOf(facts, op.sheet, null) === "face" ? refusal("set_sheet", faceSheetViewsWhy(op.sheet, op.views), "needs_code", "drawset.py") : null;
+    case "set_view": {
+      const panel = ctx.panel === true;
+      if (panel && EDGE_ID.test(String(op.id))) return null;   // rule 4a's own words below
+      const kind = viewKindOf(facts, String(op.id), panel);
+      const k = kind ? RANGE_KNOBS.find((x) => op[x] !== undefined && !VIEW_KIND_ARGS[kind].includes(x)) : null;
+      if (!k) return null;
+      return kind === "edge" ? refusal("set_view", HONESTY_WORDS.edge_range, "house_style", "house_rule") : refusal("set_view", addViewArgWhy(kind, k), "needs_code", "portal");
+    }
+    default:
+      return null;
+  }
+}
+
+/** Whether judging `x` (a stored patch, or an array of new ops) needs the render's rows:
+ *  a range knob on a view whose kind its id does not say (B-B: a section or a groove section);
+ *  a section `through` with no axis (its holes say whether it is a front/rear-edge one); views
+ *  listed on a sheet after 1 (whether it is a face sheet, once sheets are added or past sheet 2). */
+export function needsRenderFacts(x) {
+  const knob = (k) => isObj(k) && RANGE_KNOBS.some((r) => k[r] !== undefined);
+  const noAxis = (v) => isObj(v) && v.kind === "section" && isObj(v.through) && !v.through.axis;
+  const lists = (n, k) => Number(n) >= 2 && isObj(k) && Array.isArray(k.views) && k.views.length > 0;
+  if (Array.isArray(x)) return x.some((op) => isObj(op) && ((op.op === "set_view" && !EDGE_ID.test(String(op.id)) && knob(op))
+    || (op.op === "add_view" && noAxis(op)) || (op.op === "set_sheet" && lists(op.sheet, op))));
+  const set = isObj(x) && isObj(x.views) && isObj(x.views.set) ? x.views.set : {};
+  const add = isObj(x) && isObj(x.views) && Array.isArray(x.views.add) ? x.views.add : [];
+  const sheets = isObj(x) && isObj(x.sheets) && isObj(x.sheets.set) ? x.sheets.set : {};
+  return Object.entries(set).some(([id, k]) => !EDGE_ID.test(id) && knob(k)) || add.some(noAxis)
+    || Object.entries(sheets).some(([n, k]) => lists(n, k));
+}
+
+/** ctx with the render's rows added to its facts (portal-ai reads them after viewContext). */
+export function addRenderFacts(ctx, dims) {
+  if (isObj(ctx) && isObj(ctx.facts)) ctx.facts.render = renderFacts(dims, ctx.panel);
+  return ctx;
 }
 
 /** A stored override as it still draws on THIS drawing: on a drawing known NOT

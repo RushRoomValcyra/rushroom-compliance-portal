@@ -77,7 +77,7 @@ import {
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys, ownSettingsCount,
-  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS,
+  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts,
 } from "../_shared/drawing-spec-core.mjs";
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
@@ -12029,7 +12029,7 @@ Deno.serve(async (req) => {
     }
     // Honesty (DRAWING_CONTROLS §5 step 2): what the live head's snapshot carries that
     // draws nothing on this drawing. Read only: a stored op is flagged, never refused or removed.
-    const viewCtx = viewContext({ version: headVersion, baseBody: headBaseBody, patch: head?.patch ?? null, job: issueJob });
+    const viewCtx = viewContext({ version: headVersion, baseBody: headBaseBody, patch: head?.patch ?? null, job: issueJob, dims: needsRenderFacts(head?.patch) ? await readJobDimensions(issueJob?.result) : null });
     const honesty = {
       panel: viewCtx.panel, composed: viewCtx.composed, composed_from: viewCtx.composed_from,
       inert: inertInPatch(head?.patch ?? null, viewCtx),
@@ -12182,7 +12182,7 @@ Deno.serve(async (req) => {
     // Stored ops are not judged here: applySpecOps validates only these new ones.
     const issueJob = await currentIssueRenderJob(tdb, drawing);
     const typeBase = await typeVersionBase(tdb, version);
-    const viewCtx = viewContext({ version, baseBody: typeBase?.body ?? null, patch: head?.patch ?? null, job: issueJob });
+    const viewCtx = viewContext({ version, baseBody: typeBase?.body ?? null, patch: head?.patch ?? null, job: issueJob, dims: needsRenderFacts(checked.ok) ? await readJobDimensions(issueJob?.result) : null });
     const admittedOps: any[] = [];
     for (const op of checked.ok) {
       const cr = contextRefusal(op, viewCtx);
@@ -12312,7 +12312,7 @@ Deno.serve(async (req) => {
     // the version promoted from, before any version or patch row is written.
     const issueJob = await currentIssueRenderJob(tdb, drawing);
     const promoTypeBase = await typeVersionBase(tdb, version);
-    const promoCtx = viewContext({ version, baseBody: promoTypeBase?.body ?? null, patch: head?.patch ?? null, job: issueJob });
+    const promoCtx = viewContext({ version, baseBody: promoTypeBase?.body ?? null, patch: head?.patch ?? null, job: issueJob, dims: needsRenderFacts(pro.kept) ? await readJobDimensions(issueJob?.result) : null });
     const kept: any[] = [];
     for (const op of pro.kept) {
       const cr = contextRefusal(op, promoCtx);

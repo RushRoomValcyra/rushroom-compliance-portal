@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v498 on both shells (api.js 434); the spec core 497, the rules core 498; CLAUDE.md at 498", () => {
+test("cache v500 on both shells (api.js 434); the spec core 500, the rules core 498; CLAUDE.md at 500", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -132,7 +132,8 @@ test("cache v498 on both shells (api.js 434); the spec core 497, the rules core 
     // 496: Drawing Controls step 7 (overlaps refused at Release): app.js changed; styles and viewer move with it.
     // 497: Drawing Controls step 8 (a hole's position tolerance, a c/c's tolerance and side): app.js changed; styles and viewer move with it.
     // 499: Drawing Controls step 9 (DT phase 7): the sandbox's Ask row and Suggest types; app.js and styles changed, viewer moves with them (498 was the ?part= deep link).
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "499", `${f}: ${a}`);
+    // 500: Drawing Controls step 11a (groundwork for new views): the pending lines list view and sheet differences; app.js changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "500", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -143,7 +144,8 @@ test("cache v498 on both shells (api.js 434); the spec core 497, the rules core 
   // 493: step 4's kinds and pos_t in the spec core; the rules core is untouched and stays 492.
   // 496: step 7's overlap words (OVERLAP_WORDS, textOverlapLines) in the spec core; the rules core stays 492.
   // 497: step 8's kinds pos and cc and the side in the spec core; the rules core moves too (shadowedBy reads tol_level).
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=497/);
+  // 500: step 11a's refusals, facts and inert flags (viewContext facts, renderFacts, VIEW_LETTERS) in the spec core; the rules core stays 498.
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=500/);
   // 498: step 9's probeCounts and probeLine (the Ask card's counts before Add) in the rules core; the spec core stays 497.
   assert.match(read("index.html"), /template-rules-core\.mjs\?v=498/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
@@ -159,7 +161,8 @@ test("cache v498 on both shells (api.js 434); the spec core 497, the rules core 
   // 496: Drawing Controls step 7 (CLAUDE.md moved by the session, not the build agents).
   // 497: Drawing Controls step 8 (moved by the build agent, as the step-8 contract §3.7 asks).
   // 499: Drawing Controls step 9 (after the ?part= deep link took 498).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=499 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; drawing-spec-core\.mjs \?v=497, template-rules-core\.mjs \?v=498/);
+  // 500: Drawing Controls step 11a (moved by the build agent, as the step-11a contract §2 item 7 asks).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=500 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; drawing-spec-core\.mjs \?v=500, template-rules-core\.mjs \?v=498/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

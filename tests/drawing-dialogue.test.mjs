@@ -238,7 +238,7 @@ test("the rail: scope row, Ask, the card, Promote wording, the From form, the sw
   const sup = read("supplier.html");
   assert.ok(!sup.includes("drawing-spec-core"), "the supplier shell does not load the vocabulary");
   const html = read("index.html");
-  assert.match(html, /drawing-spec-core\.mjs\?v=4[89]\d/);  // 485: House style on the Base; 490: the honesty pass
+  assert.match(html, /drawing-spec-core\.mjs\?v=(4[89]\d|5\d\d)/);  // 485: House style on the Base; 490: the honesty pass; 500: step 11a
   for (const a of ["app.js", "styles.css"]) {
     const v = (html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1];
     assert.ok(Number(v) >= 475, `${a} not bumped to 475`);

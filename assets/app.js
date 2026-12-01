@@ -18913,10 +18913,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       case "add_ctq": return `CTQ ${op.label} within ${drNum(op.within)}`;
       case "remove_ctq": return `CTQ ${op.label} removed`;
       case "set_view": return `view ${op.id}${op.scale != null ? ` scale ${op.scale}` : ""}${op.caption != null ? ` · ${op.caption}` : ""}`;
-      case "add_view": return `${op.kind} view added`;
+      case "add_view": return `${op.kind} view added${op.edge ? ` on ${op.edge}` : ""}${op.through ? ` through Ø${drNum(op.through.D)}${op.through.axis ? ` ${op.through.axis}` : ""}` : ""}`;
       case "remove_view": return `view ${op.id} removed`;
-      case "set_sheet": return `sheet ${op.sheet}${op.scale != null ? ` scale ${op.scale}` : ""}${op.orient ? ` ${op.orient}` : ""}`;
-      case "add_sheet": return `${op.kind} sheet added`;
+      case "set_sheet": return `sheet ${op.sheet}${op.scale != null ? ` scale ${op.scale}` : ""}${op.orient ? ` ${op.orient}` : ""}${Array.isArray(op.views) ? ` · views ${op.views.join(", ") || "none"}` : ""}`;
+      case "add_sheet": return `${op.kind} sheet added${Array.isArray(op.views) && op.views.length ? ` · views ${op.views.join(", ")}` : ""}`;
       case "remove_sheet": return `sheet ${op.sheet} removed`;
       default: return String(op.op || "");
     }
@@ -18981,11 +18981,35 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       lines.push({ op, text: `remove ${was.kind}${was.tol != null ? " tol" : was.name != null ? " name" : was.from != null ? " datum" : was.side != null ? " side" : ""} on ${drAtWords(was.at)}`, remove: ovOp(was) ? [withReason(ovOp(was))] : null });
     }
     // Everything else the vocabulary can say (hole rules, pairs, CTQ, datums,
-    // edge names and bands): in words, no ×.
-    const rest = drRevertOps(acc, cur);
+    // edge names and bands): in words, no ×. Views and sheets are not rebuilt
+    // by a revert, so they never hide these lines; each difference lists below.
+    const rest = drRevertOps(acc, cur, { views: "skip" });
     for (const op of rest.ops || []) {
       if (op.op === "set_tolerance" || op.op === "remove_tolerance" || op.op === "override_dimension" || op.op === "remove_override") continue;
       lines.push({ op, text: drOpWords(op), remove: null });
+    }
+    // Views and sheets (DRAWING_CONTROLS §5 step 11a): one line per difference, in words, no ×.
+    const EMPTY = core ? core.emptyPatch(null) : { views: { set: {}, add: [], remove: [] }, sheets: { set: {}, add: [], remove: [] } };
+    for (const [key, setOp, idKey] of [["views", "set_view", "id"], ["sheets", "set_sheet", "sheet"]]) {
+      const a = { ...EMPTY[key], ...(acc[key] || {}) }, b = { ...EMPTY[key], ...(cur[key] || {}) };
+      const aSet = a.set || {}, bSet = b.set || {};
+      for (const [id, knobs] of Object.entries(bSet)) {
+        if (same(aSet[id] ?? null, knobs)) continue;
+        const op = { op: setOp, [idKey]: key === "sheets" ? Number(id) : id, ...knobs };
+        lines.push({ op, text: drOpWords(op), remove: null });
+      }
+      for (const id of Object.keys(aSet)) if (!(id in bSet)) lines.push({ op: null, text: `${key === "views" ? "view" : "sheet"} ${id} settings undone`, remove: null });
+      const aAdd = Array.isArray(a.add) ? [...a.add] : [], bAdd = Array.isArray(b.add) ? b.add : [];
+      for (const row of bAdd) {
+        const at = aAdd.findIndex((x) => same(x, row));
+        if (at >= 0) { aAdd.splice(at, 1); continue; }
+        const op = { op: key === "views" ? "add_view" : "add_sheet", ...row };
+        lines.push({ op, text: drOpWords(op), remove: null });
+      }
+      for (const row of aAdd) lines.push({ op: null, text: `${row?.kind || ""} ${key === "views" ? "view" : "sheet"} no longer added`.trim(), remove: null });
+      const aRm = (Array.isArray(a.remove) ? a.remove : []).map(String), bRm = (Array.isArray(b.remove) ? b.remove : []).map(String);
+      for (const id of bRm) if (!aRm.includes(id)) { const op = { op: key === "views" ? "remove_view" : "remove_sheet", [idKey]: key === "sheets" ? Number(id) : id }; lines.push({ op, text: drOpWords(op), remove: null }); }
+      for (const id of aRm) if (!bRm.includes(id)) lines.push({ op: null, text: `${key === "views" ? "view" : "sheet"} ${id} back`, remove: null });
     }
     return lines;
   }
@@ -19029,8 +19053,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
   /** The ops that turn snapshot `from` into snapshot `to` (a revert is a new
    *  seq, never a delete). { ops } when the vocabulary can say it; { refused }
    *  when it cannot — a tolerance, datum or edge name that must go away has
-   *  no remove op, and views / sheets are not rebuilt here (§4.4). */
-  function drRevertOps(from, to) {
+   *  no remove op, and views / sheets are not rebuilt here (§4.4).
+   *  opts.views "skip": leave views and sheets out instead of refusing (the pending lines list them). */
+  function drRevertOps(from, to, opts) {
     const core = specCore();
     if (!core) return { refused: "vocabulary not loaded" };
     const a = from && typeof from === "object" ? from : {}, b = to && typeof to === "object" ? to : {};
@@ -19091,6 +19116,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     for (const [k, name] of Object.entries(b.edge_names || {})) if ((a.edge_names || {})[k] !== name) op({ op: "name_edge", edge: k, name });
     for (const k of Object.keys(a.edge_band || {})) if (!(k in (b.edge_band || {}))) op({ op: "set_edge_band", edge: k, text: null });
     for (const [k, text] of Object.entries(b.edge_band || {})) if ((a.edge_band || {})[k] !== text) op({ op: "set_edge_band", edge: k, text });
+    if (opts && opts.views === "skip") return { ops };
     // views and sheets: id assignment and derivation live in drawset. A
     // drawing with no accepted patch yet compares against the empty schema-1
     // structure, not against {} (found live on the first flat_panel drawing).

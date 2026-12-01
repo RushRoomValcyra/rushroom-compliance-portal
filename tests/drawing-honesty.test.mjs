@@ -25,19 +25,19 @@ test("add_view: a caption on a section-type view is refused and says why; edge a
     assert.match(v.reason, /prints its own caption/, kind);
     assert.equal(v.reason, `add_view: a ${kind} view prints its own caption (SECTION and its scale); caption applies to edge and detail views`);
   }
-  assert.ok(v1({ op: "add_view", kind: "edge", edge: "x_min", caption: "VIEW A", reason: r }).ok);
+  assert.ok(v1({ op: "add_view", kind: "edge", edge: "y_min", caption: "VIEW A", reason: r }).ok);
   assert.ok(v1({ op: "add_view", kind: "detail", around: { D: 35 }, box: { x_from_datum: 52, y_half: 34 }, caption: "hinge", reason: r }).ok);
 });
 
 test("add_view: an edge view takes no scale (drawn at its sheet's); edge and detail take no labels", () => {
-  const s = v1({ op: "add_view", kind: "edge", edge: "x_min", scale: 5, reason: r });
+  const s = v1({ op: "add_view", kind: "edge", edge: "y_min", scale: 5, reason: r });
   assert.equal(s.reason, "add_view: an edge view is drawn at its sheet's scale; change the sheet's scale (set_sheet)");
   // One fact, one wording: the same words set_view uses for labels on an edge view (HONESTY_WORDS.edge_labels).
-  assert.equal(v1({ op: "add_view", kind: "edge", edge: "x_min", labels: { z_min: "in" }, reason: r }).reason, "add_view: an edge view prints no face labels; labels apply to sections");
+  assert.equal(v1({ op: "add_view", kind: "edge", edge: "y_min", labels: { z_min: "in" }, reason: r }).reason, "add_view: an edge view prints no face labels; labels apply to sections");
   assert.equal(v1({ op: "add_view", kind: "detail", around: { D: 35 }, box: { x_from_datum: 52, y_half: 34 }, labels: { z_min: "in" }, reason: r }).reason, "add_view: a detail view prints no face labels; labels apply to sections");
   // The generic fall-through takes "an" before a vowel.
-  assert.equal(v1({ op: "add_view", kind: "edge", edge: "x_min", x_shown: 30, reason: r }).reason, "add_view: x_shown does not apply to an edge view");
-  for (const k of ["through", "groove", "around"]) assert.doesNotMatch(String(v1({ op: "add_view", kind: "edge", edge: "x_min", [k]: 1, reason: r }).reason), / a edge /);
+  assert.equal(v1({ op: "add_view", kind: "edge", edge: "y_min", x_shown: 30, reason: r }).reason, "add_view: x_shown does not apply to an edge view");
+  for (const k of ["through", "groove", "around"]) assert.doesNotMatch(String(v1({ op: "add_view", kind: "edge", edge: "y_min", [k]: 1, reason: r }).reason), / a edge /);
   // What each kind reads, and only that.
   assert.deepEqual(Object.keys(M.VIEW_KIND_ARGS), M.VIEW_KINDS);
   assert.deepEqual([...M.VIEW_KIND_ARGS.edge], ["edge", "caption"]);
@@ -71,22 +71,24 @@ test("viewContext: panel — a template; a per-part spec without a door sheet; a
 });
 
 test("viewContext: composed from the render on this version; else from rules or edges in the type or Base body; no version is null", () => {
-  assert.deepEqual(M.viewContext({ version: TPL, job: { spec_version_id: "v3", result: { layout: {} } } }), { panel: true, composed: true, composed_from: "render" });
-  assert.deepEqual(M.viewContext({ version: TPL, job: { spec_version_id: "v3", result: { layout: null } } }), { panel: true, composed: false, composed_from: "render" });
+  // Step 11a: viewContext also carries the drawing's view and sheet facts; these pins read the three context fields.
+  const vc = (a) => { const c = M.viewContext(a); return c.facts === undefined ? c : { panel: c.panel, composed: c.composed, composed_from: c.composed_from }; };
+  assert.deepEqual(vc({ version: TPL, job: { spec_version_id: "v3", result: { layout: {} } } }), { panel: true, composed: true, composed_from: "render" });
+  assert.deepEqual(vc({ version: TPL, job: { spec_version_id: "v3", result: { layout: null } } }), { panel: true, composed: false, composed_from: "render" });
   // A render on another version: the static fact.
-  assert.deepEqual(M.viewContext({ version: TPL, job: { spec_version_id: "v2", result: { layout: {} } } }), { panel: true, composed: false, composed_from: "spec" });
+  assert.deepEqual(vc({ version: TPL, job: { spec_version_id: "v2", result: { layout: {} } } }), { panel: true, composed: false, composed_from: "spec" });
   const type = { id: "tv1", kind: "template", body: { rules: [{ id: "r1" }] }, base_version_id: "v3" };
-  assert.deepEqual(M.viewContext({ version: type, baseBody: BASE_V3 }), { panel: true, composed: true, composed_from: "spec" });
+  assert.deepEqual(vc({ version: type, baseBody: BASE_V3 }), { panel: true, composed: true, composed_from: "spec" });
   assert.equal(M.viewContext({ version: { ...type, body: {} }, baseBody: { ...BASE_V3, edges: { front: { test: "as_modelled" } } } }).composed, true, "stated edges in the Base");
   assert.equal(M.viewContext({ version: TPL }).composed, false, "the Base v3 has no rules and no edges");
   // The type's `off` switches Base rules off before deciding, as drawset's compose_rules does (drawset.py:1245-1259).
   const offAll = { id: "tv2", kind: "template", body: { off: ["r1"] }, base_version_id: "v3" };
-  assert.deepEqual(M.viewContext({ version: offAll, baseBody: { ...BASE_V3, rules: [{ id: "r1" }] } }), { panel: true, composed: false, composed_from: "spec" }, "every Base rule off, no type rule, no edges: not composed");
+  assert.deepEqual(vc({ version: offAll, baseBody: { ...BASE_V3, rules: [{ id: "r1" }] } }), { panel: true, composed: false, composed_from: "spec" }, "every Base rule off, no type rule, no edges: not composed");
   assert.equal(M.viewContext({ version: { ...offAll, body: { off: ["r2"] } }, baseBody: { ...BASE_V3, rules: [{ id: "r1" }] } }).composed, true, "a Base rule left on");
   assert.equal(M.viewContext({ version: offAll, baseBody: { ...BASE_V3, rules: [{ id: "r1" }], edges: { front: { test: "as_modelled" } } } }).composed, true, "stated Base edges still compose");
   assert.equal(M.contextRefusal(NAME_OK(), M.viewContext({ version: offAll, baseBody: { ...BASE_V3, rules: [{ id: "r1" }] } })), null, "a name_edge that would print is admitted");
-  assert.deepEqual(M.viewContext({ version: null }), { panel: null, composed: null, composed_from: null });
-  assert.deepEqual(M.viewContext({}), { panel: null, composed: null, composed_from: null });
+  assert.deepEqual(vc({ version: null }), { panel: null, composed: null, composed_from: null });
+  assert.deepEqual(vc({}), { panel: null, composed: null, composed_from: null });
 });
 
 // ----------------------------------------------------------------- 3. contextRefusal
@@ -165,7 +167,7 @@ test("inertInPatch: every key of the table, with the reason words", () => {
   patch.views.add = [
     { kind: "detail", around: { D: 35 }, box: { x_from_datum: 52, y_half: 34 }, labels: { z_min: "x" } },
     { kind: "section", through: { D: 8 }, caption: "S" },
-    { kind: "edge", edge: "x_min", scale: 5, labels: { z_min: "x" } },
+    { kind: "edge", edge: "y_min", scale: 5, labels: { z_min: "x" } },
     { kind: "cup_section", through: { D: 35 } },
   ];
   patch.views.set = { "B-B": { caption: "S" }, A: { scale: 2, labels: { z_min: "x" } } };

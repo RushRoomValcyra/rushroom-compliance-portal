@@ -4191,6 +4191,8 @@
   // three seconds before landing on "Confirmat Screw".
   let activeImgPasteOff = null;
   let openDetailComponentId = null;
+  // The detail tab the next openComponentDetail opens on, once; null is Overview.
+  let nextDetailTab = null;
   const categoryNameOf = (id) => (partCategories.find((c) => c.id === id) || {}).name || null;
 
   // --- Where a part is fitted (PROP-056) -------------------------------------
@@ -5111,6 +5113,12 @@
           return;
         }
         allComponents = components;
+        // ?part=<component id> (Order Operations' "Set cost"): open that part on its Cost tab, once.
+        const wanted = takePendingPart();
+        if (wanted) {
+          const comp = components.find((c) => c.id === wanted);
+          if (comp) { nextDetailTab = "cost"; openComponentDetail(comp.id, token, detailPanel, comp, role); }
+        }
         const idSet = new Set(components.map((c) => c.id));
         Object.keys(expandedTrees).forEach((k) => { if (!idSet.has(k)) delete expandedTrees[k]; });
         if (expandedIds.length) {
@@ -7833,6 +7841,8 @@
     if (panel.__imgPasteOff) { panel.__imgPasteOff(); delete panel.__imgPasteOff; }
     if (activeImgPasteOff) { activeImgPasteOff(); activeImgPasteOff = null; }
     openDetailComponentId = componentId;
+    const openOn = nextDetailTab;
+    nextDetailTab = null;
     // Section editors put their Save button up here beside AI fill / Close,
     // rather than at the bottom of a long form where it has to be scrolled to.
     // Cancel is gone: Close does the same thing and sat right next to it.
@@ -9894,7 +9904,7 @@
       tabPanels["versions"]   = el("div", { style: "display:none" }, [versionsSection]);
       tabPanels["changelog"]  = el("div", { style: "display:none" }, [changelogSection]);
       if (TAB_DEFS.some((t) => t.id === "cost")) tabPanels["cost"] = el("div", { style: "display:none;padding-top:0.25rem" });
-      activateDetailTab("overview");
+      activateDetailTab(openOn && tabPanels[openOn] ? openOn : "overview");
 
       panel.replaceChildren(
         el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-shrink:0" }, [
@@ -21076,6 +21086,36 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     } catch { /* no storage: the visitor still signs in */ }
   }
   takeCheckParams();
+
+  /* ---------------- a part opened from a link: ?part=<component id> ----------------
+   * Order Operations links "Set cost" here. Kept across sign-in like the check
+   * pair; after sign-in the BOM tree opens and shows that part's Cost tab. */
+  const PART_KEY = "rushroom_open_part";
+  (function takePartParam() {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const id = (q.get("part") || "").trim();
+      if (!id) return;
+      if (/^[0-9a-f-]{36}$/i.test(id)) sessionStorage.setItem(PART_KEY, id.toLowerCase());
+      q.delete("part");
+      const rest = q.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+    } catch { /* no storage: the visitor still signs in */ }
+  })();
+  function pendingPart() { try { return sessionStorage.getItem(PART_KEY); } catch { return null; } }
+  function takePendingPart() {
+    const id = pendingPart();
+    if (id) { try { sessionStorage.removeItem(PART_KEY); } catch { /* ignore */ } }
+    return id;
+  }
+  /** As Operated → Product BOM → BOM Tree, so the tree loads and opens the part. The sub-tabs are
+   *  set before the panels render; the top tab is clicked after, once renderApi has wired the tabs. */
+  function routeToPendingPart(stage) {
+    if (!pendingPart()) return;
+    if (stage === "before") { paneSubTab.documents = "bom"; paneSubTab.product = "bom"; return; }
+    const top = document.querySelector('[role="tab"][aria-controls="documents-panel"]');
+    if (top && top.getAttribute("aria-selected") !== "true") top.click();
+  }
   function pendingCheck() {
     try {
       const o = JSON.parse(sessionStorage.getItem(CHECK_KEY) || "null");
@@ -21130,7 +21170,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       gate.hidden = true; appEl.hidden = false;
       renderSessionActions();
       renderImpersonationBanner();
+      const rushroom = (s.role || "rushroom") === "rushroom";
+      if (rushroom) routeToPendingPart("before");
       onUnlock(s);
+      if (rushroom) routeToPendingPart("after");
       if ((s.role || "rushroom") === "rushroom") openCheck("rushroom").catch((ex) => console.error("checkDrawingIssue", ex));
       const h = appEl.querySelector("h2, h3"); if (h) { h.setAttribute("tabindex", "-1"); h.focus(); }
     };

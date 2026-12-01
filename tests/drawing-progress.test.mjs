@@ -131,7 +131,8 @@ test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", 
     // 495: "Create anyway" past a name collision runs the whole create path (Create BOM component).
     // 496: Drawing Controls step 7 (overlaps refused at Release): app.js changed; styles and viewer move with it.
     // 497: Drawing Controls step 8 (a hole's position tolerance, a c/c's tolerance and side): app.js changed; styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "497", `${f}: ${a}`);
+    // 498: ?part=<component id> opens a part's Cost tab (Order Operations' "Set cost"): app.js changed; styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "498", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
   // 492: release facts on paper (Drawing Controls step 3): the check line, the Hand row, the count select; supplier.js reads the check line.
@@ -155,7 +156,8 @@ test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", 
   // 494: the full storefront key check. 495: Create anyway (#24).
   // 496: Drawing Controls step 7 (CLAUDE.md moved by the session, not the build agents).
   // 497: Drawing Controls step 8 (moved by the build agent, as the step-8 contract §3.7 asks).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=497/);
+  // 498: ?part= deep link (moved by the session).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=498/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

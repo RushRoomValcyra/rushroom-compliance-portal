@@ -18292,13 +18292,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     for (const u of Array.isArray(r.unmatched_rules) ? r.unmatched_rules : []) if (u && isPair(u)) add(u);
     return out;
   }
+  // One field of an override the engine reports alone (step 8, `field`).
+  const DR_FIELD_WORDS = { side: "side", tol: "tolerance", from: "from", name: "name" };
   // A set tolerance that prints nowhere on this drawing (DRAWING_CONTROLS §5
   // step 4: { at: null, kind, tolerance: true, reason }) is named by its words.
   const drUnmatchedWords = (u) => (u.pair
     ? `pair Ø${drNum(u.D)} c/c ${drNum(u.cc)}${u.reason ? ` — ${u.reason}` : ""}`
     : u.tolerance
       ? `${specCore()?.TOLERANCE_WORDS?.[u.kind] || u.kind || ""}${u.reason ? ` — ${u.reason}` : ""}`
-      : `${u.kind || ""} on ${drAtWords(u.at)}${u.reason ? ` — ${u.reason}` : ""}`.trim());
+      : `${u.kind || ""}${u.field ? ` ${DR_FIELD_WORDS[u.field] || u.field}` : ""} on ${drAtWords(u.at)}${u.reason ? ` — ${u.reason}` : ""}`.trim());
   /** The op Drop posts: remove_pair { D, cc } for a pair rule, remove_override for
    *  an override, remove_tolerance for a tolerance the drawing's own patch sets
    *  (one set on the type or the Base gets no Drop: that click could never succeed). */
@@ -18307,6 +18309,28 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     : u.tolerance
       ? (u.kind && patch?.tolerances && Object.prototype.hasOwnProperty.call(patch.tolerances, u.kind) ? { op: "remove_tolerance", kind: u.kind, reason: "" } : null)
       : (u.at && u.kind ? { op: "remove_override", at: u.at, kind: u.kind, reason: "" } : null));
+  /** The ops Drop posts. One entry per (kind, at) carries a pos_y `from` or a
+   *  c/c `tol` together with a `side` (DRAWING_CONTROLS §5 step 8). Where only
+   *  one field of such an entry did nothing, the engine names it (`field`:
+   *  side, tol or from; drawset.py override_inapplicable). Then Drop takes that
+   *  field away IN PLACE ({ at, kind, <field>: null }, core OVERRIDE_CLEAR_KEYS):
+   *  the entry keeps its row in overrides[], where the engine's later-row-wins
+   *  c/c tolerance would move with a remove + add, and nothing is re-added that
+   *  a drawing not composed would refuse. Only that field left: remove_override.
+   *  Without `field` the whole entry did nothing: the one op above. null: the
+   *  stored entry no longer carries the field, nothing to post (no Drop shown). */
+  const drUnmatchedDropOps = (u, patch) => {
+    const op = drUnmatchedDropOp(u, patch);
+    if (!op) return null;
+    if (op.op !== "remove_override" || !u.field) return [op];
+    const core = specCore();
+    const same = (a, b) => (core ? core.atEquals(a, b) : JSON.stringify(a) === JSON.stringify(b));
+    const o = (Array.isArray(patch?.overrides) ? patch.overrides : []).find((x) => x && x.kind === u.kind && same(x.at, u.at));
+    if (!o) return [op];
+    if (o[u.field] == null) return null;
+    const kept = Object.keys(o).filter((k) => k !== "at" && k !== "kind" && k !== u.field && o[k] != null);
+    return kept.length ? [{ op: "override_dimension", at: o.at, kind: o.kind, [u.field]: null, reason: "" }] : [op];
+  };
   /** Phase 8: from a drawing to Drawing Templates (its part type, a sandbox, a
    *  rule row). A drawing open in a modal closes first, by its own Close. */
   function drToTemplates(node, where) {
@@ -18333,11 +18357,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     const where = drAtWords(op.at);
     switch (op.op) {
       case "override_dimension": {
-        // A per-dimension datum (DRAWING_DIALOGUE §4.2): "pos_y from top edge on Ø5 at (41, 1319)".
-        if (op.from != null) return `${op.kind} from ${drEdgeWords(op.kind, op.from)} on ${where}`;
+        // Every field the entry carries (one entry per kind and address merges
+        // them): a per-dimension datum (DRAWING_DIALOGUE §4.2) "pos_y from top
+        // edge", a tolerance, a name, and the side of the sheet (step 8).
+        const cleared = ["from", "tol", "name", "side"].filter((k) => op[k] === null);
+        if (cleared.length) return `${op.kind} ${cleared.map((k) => DR_FIELD_WORDS[k] || k).join(" · ")} removed on ${where}`;
         const parts = [];
+        if (op.from != null) parts.push(`${op.kind} from ${drEdgeWords(op.kind, op.from)}`);
         if (op.tol != null) parts.push(`${op.kind} tol ${op.tol}`);
         if (op.name != null) parts.push(`${op.kind === "dia" ? "name" : "named"} ${op.name}`);
+        if (op.side != null) parts.push(`${op.kind} on the ${op.side} side`);
         return `${parts.join(" · ") || op.kind} on ${where}`;
       }
       case "set_sheet_plan": return `sheets from the ${op.face_order === "bottom_up" ? "bottom" : "top"}`;
@@ -18371,6 +18400,15 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
   }
 
+  /** A stored override entry as the op that puts it back: every field it
+   *  carries (tol, name, from, side, and any later one), never only some, so
+   *  × and Revert lose nothing (one entry per kind and address merges them). */
+  function drOverrideOp(o) {
+    const w = { op: "override_dimension", at: o.at, kind: o.kind };
+    for (const [k, v] of Object.entries(o || {})) if (k !== "at" && k !== "kind" && k !== "op" && k !== "reason" && v != null) w[k] = v;
+    return w;
+  }
+
   /** Patch (n): what the latest snapshot holds on top of the accepted one
    *  (DRAWINGS_TAB_UX §13.3). The server composes every new seq on the latest
    *  row whatever its status (portal-api applyDrawingSpecOps: basePatch =
@@ -18383,7 +18421,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
    *  merges override_dimension); a kind tolerance → the accepted value, absent
    *  when the accepted patch has none for that kind; an accepted override that
    *  is gone → that override again. Every other difference lists without ×. */
-  function drPendingLines(accepted, latest) {
+  function drPendingLines(accepted, latest, honesty) {
     const core = specCore();
     const acc = accepted && typeof accepted === "object" ? accepted : {};
     const cur = latest && typeof latest === "object" ? latest : {};
@@ -18398,18 +18436,27 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       lines.push({ op, text: drOpWords(op), remove: [withReason(accTol[kind] != null ? { op: "set_tolerance", kind, tol: accTol[kind] } : { op: "remove_tolerance", kind })] });
     }
     const accOv = Array.isArray(acc.overrides) ? acc.overrides : [], curOv = Array.isArray(cur.overrides) ? cur.overrides : [];
-    const ovOp = (o) => { const w = { op: "override_dimension", at: o.at, kind: o.kind }; if (o.tol != null) w.tol = o.tol; if (o.name != null) w.name = o.name; if (o.from != null) w.from = o.from; return w; };
+    // The op that puts an entry back carries only what still draws here: on a
+    // drawing known not composed a pos_y's side, a pos or cc tol and a side alone
+    // are refused as new ops (core drawableOverride), and with them the datum would be lost.
+    const ovOp = (o) => { const d = core?.drawableOverride ? core.drawableOverride(o, honesty || {}) : o; return d ? drOverrideOp(d) : null; };
     for (const o of curOv) {
       const was = accOv.find((x) => x.kind === o.kind && sameAt(x.at, o.at));
       if (was && same(was, o)) continue;
-      const op = ovOp(o);
+      const op = drOverrideOp(o);
       const rm = withReason({ op: "remove_override", at: o.at, kind: o.kind });
-      lines.push({ op, text: drOpWords(op), remove: was ? [rm, withReason(ovOp(was))] : [rm] });
+      const back = was ? ovOp(was) : null;
+      // Back in place: the accepted fields merge onto the entry, then what it has
+      // and they lack is cleared ({ <field>: null }); remove + add would move the
+      // entry last in overrides[], and the engine's c/c tolerance is the later row's.
+      const extra = back ? ["tol", "name", "from", "side"].filter((k) => o[k] != null && back[k] == null) : [];
+      const clear = extra.length ? [withReason({ op: "override_dimension", at: o.at, kind: o.kind, ...Object.fromEntries(extra.map((k) => [k, null])) })] : [];
+      lines.push({ op, text: drOpWords(op), remove: back ? [withReason(back), ...clear] : [rm] });
     }
     for (const was of accOv) {
       if (curOv.some((x) => x.kind === was.kind && sameAt(x.at, was.at))) continue;
       const op = { op: "remove_override", at: was.at, kind: was.kind };
-      lines.push({ op, text: `remove ${was.kind}${was.tol != null ? " tol" : was.name != null ? " name" : was.from != null ? " datum" : ""} on ${drAtWords(was.at)}`, remove: [withReason(ovOp(was))] });
+      lines.push({ op, text: `remove ${was.kind}${was.tol != null ? " tol" : was.name != null ? " name" : was.from != null ? " datum" : was.side != null ? " side" : ""} on ${drAtWords(was.at)}`, remove: ovOp(was) ? [withReason(ovOp(was))] : null });
     }
     // Everything else the vocabulary can say (hole rules, pairs, CTQ, datums,
     // edge names and bands): in words, no ×.
@@ -18425,18 +18472,19 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
    *  they change; a carry row has none. */
   function drHistoryWords(row) {
     const ops = Array.isArray(row.operations) ? row.operations : [];
-    const n = { tolerance: 0, name: 0, datum: 0, removal: 0, promoted: 0, other: 0 };
+    const n = { tolerance: 0, name: 0, datum: 0, side: 0, removal: 0, promoted: 0, other: 0 };
     for (const op of ops) {
       if (!op) continue;
       if (op.promoted_to) n.promoted++;
       if (op.op === "set_tolerance" || (op.op === "override_dimension" && op.tol != null)) n.tolerance++;
       else if ((op.op === "override_dimension" && op.name != null) || op.op === "name_edge") n.name++;
       else if ((op.op === "override_dimension" && op.from != null) || op.op === "set_datum" || op.op === "set_from_top_rule") n.datum++;
-      else if (/^remove_/.test(String(op.op))) n.removal++;
+      else if (op.op === "override_dimension" && op.side != null) n.side++;
+      else if (/^remove_/.test(String(op.op)) || (op.op === "override_dimension" && ["tol", "name", "from", "side"].some((k) => op[k] === null))) n.removal++;
       else n.other++;
     }
     const w = (c, s, p) => (c ? `${c} ${c === 1 ? s : p}` : null);
-    return [w(n.tolerance, "tolerance", "tolerances"), w(n.name, "name", "names"), w(n.datum, "datum", "datums"), w(n.removal, "removal", "removals"), w(n.other, "op", "ops"),
+    return [w(n.tolerance, "tolerance", "tolerances"), w(n.name, "name", "names"), w(n.datum, "datum", "datums"), w(n.side, "side", "sides"), w(n.removal, "removal", "removals"), w(n.other, "op", "ops"),
       n.promoted ? `${n.promoted} promoted` : null].filter(Boolean).join(" · ");
   }
   const DR_PATCH_TONE = { proposed: "#64748b", candidate: "#0369a1", accepted: "#15803d", discarded: "#b45309", failed: "#b91c1c" };
@@ -18483,11 +18531,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const prev = ovA.find((x) => core.atEquals(x.at, o.at) && x.kind === o.kind);
       if (prev && ovKey(prev) === ovKey(o) && same(prev, o)) continue;
       if (prev) op({ op: "remove_override", at: o.at, kind: o.kind });
-      const w = { op: "override_dimension", at: o.at, kind: o.kind };
-      if (o.tol != null) w.tol = o.tol;
-      if (o.name != null) w.name = o.name;
-      if (o.from != null) w.from = o.from;
-      op(w);
+      op(drOverrideOp(o));
     }
     // hole rules by (D, axis, only_at)
     const fA = Array.isArray(a.features) ? a.features : [], fB = Array.isArray(b.features) ? b.features : [];
@@ -18539,8 +18583,19 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
    *  new name_edge, so the revert skips it — the reverted sheet equals the
    *  target's. `honesty` is getDrawingSpec's; unknown composition skips nothing. */
   function drRevertHere(r, honesty) {
-    if (!r || !Array.isArray(r.ops) || !(honesty && honesty.composed === true)) return r;
-    return { ...r, ops: r.ops.filter((o) => o.op !== "name_edge") };
+    if (!r || !Array.isArray(r.ops) || !honesty) return r;
+    if (honesty.composed === true) return { ...r, ops: r.ops.filter((o) => o.op !== "name_edge") };
+    // Known NOT composed (step 8, §6 Q15): a re-added override carries only what
+    // still draws, so a pos_y's datum survives the refused side (core drawableOverride).
+    const core = specCore();
+    if (honesty.composed !== false || !core?.drawableOverride) return r;
+    const ops = [];
+    for (const o of r.ops) {
+      if (o.op !== "override_dimension") { ops.push(o); continue; }
+      const d = core.drawableOverride(o, honesty);
+      if (d) ops.push(d);
+    }
+    return { ...r, ops };
   }
 
   /** A JSON sidecar at a signed url, or null. */
@@ -18793,7 +18848,16 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       for (const tr of rowEls) tr.classList.toggle("is-touched", state.touched.has(drTouchKey(tr.__row)));
       if (state.sheets) state.sheets.setTouched(touchedIds(dims));
     };
-    const isOverrideRow = (r) => core.OVERRIDE_KINDS.includes(r.kind) && !!r.at && typeof r.at === "object";
+    // pos and cc are override kinds of a hole's positions (step 8): their rows open the From and c/c forms below.
+    const isOverrideRow = (r) => core.OVERRIDE_KINDS.includes(r.kind) && r.kind !== "pos" && r.kind !== "cc" && !!r.at && typeof r.at === "object";
+    // DRAWING_CONTROLS §5 step 8: one hole's position tolerance (kind pos), a
+    // c/c's tolerance and the side of the sheet a height row or a c/c stands on
+    // draw only on a drawing known to be composed; not composed or unknown, the
+    // forms stay as they were.
+    const composedNow = () => state.honesty?.composed === true;
+    // The live head's override entry of one kind on one hole (its stored tol and side fill the form).
+    const ovNow = (kind, at) => (((headPatch() || {}).overrides) || []).find((o) => o && o.kind === kind && core.atEquals(o.at, at)) || null;
+    const isCcRow = (r) => r.kind === "cc" && !!r.at && typeof r.at === "object" && r.at.type === "hole" && composedNow();
     // A position row on a hole takes a per-dimension DATUM (DRAWING_DIALOGUE
     // §4.2): "From" picks the edge; drawset prints the far edge as pos_y_top /
     // pos_x_far, so the row's kind maps back to the op's kind. Through the
@@ -18817,10 +18881,11 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // A kind in neither list opens nothing. A relation row ("through",
     // "into the Ø2") prints no number, so no tolerance can sit on it: drawset
     // marks it `relation` in the sidecar and it opens nothing either.
-    const canOpen = (r) => editable && !r.relation && (isOverrideRow(r) || isPosRow(r) || !!drToleranceKindFor(r));
+    const canOpen = (r) => editable && !r.relation && (isOverrideRow(r) || isPosRow(r) || isCcRow(r) || !!drToleranceKindFor(r));
     // `prefill` ({ tol, name, error }) brings a form back after a 409 repaint.
     function openForm(tr, r, prefill) {
       if (isPosRow(r)) return openFromForm(tr, r, prefill);
+      if (isCcRow(r)) return openCcForm(tr, r, prefill);
       const isOverride = isOverrideRow(r);
       const tolKind = isOverride ? null : drToleranceKindFor(r);
       const cell = el("td", { colspan: 6 });
@@ -18860,7 +18925,20 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       tr.after(formTr); tr.classList.add("is-open"); openRow = { tr, formTr };
       const first = cell.querySelector("input"); if (first) first.focus();
     }
-    // The one-row form of a position row: From [edge] · Apply · Cancel.
+    // The Side choice of a height row or a c/c (step 8): Left | Right of the
+    // sheet as printed, the stored one selected; none stored, a blank first.
+    // Only on a face sheet, where the stacks stand, and only for a hole drilled
+    // into the face (axis Z): a hole in an edge prints its height in its
+    // callout, in no stack, so the engine refuses its side (no side stack).
+    const sideSelect = (r, now) => (String(r.view || "").startsWith("face") && r.at?.type === "hole" && String(r.at.axis || "").toUpperCase() === "Z"
+      ? el("select", { class: "up-text", "aria-label": "Side" }, [
+        now ? null : el("option", { value: "", selected: "selected" }, "—"),
+        ...core.SHEET_SIDES.map((v) => el("option", { value: v, selected: v === now ? "selected" : null }, v === "left" ? "Left" : "Right")),
+      ].filter(Boolean))
+      : null);
+    // The one-row form of a position row: From [edge] · Apply · Cancel; on a
+    // composed drawing also Tolerance (the hole's, kind pos: every position row
+    // of the hole) and, on a height row, Side.
     function openFromForm(tr, r, prefill) {
       const kind = POS_FORM[r.kind];
       const face = kind === "pos_t";
@@ -18870,28 +18948,102 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       const sides = face ? ["inside", "outside"] : ["min", "max"];
       const now = face ? (r.kind === "pos_t_far" ? "outside" : "inside")
         : (r.kind === "pos_x_far" || r.kind === "pos_y_top") ? (datumSide(axis) === "min" ? "max" : "min") : datumSide(axis);
+      const composed = composedNow();
+      const tolNow = composed ? (ovNow("pos", r.at)?.tol ?? "") : "";
+      const sideNow = composed && kind === "pos_y" ? (ovNow("pos_y", r.at)?.side ?? "") : "";
       const cell = el("td", { colspan: 6 });
       const formTr = el("tr", { class: "dr-dim-form" }, cell);
       const msg = el("div", { class: "dr-refused", style: "display:none" });
       const from = el("select", { class: "up-text", "aria-label": "From" }, sides.map((side) => el("option", { value: side, selected: side === now ? "selected" : null }, word(side))));
+      from.value = now;
+      const tol = composed ? el("input", { class: "up-text", type: "text", "aria-label": "Tolerance", value: tolNow }) : null;
+      const side = composed && kind === "pos_y" ? sideSelect(r, sideNow) : null;
+      if (side) side.value = sideNow;
       const apply = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: true }, "Apply");
       const cancel = el("button", { class: "btn btn-xs", type: "button", onclick: closeForm }, "Cancel");
-      const sync = () => { apply.disabled = from.value === now; };
+      const tolNew = () => (tol && tol.value.trim() && tol.value.trim() !== tolNow ? tol.value.trim() : null);
+      const sideNew = () => (side && side.value && side.value !== sideNow ? side.value : null);
+      const sync = () => { apply.disabled = from.value === now && !tolNew() && !sideNew(); };
       from.onchange = sync;
+      if (tol) tol.oninput = sync;
+      if (side) side.onchange = sync;
       const submit = async () => {
         if (apply.disabled) return;
-        const op = { op: "override_dimension", at: r.at, kind, from: from.value, reason: "" };
-        if (await drBusy(apply, () => postOps([op], msg, { key: drDimKey(r), from: from.value }))) closeForm(); else sync();
+        const ops = [];
+        if (from.value !== now || sideNew()) {
+          const op = { op: "override_dimension", at: r.at, kind, reason: "" };
+          if (from.value !== now) op.from = from.value;
+          if (sideNew()) op.side = sideNew();
+          ops.push(op);
+        }
+        if (tolNew()) ops.push({ op: "override_dimension", at: r.at, kind: "pos", tol: tolNew(), reason: "" });
+        if (await drBusy(apply, () => postOps(ops, msg, { key: drDimKey(r), from: from.value, tol: tol ? tol.value : "", side: side ? side.value : "" }))) closeForm(); else sync();
       };
       apply.onclick = submit;
-      from.onkeydown = (e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") closeForm(); };
+      const onKey = (e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") closeForm(); };
+      from.onkeydown = onKey; if (tol) tol.onkeydown = onKey; if (side) side.onkeydown = onKey;
       const field = (text, input) => el("label", { class: "form-row" }, [el("span", { class: "form-label" }, text), input]);
       // Phase 8: the rule behind the row, from the sidecar's level and rule ("from the bottom edge · Pin pairs, front · type").
       const behind = core && core.ruleBehindRow ? core.ruleBehindRow(r, spec?.rule_names || {}) : null;
-      setChildren(cell, behind ? el("span", { class: "muted" }, behind) : null, el("div", { class: "dr-row" }, [field("From", from), apply, cancel]), msg);
-      if (prefill) { if (prefill.from) from.value = prefill.from; sync(); if (prefill.error) setMsg(msg, prefill.error, "error"); }
+      setChildren(cell, behind ? el("span", { class: "muted" }, behind) : null, el("div", { class: "dr-row" }, [
+        field("From", from), tol ? field("Tolerance", tol) : null, side ? field("Side", side) : null, apply, cancel,
+      ].filter(Boolean)), msg);
+      if (prefill) {
+        if (prefill.from) from.value = prefill.from;
+        if (tol && prefill.tol != null) tol.value = prefill.tol;
+        if (side && prefill.side) side.value = prefill.side;
+        sync(); if (prefill.error) setMsg(msg, prefill.error, "error");
+      }
       tr.after(formTr); tr.classList.add("is-open"); openRow = { tr, formTr };
       from.focus();
+    }
+    // The one-row form of a c/c row on a composed drawing (step 8): Tolerance
+    // (the pair's, kind cc) · Side (the pair's stack, on a face sheet) · Apply · Cancel.
+    // The pair's c/c entry is stored on EITHER hole (§6 Q14): this row's hole
+    // first, then its partner's (a row whose feature is the partner), so a tol
+    // or side stored on the partner fills the form and is overwritten in place,
+    // never answered by a second entry the engine would call a conflict.
+    const ccPairAts = (r) => [r.at, ...(r.partner == null ? [] : (dims || [])
+      .filter((d) => d && d.feature === r.partner && d.at && typeof d.at === "object" && d.at.type === "hole").map((d) => d.at))];
+    function openCcForm(tr, r, prefill) {
+      const was = ccPairAts(r).map((at) => ovNow("cc", at)).find(Boolean) || null;
+      const atOp = was ? was.at : r.at;
+      const tolNow = was?.tol ?? "", sideNow = was?.side ?? "";
+      const cell = el("td", { colspan: 6 });
+      const formTr = el("tr", { class: "dr-dim-form" }, cell);
+      const msg = el("div", { class: "dr-refused", style: "display:none" });
+      const tol = el("input", { class: "up-text", type: "text", "aria-label": "Tolerance", value: tolNow });
+      const side = sideSelect(r, sideNow);
+      if (side) side.value = sideNow;
+      const apply = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: true }, "Apply");
+      const cancel = el("button", { class: "btn btn-xs", type: "button", onclick: closeForm }, "Cancel");
+      const tolNew = () => (tol.value.trim() && tol.value.trim() !== tolNow ? tol.value.trim() : null);
+      const sideNew = () => (side && side.value && side.value !== sideNow ? side.value : null);
+      const sync = () => { apply.disabled = !tolNew() && !sideNew(); };
+      tol.oninput = sync;
+      if (side) side.onchange = sync;
+      const submit = async () => {
+        if (apply.disabled) return;
+        const op = { op: "override_dimension", at: atOp, kind: "cc", reason: "" };
+        if (tolNew()) op.tol = tolNew();
+        if (sideNew()) op.side = sideNew();
+        if (await drBusy(apply, () => postOps([op], msg, { key: drDimKey(r), tol: tol.value, side: side ? side.value : "" }))) closeForm(); else sync();
+      };
+      apply.onclick = submit;
+      const onKey = (e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") closeForm(); };
+      tol.onkeydown = onKey; if (side) side.onkeydown = onKey;
+      const field = (text, input) => el("label", { class: "form-row" }, [el("span", { class: "form-label" }, text), input]);
+      const behind = core && core.ruleBehindRow ? core.ruleBehindRow(r, spec?.rule_names || {}) : null;
+      setChildren(cell, behind ? el("span", { class: "muted" }, behind) : null, el("div", { class: "dr-row" }, [
+        field("Tolerance", tol), side ? field("Side", side) : null, apply, cancel,
+      ].filter(Boolean)), msg);
+      if (prefill) {
+        if (prefill.tol != null) tol.value = prefill.tol;
+        if (side && prefill.side) side.value = prefill.side;
+        sync(); if (prefill.error) setMsg(msg, prefill.error, "error");
+      }
+      tr.after(formTr); tr.classList.add("is-open"); openRow = { tr, formTr };
+      tol.focus();
     }
     const dimsNodes = [el("h4", { class: "drawing-rail-h" }, `Dimensions (${dims.length})`)];
     // Without a dimension list the Ask slot still carries the chip and Threads (n) (§5.4).
@@ -19575,14 +19727,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     // strip, each line with the same Drop. A pair rule that met no two holes
     // drops with remove_pair { D, cc }.
     const dropUnmatched = async (u, btn, errNode) => {
-      const op = drUnmatchedDropOp(u, headPatch());
-      if (!op) return;
-      if (!(await drBusy(btn, () => postOps([op], errNode)))) btn.disabled = false;
+      const ops = drUnmatchedDropOps(u, headPatch());
+      if (!ops) return;
+      if (!(await drBusy(btn, () => postOps(ops, errNode)))) btn.disabled = false;
       else btn.closest(".dr-patch-line")?.remove();
     };
     const unmatchedLine = (u, errNode) => el("div", { class: "dr-patch-line" }, [
       el("span", { class: "is-warn" }, drUnmatchedWords(u)),
-      editable && drUnmatchedDropOp(u, headPatch()) && (!u.pair || drPatchHasPair(headPatch(), u))
+      editable && drUnmatchedDropOps(u, headPatch()) && (!u.pair || drPatchHasPair(headPatch(), u))
         ? el("button", { class: "btn btn-xs", type: "button", onclick: (e) => dropUnmatched(u, e.currentTarget, errNode) }, "Drop")
         : null,
     ].filter(Boolean));
@@ -19645,7 +19797,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     function paintPatch() {
       if (!dims.length) { setChildren(patchSlot); return; }
       // Pending = the live head above the accepted row; a discarded or failed tail lists nothing.
-      const lines = headSeq() > acceptedSeq() && headPatch() ? drPendingLines(acceptedPatch(), headPatch()) : [];
+      const lines = headSeq() > acceptedSeq() && headPatch() ? drPendingLines(acceptedPatch(), headPatch(), state.honesty) : [];
       let renderBtn = null;
       if (editable) {
         renderBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: true, onclick: () => startIterate(renderBtn, patchErr) }, "Render");
@@ -19959,7 +20111,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         setMsg(promptInput ? promptMsg : patchErr, again.error, "error");
       }
       const tr = "ask" in again ? null : again.form ? rowEls.find((x) => drDimKey(x.__row) === again.form.key) : null;
-      if (tr && canOpen(tr.__row)) openForm(tr, tr.__row, { tol: again.form.tol, name: again.form.name, from: again.form.from, error: again.error });
+      if (tr && canOpen(tr.__row)) openForm(tr, tr.__row, { tol: again.form.tol, name: again.form.name, from: again.form.from, side: again.form.side, error: again.error });
       else if (!("ask" in again)) setMsg(patchErr, again.error, "error");
     }
     return {

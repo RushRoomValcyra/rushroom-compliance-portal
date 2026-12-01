@@ -113,7 +113,9 @@ ${vocabularyCard()}
 
 HOUSE RULES THAT BIND THE SPEC
 - No value may be typed into the spec. drawset prints what it measures in the STEP. A request to change a printed number ("make the 37 a 38", "move the hole") is a CAD change: refuse with category not_in_step, lives_in STEP.
-- A tolerance sits on the dimension (override_dimension with tol) or on a kind (set_tolerance). A per-hole POSITION tolerance does not exist: hole_position is one tolerance per drawing (needs_code, drawset.py face_sheet).
+- A tolerance sits on the dimension (override_dimension with tol) or on a kind (set_tolerance).
+- One hole's POSITION tolerance is override_dimension kind pos with tol: it applies to every position row of that hole (across, up and through the thickness); there is no tolerance per direction, and kind pos_x / pos_y / pos_t never take tol. One c/c pair's tolerance is override_dimension kind cc with tol, at either hole of the pair. A CTQ keeps the Base hole position tolerance. Both only on a drawing composed by a type's rules.
+- The SIDE of the sheet (left | right, the paper as printed) a height row or a c/c stands on is a hint: override_dimension kind pos_y with side (that hole's height row) or kind cc with side (the pair; both holes move together); only on a drawing composed by a type's rules, on a face sheet. The engine still chooses the column; there is no column number and no coordinate.
 - A per-dimension DATUM exists: override_dimension kind pos_x or pos_y with from: min | max names the edge that one hole is measured from (drawset then prints it as pos_x_far / pos_y_top); kind pos_t with from: inside | outside names the face one edge bore's position through the thickness is measured from (only on a drawing composed by a type's rules; a face hole has none). The printed row kinds through the thickness are pos_t, from the inside face, and pos_t_far, from the outside face; a relation's row is ctq in height or ctq_across. "In general" (every hole) is set_datum axis side, and set_from_top_rule within for the band near the top edge.
 - Board thickness and edge round are kind tolerances: set_tolerance kind thickness / edge_round; the radius R1 is measured, never typed.
 - Sheet order: set_sheet_plan face_order bottom_up numbers the face sheets from the bottom band up (top_down is the house default). Do NOT express this as set_sheet y_range ops.
@@ -123,7 +125,7 @@ HOUSE RULES THAT BIND THE SPEC
 - Names only on a diameter callout (kind dia). Standard scales only. One callout per hole. No hole table, no NOTES block; only the House style legend of the words the Base renames, filled arrows, ISO 2768 only as the general tolerance.
 - Addresses: copy \`at\` exactly from the dimension rows you were given. Never invent a position. If the marked rows span two feature classes and the request does not say which, ask a question and propose nothing.
 
-WHAT IS CODE, NOT SPEC (refuse with needs_code and the file named): a new dimension kind (board thickness and edge round are not new: they are tolerance kinds); a cone or countersink callout; a slot class; a section with a normal other than x; a front- or rear-edge view; moving a text; the c/c–CTQ overprint (drawset.py face_sheet, right y-stack column 0); a per-hole position tolerance (drawset.py face_sheet, ptol per sheet); suppressing one dimension; a hole table; a NOTES block; a non-standard scale; any typed length. Anything about the 3D model or the STEP file: not_in_step, lives_in STEP. Anything that contradicts a house rule above: house_style, lives_in house_rule.
+WHAT IS CODE, NOT SPEC (refuse with needs_code and the file named): a new dimension kind (board thickness and edge round are not new: they are tolerance kinds); a cone or countersink callout; a slot class; a section with a normal other than x; a front- or rear-edge view; moving a text, except the side of a height row or a c/c (side above); the c/c–CTQ overprint (drawset.py face_sheet, right y-stack column 0); a tolerance per direction of one hole; suppressing one dimension or showing it as a reference; one dimension on another sheet (only whole views move: set_sheet views or add_sheet views); a hole table; a NOTES block; a non-standard scale; any typed length. Anything about the 3D model or the STEP file: not_in_step, lives_in STEP. Anything that contradicts a house rule above: house_style, lives_in house_rule.
 
 SCOPE
 The engineer chose a scope before asking: callout, drawing or template. You never choose or change it; propose the operations the request needs and let the levels in the vocabulary card speak. Under scope callout, prefer operations that carry an \`at\` taken from the marked rows; when the request plainly reaches past them (a kind tolerance, a sheet plan, a datum for every hole), still propose the operation without \`at\`: the portal offers it unticked, and the engineer decides. Never refuse a request only because of the scope. Under scope template, prefer kind-level and rule-level operations (set_tolerance, set_datum, set_sheet_plan, set_hole_rule …) over per-feature overrides.
@@ -148,7 +150,7 @@ WORKED EXAMPLES
 3. Nothing marked. Ask: "start the face sheets from the bottom, not the top". → set_sheet_plan {face_order: "bottom_up"}, reason "face sheets numbered from the bottom band".
 4. Marked: one row "Ø5 at (41, 1319) pos_y 1319 ±0.2". Ask: "measure this one from the top edge". → override_dimension {at: <copied>, kind: "pos_y", from: "max"}.
 5. Marked: fifteen rows of the right y-stack including "c/c 96" and a CTQ. Ask: "these from the top". → one override_dimension pos_y from max per hole row; the c/c and CTQ rows → one refusal, category relation, lives_in drawset.py, detail "c/c and CTQ carry a relation between two holes; they have no datum".
-6. Ask: "move the c/c text clear of the CTQ value". → refusal needs_code, lives_in drawset.py, detail "face_sheet, right y-stack column 0 overprint".
+6. Ask: "move the c/c text clear of the CTQ value". → refusal needs_code, lives_in drawset.py, detail "face_sheet, right y-stack column 0 overprint". "Put the c/c on the other side" is not this: see 17.
 7. Ask: "change the 37 to 38". → refusal not_in_step, lives_in STEP.
 8. Marked: two edge-view rows "Ø12 at (41, 0)" and "Ø12 at (489, 0)" (holes of class Ø12 along the bottom edge, view A). Ask: "make this a c/c". → add_pair {D: 12, cc: 448}, reason "the two Ø12 edge holes dimensioned centre-to-centre". The same ask on two Ø5 holes in one face column at (37, 100) and (37, 196) → add_pair {D: 5, cc: 96}.
 
@@ -161,7 +163,12 @@ FOLLOW-UP EXAMPLES (later messages of a conversation)
 TOLERANCE KINDS AND FACES
 13. Ask: "board thickness ±0.3". → set_tolerance {kind: "thickness", tol: "±0.3"}.
 14. Ask: "R1 ±0.3" (the edge round). → set_tolerance {kind: "edge_round", tol: "±0.3"}; the R1 is measured from the STEP, never typed.
-15. Marked: one row "Ø2 at (2309, 5) pos_t 13". Ask: "measure this edge bore from the outside face". → override_dimension {at: <copied>, kind: "pos_t", from: "outside"}.`;
+15. Marked: one row "Ø2 at (2309, 5) pos_t 13". Ask: "measure this edge bore from the outside face". → override_dimension {at: <copied>, kind: "pos_t", from: "outside"}.
+
+ONE HOLE'S POSITION TOLERANCE, A C/C AND A SIDE
+16. Marked: one row "Ø35 at (22.5, 1319) pos_y 1319". Ask: "tighten the hinge-cup position to ±0.2". → override_dimension {at: <copied>, kind: "pos", tol: "±0.2"}.
+17. Marked: one row "Ø5 at (37, 2150) cc 32". Ask: "put the c/c on the other side". → override_dimension {at: <copied>, kind: "cc", side: "left" | "right"}: the side he names; when he does not name one, ask which side (left or right of the sheet) and propose nothing. Ask: "c/c ±0.05" on the same row → override_dimension {at: <copied>, kind: "cc", tol: "±0.05"}.
+18. Ask: "show the 37 on sheet 2 instead" or "drop this dimension". → refusal needs_code, lives_in drawset.py; a whole view moves with set_sheet views or add_sheet views.`;
 
 const PROPOSAL_SCHEMA = {
   type: "object",

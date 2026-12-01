@@ -39,12 +39,22 @@ export const TOLERANCE_KINDS = [
   // round (R measured from the STEP; the tolerance only). No default (§6 Q3).
   "thickness", "edge_round",
 ];
-/** Per-dimension override kinds that take a tolerance or a name. No per-hole
- *  position TOLERANCE (§4.3: ptol is per face sheet). */
-export const OVERRIDE_KINDS = ["dia", "depth", "groove_width", "groove_depth", "pocket_depth"];
+/** Per-dimension override kinds that take a tolerance or a name, and two that
+ *  speak for one hole's positions (DRAWING_CONTROLS §5 step 8, §6 Q13-Q16):
+ *    pos  one hole's position TOLERANCE, on every position row of that hole
+ *         (across, up and through the thickness; a rule's measure.tol.pos);
+ *    cc   one c/c pair's tolerance (tol) and the side of the sheet its stack
+ *         stands on (side), given on either hole of the pair.
+ *  Both draw only on a drawing composed by a type's rules (contextRefusal). */
+export const OVERRIDE_KINDS = ["dia", "depth", "groove_width", "groove_depth", "pocket_depth", "pos", "cc"];
+/** The side of the SHEET (the paper as printed, after the hand) a height row's
+ *  stack or a c/c stands on (step 8, §6 Q16): a hint, never a coordinate. */
+export const SHEET_SIDES = ["left", "right"];
 /** Per-dimension DATUM kinds (docs/DRAWING_DIALOGUE.md §4.2): `from` names the
  *  edge one hole's position is measured from; drawset prints the row as
- *  pos_y_top / pos_x_far when that edge is not the datum. No tol, no name.
+ *  pos_y_top / pos_x_far when that edge is not the datum. No tol (a hole's
+ *  position tolerance is kind pos), no name. pos_y also takes `side` (the side
+ *  of the sheet that hole's height row stands on, step 8).
  *  pos_t (DRAWING_CONTROLS §5 step 4) takes a FACE (inside | outside), not a
  *  side: one edge bore's position through the thickness, on a composed drawing only.
  *  The row kinds drawset prints for a hole (ROW_KIND_WORDS below says each in
@@ -52,6 +62,13 @@ export const OVERRIDE_KINDS = ["dia", "depth", "groove_width", "groove_depth", "
  *  the thickness, from the inside / the outside face: drawing templates phase
  *  4), cc, dia, depth, ctq (a relation in height), ctq_across (a relation across). */
 export const POS_OVERRIDE_KINDS = ["pos_x", "pos_y", "pos_t"];
+/** The override fields an override_dimension may clear with null, in an op of
+ *  its own: { at, kind, side: null } takes the side away and keeps the entry
+ *  where it stands in overrides[] (remove + add would move it last, and the
+ *  engine picks a c/c tolerance by row order). Never stored: the handler deletes the key. */
+export const OVERRIDE_CLEAR_KEYS = ["tol", "name", "from", "side"];
+/** An override_dimension that only clears fields (a value null). */
+export const isOverrideClear = (o) => o !== null && typeof o === "object" && OVERRIDE_CLEAR_KEYS.some((k) => o[k] === null);
 export const FACE_ORDERS = ["top_down", "bottom_up"];
 /** Where a change lives (DRAWING_DIALOGUE §3): the engineer's choice on the prompt row. */
 export const LEVELS = ["callout", "drawing", "template"];
@@ -107,7 +124,7 @@ export const SPEC_VOCAB = Object.freeze({
   set_hole_rule:     { args: { D: "number", axis: HOLE_AXES, name: "text", dia_tol: "tol", depth_tol: "tol", only_at: "only_at" }, required: ["D", "axis"] },
   remove_hole_rule:  { args: { D: "number", axis: HOLE_AXES, only_at: "only_at" }, required: ["D", "axis"] },
   set_sheet_plan:    { args: { face_order: FACE_ORDERS }, required: ["face_order"] },
-  override_dimension:{ args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS], tol: "tol", name: "text", from: [...SIDES, ...FACES] }, required: ["at", "kind"] },
+  override_dimension:{ args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS], tol: "tol", name: "text", from: [...SIDES, ...FACES], side: SHEET_SIDES }, required: ["at", "kind"] },
   remove_override:   { args: { at: "at", kind: [...OVERRIDE_KINDS, ...POS_OVERRIDE_KINDS] }, required: ["at", "kind"] },
   add_pair:          { args: { D: "number", cc: "number", about: "about" }, required: ["D", "cc"] },
   remove_pair:       { args: { D: "number", cc: "number" }, required: ["D", "cc"] },
@@ -399,7 +416,20 @@ export const HONESTY_WORDS = Object.freeze({
   name_edge: "under the type's rules an edge is named by its word (front, rear, bottom, top); the name would not print",
   labels_composed: "under the type's rules a section's faces are named by their edge words; labels would not print",
   pos_t_not_composed: "this drawing is drawn without rules, so a position through the thickness is measured from the model's zero face; set Thickness from on the type's rule",
+  pos_tol_not_composed: "this drawing is drawn without rules, so a hole's position tolerance is the Base's hole position tolerance; set Position on the type's rule or Hole positions for all",
+  cc_tol_not_composed: "this drawing is drawn without rules, so a c/c prints no tolerance; a c/c tolerance applies on a drawing composed by a type's rules (set c/c on the type's rule)",
+  side_not_composed: "this drawing is drawn without rules, so the side a height row or a c/c stands on is the engine's; a side applies on a drawing composed by a type's rules",
 });
+/** Which HONESTY_WORDS a stored or new override_dimension meets on a drawing
+ *  known NOT to be composed (step 4 pos_t; step 8 pos tol, cc tol, side). null: none. */
+function notComposedWhy(o) {
+  if (!isObj(o) || isOverrideClear(o)) return null;
+  if (o.kind === "pos_t") return HONESTY_WORDS.pos_t_not_composed;
+  if (o.kind === "pos" && o.tol !== undefined) return HONESTY_WORDS.pos_tol_not_composed;
+  if (o.kind === "cc" && o.tol !== undefined) return HONESTY_WORDS.cc_tol_not_composed;
+  if (o.side !== undefined) return HONESTY_WORDS.side_not_composed;
+  return null;
+}
 const sectionKindCaptionWhy = (kind) => `a ${kind} view prints its own caption (SECTION and its scale); caption applies to edge and detail views`;
 const sectionCaptionWhy = (id) => `${id} is a section; a section prints its own caption (SECTION ${id} and its scale); caption applies to edge and detail views`;
 const doorSheetWhy = (kind) => `a ${kind} is a door sheet; a panel is drawn on overview and face sheets`;
@@ -441,6 +471,8 @@ export function validateOp(raw) {
   const ctx = { op: name, kind: raw.kind };
   for (const [k, type] of Object.entries(def.args)) {
     if (raw[k] === undefined) continue;
+    // override_dimension { at, kind, <field>: null } clears that field in place (see OVERRIDE_CLEAR_KEYS).
+    if (raw[k] === null && name === "override_dimension" && OVERRIDE_CLEAR_KEYS.includes(k)) { out[k] = null; continue; }
     const r = checkArg(k, type, raw[k], ctx);
     if (r) return { reason: `${name}: ${r}` };
     let v = clone(raw[k]);
@@ -452,29 +484,63 @@ export function validateOp(raw) {
   }
   // Cross-field rules
   switch (name) {
-    case "override_dimension":
+    case "override_dimension": {
+      const cleared = OVERRIDE_CLEAR_KEYS.filter((k) => out[k] === null);
+      if (cleared.length) {
+        if (OVERRIDE_CLEAR_KEYS.some((k) => out[k] !== undefined && out[k] !== null)) return { reason: "override_dimension: a field is cleared (null) in an op of its own; give no other field with it" };
+        for (const k of cleared) {
+          const ok = k === "side" ? (out.kind === "pos_y" || out.kind === "cc")
+            : k === "from" ? POS_OVERRIDE_KINDS.includes(out.kind)
+            : k === "name" ? out.kind === "dia"
+            : !POS_OVERRIDE_KINDS.includes(out.kind);
+          if (!ok) return { reason: `override_dimension: kind ${out.kind} has no ${k} to clear` };
+        }
+        break;
+      }
+      const POS_TOL_WORDS = "a hole's position tolerance is kind pos; it applies to every position row of that hole";
+      if (out.side !== undefined && out.kind !== "pos_y" && out.kind !== "cc") return { reason: "override_dimension: side applies to pos_y and cc only (the side of the sheet a height row or a c/c stands on)" };
       if (out.kind === "pos_t") {
         // A face per edge bore (DRAWING_CONTROLS §5 step 4): the words follow the hand.
         if (out.from === undefined || !FACES.includes(out.from)) return { reason: "override_dimension: kind pos_t takes from (inside or outside: the face the position through the thickness is measured from)" };
-        if (out.tol !== undefined || out.name !== undefined) return { reason: "override_dimension: kind pos_t takes from only; a per-hole position tolerance is code (face_sheet)" };
+        if (out.tol !== undefined) return { reason: `override_dimension: kind pos_t takes no tol; ${POS_TOL_WORDS}` };
+        if (out.name !== undefined) return { reason: "override_dimension: kind pos_t takes from only" };
         if (out.at.type !== "hole") return { reason: "override_dimension: kind pos_t needs a hole address" };
         if (out.at.axis === "Z") return { reason: "override_dimension: kind pos_t needs a hole drilled into an edge; a hole in a face has no position through the thickness" };
         break;
       }
       if (POS_OVERRIDE_KINDS.includes(out.kind)) {
-        // A datum per dimension, nothing else: the per-hole position TOLERANCE stays code (§9 decision 3).
-        if (out.from === undefined || !SIDES.includes(out.from)) return { reason: `override_dimension: kind ${out.kind} takes from (min or max: the edge the position is measured from)` };
-        if (out.tol !== undefined || out.name !== undefined) return { reason: `override_dimension: kind ${out.kind} takes from only; a per-hole position tolerance is code (face_sheet)` };
+        // A datum per dimension (DRAWING_DIALOGUE §4.2), and on pos_y the side of
+        // its height row (step 8). The tolerance is the hole's: kind pos.
+        const sideOk = out.kind === "pos_y";
+        if (out.tol !== undefined) return { reason: `override_dimension: kind ${out.kind} takes no tol; ${POS_TOL_WORDS}` };
+        if (out.name !== undefined) return { reason: `override_dimension: kind ${out.kind} takes ${sideOk ? "from or side" : "from"} only` };
+        if (out.from !== undefined && !SIDES.includes(out.from)) return { reason: `override_dimension: kind ${out.kind} takes from (min or max: the edge the position is measured from)` };
+        if (out.from === undefined && !(sideOk && out.side !== undefined)) return { reason: `override_dimension: kind ${out.kind} takes from (min or max: the edge the position is measured from)${sideOk ? " or side (left or right)" : ""}` };
         if (out.at.type !== "hole") return { reason: `override_dimension: kind ${out.kind} needs a hole address` };
         break;
       }
       if (out.from !== undefined) return { reason: "override_dimension: from applies to pos_x, pos_y and pos_t only" };
+      if (out.kind === "pos") {
+        // One hole's position tolerance (step 8, §6 Q13): every position row of the hole.
+        if (out.name !== undefined) return { reason: "override_dimension: kind pos takes tol only (one hole's position tolerance)" };
+        if (out.tol === undefined) return { reason: "override_dimension: kind pos takes tol (one hole's position tolerance)" };
+        if (out.at.type !== "hole") return { reason: "override_dimension: kind pos needs a hole address" };
+        break;
+      }
+      if (out.kind === "cc") {
+        // One c/c pair, keyed on either hole (step 8, §6 Q14, Q16).
+        if (out.name !== undefined) return { reason: "override_dimension: kind cc takes tol or side only (a c/c is a relation; it has no name)" };
+        if (out.tol === undefined && out.side === undefined) return { reason: "override_dimension: kind cc takes tol (the pair's c/c tolerance) or side (left or right), or both" };
+        if (out.at.type !== "hole") return { reason: "override_dimension: kind cc needs a hole address (either hole of the pair)" };
+        break;
+      }
       if (out.tol === undefined && out.name === undefined) return { reason: "override_dimension: give tol or name (or both)" };
       if (out.name !== undefined && out.kind !== "dia") return { reason: "override_dimension: name only with kind dia (the callout names the hole, not its depth)" };
       if ((out.kind === "groove_width" || out.kind === "groove_depth") && out.at.type !== "groove") return { reason: `override_dimension: kind ${out.kind} needs a groove address` };
       if (out.kind === "pocket_depth" && out.at.type !== "pocket") return { reason: "override_dimension: kind pocket_depth needs a pocket address" };
       if ((out.kind === "dia" || out.kind === "depth") && out.at.type !== "hole") return { reason: `override_dimension: kind ${out.kind} needs a hole address` };
       break;
+    }
     case "set_hole_rule":
       if (out.name === undefined && out.dia_tol === undefined && out.depth_tol === undefined) return { reason: "set_hole_rule: give name, dia_tol or depth_tol" };
       break;
@@ -565,8 +631,9 @@ export function contextRefusal(op, ctx) {
   const panel = ctx.panel === true, composed = ctx.composed === true;
   switch (op.op) {
     case "override_dimension":
-      // Known not composed only (null / unknown never refuses): the engine applies a pos_t on a composed drawing only.
-      if (op.kind === "pos_t" && ctx.composed === false) return refusal("override_dimension", HONESTY_WORDS.pos_t_not_composed, "scope", "portal");
+      // Known not composed only (null / unknown never refuses): the engine applies a
+      // pos_t (step 4), a pos or cc tolerance and a side (step 8, §6 Q15) on a composed drawing only.
+      if (ctx.composed === false) { const why = notComposedWhy(op); if (why) return refusal("override_dimension", why, "scope", "portal"); }
       return null;
     case "add_view":
       if (panel && op.kind === "detail") return refusal("add_view", HONESTY_WORDS.detail, "needs_code", "drawset.py");
@@ -603,6 +670,9 @@ export function inertOp(op, ctx) {
     }
   }
   if (op.op === "set_view" && op.caption !== undefined && SECTION_ID.test(String(op.id))) return sectionCaptionWhy(op.id);
+  // A pos_y { from, side } on a drawing not composed: its datum still draws (only
+  // the side does not, which inertInPatch keys as overrides[i].side), so the op is not inert.
+  if (op.op === "override_dimension") { const d = drawableOverride(op, ctx); if (d && d !== op) return null; }
   const cr = contextRefusal(op, ctx);
   if (cr) return cr.reason.replace(/^[a-z_]+: /, "");
   return null;
@@ -636,13 +706,28 @@ export function inertInPatch(patch, ctx) {
   }
   if (composed) for (const edge of Object.keys(isObj(patch.edge_names) ? patch.edge_names : {})) out.push({ key: `edge_names.${edge}`, why: HONESTY_WORDS.name_edge });
   if (c.composed === false) (Array.isArray(patch.overrides) ? patch.overrides : []).forEach((o, i) => {
-    if (isObj(o) && o.kind === "pos_t") out.push({ key: `overrides[${i}]`, why: HONESTY_WORDS.pos_t_not_composed });
+    const why = notComposedWhy(o);
+    // A side riding with a from (pos_y): only the side draws nothing; the datum still does.
+    if (why) out.push({ key: o.kind === "pos_y" && o.from !== undefined ? `overrides[${i}].side` : `overrides[${i}]`, why });
   });
   const sheets = isObj(patch.sheets) ? patch.sheets : {};
   if (panel) (Array.isArray(sheets.add) ? sheets.add : []).forEach((s, i) => {
     if (isObj(s) && DOOR_SHEET_KINDS.includes(s.kind)) out.push({ key: `sheets.add[${i}]`, why: doorSheetInertWhy(s.kind) });
   });
   return out;
+}
+
+/** A stored override as it still draws on THIS drawing: on a drawing known NOT
+ *  to be composed the parts notComposedWhy names draw nothing and a NEW op
+ *  carrying them is refused whole (contextRefusal, §6 Q15), so the op that puts
+ *  the entry back (× on a pending line, Revert) carries only what still draws.
+ *  A pos_y keeps its `from` without its `side`; a pos_t, a pos or cc tol and a
+ *  side alone give null (nothing to put back). Composed or unknown: unchanged. */
+export function drawableOverride(o, ctx) {
+  if (isOverrideClear(o)) return o;
+  if (!isObj(o) || !isObj(ctx) || ctx.composed !== false || !notComposedWhy(o)) return o;
+  if (o.kind === "pos_y" && o.from !== undefined) { const { side: _side, ...rest } = o; return rest; }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -712,6 +797,15 @@ export const OP_HANDLERS = Object.freeze({
   override_dimension(p, op) {
     const row = stripOp(op);
     const i = p.overrides.findIndex((r) => r.kind === op.kind && atEquals(r.at, op.at));
+    // A clear ({ <field>: null }) takes the field away IN PLACE: the entry keeps its
+    // index, so a later-row-wins pick (the engine's c/c tolerance) is unchanged. Nothing left: the entry goes.
+    if (isOverrideClear(op)) {
+      if (i < 0) return `no ${op.kind} override at ${canonicalJson(op.at)} in this patch`;
+      const next = { ...p.overrides[i] };
+      for (const k of OVERRIDE_CLEAR_KEYS) if (row[k] === null) delete next[k];
+      if (Object.keys(next).some((k) => k !== "at" && k !== "kind")) p.overrides[i] = next; else p.overrides.splice(i, 1);
+      return null;
+    }
     // The address that first registered the override stays the key; tol/name merge.
     if (i < 0) p.overrides.push(row); else p.overrides[i] = { ...p.overrides[i], ...row, at: p.overrides[i].at };
     return null;
@@ -1244,10 +1338,22 @@ function rowsForToleranceKind(kind, dims) {
   }
 }
 
+/** The row kinds an override kind reaches: a datum kind its POS_SWAP pair; kind
+ *  pos (one hole's position tolerance, step 8) every position row of the hole. */
+const OVERRIDE_ROW_KINDS = Object.freeze({ ...POS_SWAP, pos: ["pos", ...POS_SWAP.pos_x, ...POS_SWAP.pos_y, ...POS_SWAP.pos_t] });
+/** The c/c rows of the pair a hole is in: a cc row carries ONE hole's address
+ *  and names the other as its partner (a feature id), so the pair is found from
+ *  either hole (step 8, §6 Q14). */
+function ccRowsOf(at, dims) {
+  const ids = new Set(dims.filter((r) => isObj(r.at) && atEquals(r.at, at)).map((r) => r.feature));
+  return dims.filter((r) => r.kind === "cc" && (atEquals(r.at, at) || ids.has(r.feature) || (r.partner != null && ids.has(r.partner))));
+}
+
 function rowsForOp(op, dims) {
   switch (op.op) {
     case "override_dimension": case "remove_override": {
-      const kinds = POS_SWAP[op.kind] || [op.kind];
+      if (op.kind === "cc") return ccRowsOf(op.at, dims);
+      const kinds = OVERRIDE_ROW_KINDS[op.kind] || [op.kind];
       return dims.filter((r) => kinds.includes(r.kind) && atEquals(r.at, op.at));
     }
     case "set_sheet_plan":

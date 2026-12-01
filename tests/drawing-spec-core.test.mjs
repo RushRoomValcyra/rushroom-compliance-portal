@@ -98,8 +98,8 @@ test("validateOps: scales, override kinds, name only with dia, required args", (
   const reasons = v.rejected.map((x) => x.reason);
   assert.match(reasons[0], /scale must be one of 1, 2, 5, 10, 20/);
   assert.match(reasons[1], /scale/);
-  // A per-hole position TOLERANCE stays code (§9 decision 3); pos_x is a datum kind now and takes `from` only.
-  assert.match(reasons[2], /kind pos_x takes from/);
+  // A hole's position TOLERANCE is kind pos (DRAWING_CONTROLS §5 step 8, superseding §9 decision 3); pos_x is a datum kind and takes no tol.
+  assert.match(reasons[2], /^override_dimension: kind pos_x takes no tol; a hole's position tolerance is kind pos; it applies to every position row of that hole$/);
   assert.match(reasons[3], /name only with kind dia/);
   assert.match(reasons[4], /give tol or name/);
   assert.match(reasons[5], /groove address/);
@@ -382,7 +382,7 @@ test("static: every op in SPEC_VOCAB has a handler in applySpecOps and vice vers
     assert.ok(Array.isArray(def.required), `${op}.required`);
     for (const k of def.required) assert.ok(k in def.args, `${op}: required ${k} not in args`);
   }
-  assert.deepEqual(M.OVERRIDE_KINDS, ["dia", "depth", "groove_width", "groove_depth", "pocket_depth"]);
+  assert.deepEqual(M.OVERRIDE_KINDS, ["dia", "depth", "groove_width", "groove_depth", "pocket_depth", "pos", "cc"]);
   assert.deepEqual(M.SCALES, [1, 2, 5, 10, 20]);
   assert.deepEqual(M.VIEW_KINDS, ["edge", "section", "groove_section", "detail", "cup_section"]);
   assert.equal(M.SHEET_KINDS.length, 5);
@@ -658,7 +658,7 @@ test("step 4: override_dimension pos_t takes a face (inside | outside); pos_x / 
   assert.equal(why[0], "override_dimension: kind pos_t takes from (inside or outside: the face the position through the thickness is measured from)");
   assert.equal(why[1], why[0]);
   assert.equal(why[2], "override_dimension: kind pos_t needs a hole drilled into an edge; a hole in a face has no position through the thickness");
-  assert.match(why[3], /kind pos_t takes from only/);
+  assert.match(why[3], /kind pos_t takes no tol; a hole's position tolerance is kind pos/);
   assert.equal(why[4], "override_dimension: kind pos_x takes from (min or max: the edge the position is measured from)");
   assert.equal(why[5], "override_dimension: from applies to pos_x, pos_y and pos_t only");
   // upsert by (at, kind) and removal, like every override

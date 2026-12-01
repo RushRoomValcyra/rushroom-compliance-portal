@@ -1129,22 +1129,36 @@ function kindsARuleSets(measure, groove = false) {
   if (isObj(m.tol) && m.tol.depth) kinds.add("depth");
   return kinds;
 }
+/** The row kinds whose TOLERANCE a rule's measure sets apart from their datum
+ *  (DRAWING_CONTROLS §5 step 8): tol.pos every position row of the hole, tol.cc
+ *  its c/c. The sidecar says where such a tolerance came from in tol_level. */
+function tolKindsARuleSets(measure) {
+  const t = isObj(measure) && isObj(measure.tol) ? measure.tol : {};
+  const kinds = new Set();
+  if (t.pos) for (const k of ["pos", ...POS_SWAP.pos_x, ...POS_SWAP.pos_y, ...POS_SWAP.pos_t]) kinds.add(k);
+  if (t.cc) kinds.add("cc");
+  return kinds;
+}
 
 /** shadowedBy(afterRows, rules) → [{ rule_id, rule, at, kind, text }]: what the
  *  drawing keeps (§5.1 "kept by this drawing"). A row the drawing's own override
  *  set (level "drawing") on a hole a rule takes, of a kind that rule sets: the
- *  rule has no effect there. `rules` [{ id, name, taken: feature ids, measure,
+ *  rule has no effect there. A position or c/c row whose TOLERANCE the drawing
+ *  set (tol_level "drawing", step 8) is kept where the rule sets tol.pos / tol.cc. `rules` [{ id, name, taken: feature ids, measure,
  *  feature? ("groove": the engine's word for a groove rule) }]. */
 export function shadowedBy(afterRows, rules) {
   const out = [];
   const list = (Array.isArray(rules) ? rules : []).filter((r) => isObj(r) && Array.isArray(r.taken));
   for (const row of Array.isArray(afterRows) ? afterRows : []) {
-    if (!isObj(row) || row.level !== "drawing") continue;
+    if (!isObj(row) || (row.level !== "drawing" && row.tol_level !== "drawing")) continue;
     // The later rule wins a hole two rules take: it is the one the drawing stands in for.
     for (let i = list.length - 1; i >= 0; i--) {
       const r = list[i];
       const groove = r.feature === "groove" || isGrooveRule(r);
-      if (!r.taken.includes(row.feature) || !kindsARuleSets(r.measure, groove).has(row.kind)) continue;
+      if (!r.taken.includes(row.feature)) continue;
+      const byDatum = row.level === "drawing" && kindsARuleSets(r.measure, groove).has(row.kind);
+      const byTol = !groove && row.tol_level === "drawing" && tolKindsARuleSets(r.measure).has(row.kind);
+      if (!byDatum && !byTol) continue;
       const where = describeAt(row.at);
       const words = describeRowKind(row.kind, { composed: true });
       const value = row.text != null && String(row.text) !== "" ? String(row.text) : mm(Number(row.value));

@@ -679,6 +679,7 @@ test("the From form reads the rule behind the row (level, rule) above its select
     const core = window.PortalSpecCore;
     const spec = { rule_names: { r_lowerpair: "Lower pair" } };
     const edgeNames = () => ({}), datumSide = () => "min", closeForm = () => {}, drBusy = async () => true, postOps = async () => true, setMsg = () => {};
+    const composedNow = () => false, ovNow = () => null;
     let openRow = null;
     ${grab("openFromForm", "    ")}
     return openFromForm;
@@ -718,6 +719,7 @@ test("step 4: the From form of a row through the thickness offers Inside face | 
     const edgeNames = () => ({}), datumSide = () => "min", closeForm = () => {}, setMsg = () => {};
     const drBusy = async (btn, fn) => fn();
     const postOps = async (ops) => { posted.push(...ops); return true; };
+    const composedNow = () => false, ovNow = () => null;
     let openRow = null;
     ${grab("openFromForm", "    ")}
     return openFromForm;
@@ -821,7 +823,7 @@ test("Unmatched: a type rule that took nothing is named as a link to it on the t
     ${line("drAtWords")}
     const specCore = () => window.PortalSpecCore;
     const drUnmatchedWords = (u) => (u.pair ? "pair Ø" + u.D : (u.kind || "") + " — " + (u.reason || ""));
-    const drUnmatchedDropOp = (u) => (u.pair ? null : { op: "remove_override" });
+    const drUnmatchedDropOps = (u) => (u.pair ? null : [{ op: "remove_override" }]);
     const drPatchHasPair = () => false;
     const headPatch = () => null, dropUnmatched = () => {};
     const editable = true, dims = [{}];

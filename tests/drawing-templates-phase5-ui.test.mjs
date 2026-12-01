@@ -340,7 +340,7 @@ test("the drawing surface reads patch content from the live head; only parent_se
   assert.doesNotMatch(layer, /state\.latest\?\.patch|state\.latest\.patch/, "no patch content is read from the chain's tail");
   assert.match(layer, /const parentSeq = \(\) => \(state\.latest \? Number\(state\.latest\.seq\) \|\| 0 : 0\);/);
   assert.match(layer, /const proposed = \(\) => \(state\.head && state\.head\.status === "proposed" \? state\.head : null\);/, "Render is offered for the live proposed row");
-  assert.match(layer, /const lines = headSeq\(\) > acceptedSeq\(\) && headPatch\(\) \? drPendingLines\(acceptedPatch\(\), headPatch\(\)\) : \[\];/, "a dead tail lists nothing as pending");
+  assert.match(layer, /const lines = headSeq\(\) > acceptedSeq\(\) && headPatch\(\) \? drPendingLines\(acceptedPatch\(\), headPatch\(\), state\.honesty\) : \[\];/, "a dead tail lists nothing as pending");
   assert.match(layer, /state\.head = state\.latest;/, "after Apply the new row is both");
   assert.match(layer, /drRevertOps\(headPatch\(\), to\)/);
   assert.match(layer, /const isHead = state\.head && Number\(state\.head\.seq\) === seq;/);

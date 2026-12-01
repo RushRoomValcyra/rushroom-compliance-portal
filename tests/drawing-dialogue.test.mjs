@@ -23,14 +23,14 @@ test("override_dimension { from }: a per-dimension datum on pos_x / pos_y, nothi
   assert.equal(ok.ok[0].from, "max");
   const bad = M.validateOps([
     { op: "override_dimension", at: HOLE, kind: "pos_y", reason: r },                    // from is required
-    { op: "override_dimension", at: HOLE, kind: "pos_y", from: "max", tol: "±0.1", reason: r }, // no per-hole position tolerance (decision 3)
+    { op: "override_dimension", at: HOLE, kind: "pos_y", from: "max", tol: "±0.1", reason: r }, // the hole's position tolerance is kind pos (step 8)
     { op: "override_dimension", at: HOLE, kind: "depth", from: "max", reason: r },         // from only on pos kinds
     { op: "override_dimension", at: { type: "groove", axis: "X", offset: 12 }, kind: "pos_y", from: "max", reason: r },
     { op: "override_dimension", at: HOLE, kind: "pos_y", from: "top", reason: r },
   ]);
   assert.equal(bad.ok.length, 0);
   assert.match(bad.rejected[0].reason, /takes from/);
-  assert.match(bad.rejected[1].reason, /takes from only/);
+  assert.match(bad.rejected[1].reason, /takes no tol; a hole's position tolerance is kind pos/);
   assert.match(bad.rejected[2].reason, /^override_dimension: from applies to pos_x, pos_y and pos_t only$/);
   assert.match(bad.rejected[3].reason, /hole address/);
   assert.match(bad.rejected[4].reason, /from must be one of min, max/);

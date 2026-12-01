@@ -318,7 +318,7 @@ test("static: applyDrawingSpecOps refuses by context before applySpecOps and sto
 });
 
 test("static: the page skips name_edge in a revert on a composed drawing, filters refused ops from History, paints does nothing", () => {
-  assert.match(app, /function drRevertHere\(r, honesty\) \{\n\s+if \(!r \|\| !Array\.isArray\(r\.ops\) \|\| !\(honesty && honesty\.composed === true\)\) return r;\n\s+return \{ \.\.\.r, ops: r\.ops\.filter\(\(o\) => o\.op !== "name_edge"\) \};/);
+  assert.match(app, /function drRevertHere\(r, honesty\) \{\n\s+if \(!r \|\| !Array\.isArray\(r\.ops\) \|\| !honesty\) return r;\n\s+if \(honesty\.composed === true\) return \{ \.\.\.r, ops: r\.ops\.filter\(\(o\) => o\.op !== "name_edge"\) \};/);
   assert.match(app, /drRevertHere\(drRevertOps\(headPatch\(\), to\), state\.honesty\)/);
   const post = app.slice(app.indexOf("async function postOps("), app.indexOf("// ---- Render: the iterate job"));
   assert.match(post, /const refusedKeys = new Set\(rejected\.map/);
@@ -397,7 +397,7 @@ test("docs: DRAWING_CONTROLS's honesty-pass line anchors land on the code they n
     [/\(rule 3b, core `:(\d+)`, `:(\d+)`\)/, core, [/add_view.*labels_composed/, /set_view.*labels_composed/]],
     [/`add_view edge scale` `Refused \(v490\)` \(core `:(\d+)`\)/, core, [/k === "scale" && kind === "edge".*edge_scale/]],
     [/`contextRefusal`, core `:(\d+)`\)/, core, [/op\.scale !== undefined.*HONESTY_WORDS\.edge_scale/]],
-    [/\(core `:164`, `:(\d+)-(\d+)`\)/, core, [/^function addViewArgWhy\(/, /edge_scale/]],
+    [/\(core `:181`, `:(\d+)-(\d+)`\)/, core, [/^function addViewArgWhy\(/, /edge_scale/]],
     [/`VIEW_KIND_ARGS`, core `:(\d+)`\)/, core, [/VIEW_KIND_ARGS = /]],
     [/\(`index\.ts:(\d+)`, `:(\d+)`\)/, api, [/const viewCtx = viewContext\(\{ version: headVersion/, /\.\.\.\(inert\.length \? \{ inert \}/]],
     [/before `applySpecOps` \(`index\.ts:(\d+)`\)/, api, [/contextRefusal\(op, viewCtx\)/]],

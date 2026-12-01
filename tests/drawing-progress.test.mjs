@@ -108,7 +108,7 @@ test("unmatched pair rules: both report shapes read, Drop posts remove_pair, sho
   assert.match(u, /u\.rule === "pair" \|\| u\.kind === "pair"/, "folded into unmatched_overrides with kind pair");
   assert.match(u, /r\.unmatched_rules/, "or reported apart as unmatched_rules");
   assert.match(app, /\{ op: "remove_pair", D: Number\(u\.D\), cc: Number\(u\.cc\), reason: "" \}/);
-  assert.match(app, /editable && drUnmatchedDropOp\(u, headPatch\(\)\) && \(!u\.pair \|\| drPatchHasPair\(headPatch\(\), u\)\)/, "no Drop on a template pair the core would refuse");
+  assert.match(app, /editable && drUnmatchedDropOps\(u, headPatch\(\)\) && \(!u\.pair \|\| drPatchHasPair\(headPatch\(\), u\)\)/, "no Drop on a template pair the core would refuse");
   assert.match(app, /const list = drUnmatched\(spec\?\.issue_job\?\.result\);/, "the rail: the issue's job");
   assert.match(app, /const unmatched = drUnmatched\(result\);/, "the strip: the candidate's job");
   assert.match(app, /unmatched\.map\(\(u\) => unmatchedLine\(u, stripErr\)\)/, "the strip's lines carry Drop");
@@ -123,14 +123,15 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v496 on both shells and the spec core (api.js 433); CLAUDE.md at 496", () => {
+test("cache v497 on both shells and both cores (api.js 433); CLAUDE.md at 497", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
     // 494: the full storefront key check (BOM Mapping Check modal): app.js changed; styles and viewer move with it.
     // 495: "Create anyway" past a name collision runs the whole create path (Create BOM component).
     // 496: Drawing Controls step 7 (overlaps refused at Release): app.js changed; styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "496", `${f}: ${a}`);
+    // 497: Drawing Controls step 8 (a hole's position tolerance, a c/c's tolerance and side): app.js changed; styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "497", `${f}: ${a}`);
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "433", `${f}: api.js`);
   }
   // 492: release facts on paper (Drawing Controls step 3): the check line, the Hand row, the count select; supplier.js reads the check line.
@@ -139,8 +140,9 @@ test("cache v496 on both shells and the spec core (api.js 433); CLAUDE.md at 496
   // 490: the honesty pass (VIEW_KIND_ARGS, viewContext, contextRefusal, inertInPatch); the rules core kept in step.
   // 493: step 4's kinds and pos_t in the spec core; the rules core is untouched and stays 492.
   // 496: step 7's overlap words (OVERLAP_WORDS, textOverlapLines) in the spec core; the rules core stays 492.
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=496/);
-  assert.match(read("index.html"), /template-rules-core\.mjs\?v=492/);
+  // 497: step 8's kinds pos and cc and the side in the spec core; the rules core moves too (shadowedBy reads tol_level).
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=497/);
+  assert.match(read("index.html"), /template-rules-core\.mjs\?v=497/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
   // House style words (486): CLAUDE.md moved by the session, not the build agents.
@@ -152,7 +154,8 @@ test("cache v496 on both shells and the spec core (api.js 433); CLAUDE.md at 496
   // 493: Drawing Controls step 4 (CLAUDE.md moved by the session, not the build agents).
   // 494: the full storefront key check. 495: Create anyway (#24).
   // 496: Drawing Controls step 7 (CLAUDE.md moved by the session, not the build agents).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=496/);
+  // 497: Drawing Controls step 8 (moved by the build agent, as the step-8 contract §3.7 asks).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=497/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

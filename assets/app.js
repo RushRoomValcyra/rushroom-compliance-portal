@@ -5051,7 +5051,11 @@
                   el("div", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin-bottom:0.3rem" }, `⚠ Linked in ${parents.length} assembl${parents.length > 1 ? "ies" : "y"}:`),
                   el("ul", { style: "margin:0.2rem 0 0.3rem;padding-left:1.2rem;font-size:0.8125rem" }, parents.map((p) => el("li", {}, p.parent ? p.parent.name : p.parent_id))),
                   el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, "Deleting will unlink it from all of them."),
-                ]));
+                  role === "rushroom" ? el("button", {
+                    class: "btn btn-sm", type: "button", style: "margin-top:0.5rem",
+                    onclick: () => { close(false); replaceEverywhereModal(comp, token, { onDone: () => refreshTree() }); },
+                  }, "Replace it in these instead…") : null,
+                ].filter(Boolean)));
                 if (comp.has_children) rows.push(el("p", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1);margin:0 0 0.5rem" }, "Direct children will become standalone BOM Nodes."));
                 rows.push(el("p", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin:0 0 1.1rem" }, "This cannot be undone."));
                 rows.push(el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem" }, [
@@ -5531,7 +5535,11 @@
                           el("div", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin-bottom:0.3rem" }, `⚠ Linked in ${parents.length} assembl${parents.length > 1 ? "ies" : "y"}:`),
                           el("ul", { style: "margin:0.2rem 0 0.3rem;padding-left:1.2rem;font-size:0.8125rem" }, parents.map((p) => el("li", {}, p.parent ? p.parent.name : p.parent_id))),
                           el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, "Deleting will unlink it from all of them."),
-                        ]));
+                          role === "rushroom" ? el("button", {
+                            class: "btn btn-sm", type: "button", style: "margin-top:0.5rem",
+                            onclick: () => { close(false); replaceEverywhereModal(n, token, { onDone: () => onRefresh() }); },
+                          }, "Replace it in these instead…") : null,
+                        ].filter(Boolean)));
                       }
                       if (childCount) rows.push(el("p", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1);margin:0 0 0.5rem" }, `${childCount} direct child${childCount > 1 ? "ren" : ""} will become standalone BOM Nodes.`));
                       rows.push(el("p", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin:0 0 1.1rem" }, "This cannot be undone."));
@@ -6660,6 +6668,185 @@
     );
     nameInput.focus();
     nameInput.select();
+  }
+
+  // --- Replace a part everywhere it is used (migration 0080) ----------------
+  // Swapping one part for another used to mean opening every assembly by hand,
+  // and Delete was the tempting shortcut: it hard-deletes the links, so the
+  // assemblies silently lose the part. This dialog shows every assembly that
+  // uses the part before anything changes, lets the user choose which ones,
+  // and the server swaps them in one transaction (bom_replace_component).
+  // Each link keeps its quantity, stage, condition and In-the-box.
+  function replaceEverywhereModal(comp, token, opts = {}) {
+    const box = el("div", {});
+    const close = openModal(`Replace “${comp.name}” everywhere`, box);
+    const state = { replacement: null, preview: null, edges: new Set(), maps: new Set(), renames: {}, deactivate: false };
+    const err = el("div", { style: "min-height:1.2rem;font-size:0.8125rem;margin-top:0.4rem;color:#e05454" }, "");
+    const go = el("button", { class: "btn btn-primary btn-sm", type: "button", disabled: true }, "Replace");
+    const body = el("div", { style: "margin:0.6rem 0" }, el("div", { class: "loading" }, "Finding where it is used…"));
+    const fmtMoney = (v) => `${Number(v.amount ?? v.unit_cost).toLocaleString("sv", { maximumFractionDigits: 2 })} ${v.currency}`;
+    const pickBtn = el("button", {
+      class: "btn btn-sm", type: "button",
+      onclick: () => pickComponentModal(token, {
+        title: `Replace “${comp.name}” with…`,
+        hint: "Every chosen assembly will use this part instead, with the same quantity.",
+        excludeIds: [comp.id],
+        onPick: (picked) => { state.replacement = picked; load(); },
+      }),
+    }, "Choose the replacement…");
+
+    function paintGo() {
+      const n = state.edges.size;
+      go.disabled = !state.replacement || !n;
+      go.textContent = n ? `Replace in ${n} link${n === 1 ? "" : "s"}` : "Replace";
+    }
+
+    async function load() {
+      err.textContent = "";
+      setChildren(body, el("div", { class: "loading" }, state.replacement ? "Checking every assembly…" : "Finding where it is used…"));
+      go.disabled = true;
+      let p;
+      try {
+        p = await API.post(token, "previewReplaceComponent", {
+          component_id: comp.id, replacement_id: state.replacement ? state.replacement.id : undefined,
+        });
+      } catch (ex) { setChildren(body, el("div", { class: "error" }, ex.message)); return; }
+      state.preview = p;
+      // Everything that can be swapped starts ticked: "everywhere" is the ask.
+      state.edges = new Set(state.replacement ? p.rows.filter((r) => !r.blocked).map((r) => r.edge_id) : []);
+      state.maps = new Set(state.replacement ? (p.planner_mappings || []).map((m) => m.id) : []);
+      state.renames = {};
+      paint();
+    }
+
+    function paint() {
+      const p = state.preview;
+      const rep = state.replacement;
+      pickBtn.textContent = rep ? "Change…" : "Choose the replacement…";
+      if (!p.rows.length) {
+        setChildren(body, el("p", { class: "muted", style: "margin:0;font-size:0.875rem" }, "This part is not linked in any assembly, so there is nothing to replace."));
+        paintGo();
+        return;
+      }
+      const allIds = p.rows.filter((r) => !r.blocked).map((r) => r.edge_id);
+      const tickAll = el("input", {
+        type: "checkbox", disabled: !rep || !allIds.length,
+        onchange: (e) => { state.edges = new Set(e.target.checked ? allIds : []); paint(); },
+      });
+      tickAll.checked = !!rep && allIds.length > 0 && allIds.every((id) => state.edges.has(id));
+
+      const rowEl = (r) => {
+        const cb = el("input", {
+          type: "checkbox", disabled: !rep || !!r.blocked,
+          onchange: (e) => { e.target.checked ? state.edges.add(r.edge_id) : state.edges.delete(r.edge_id); paint(); },
+        });
+        cb.checked = state.edges.has(r.edge_id);
+        const tags = [
+          `×${r.quantity}`,
+          r.fitting_stage ? (r.fitting_stage === "hub" ? "Hub" : r.fitting_stage === "site" ? "Site" : r.fitting_stage) : null,
+          r.is_reference ? "In the box" : null,
+          r.conditional ? "Conditional" : null,
+          r.reference_designator || null,
+        ].filter(Boolean);
+        const lines = [
+          el("div", { style: "display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap" }, [
+            cb,
+            el("span", { style: "font-family:monospace;font-size:0.75rem;color:var(--muted,#8b93a1);flex-shrink:0" }, r.parent_part_number || "—"),
+            el("span", { style: "flex:1;min-width:140px", title: r.parent_name }, r.parent_name),
+            el("span", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, tags.join(" · ")),
+            r.cost_delta ? el("span", {
+              style: `font-size:0.75rem;font-weight:600;color:${r.cost_delta.amount > 0 ? "#b45309" : r.cost_delta.amount < 0 ? "#2fa564" : "var(--muted,#8b93a1)"}`,
+              title: "Change in this assembly's part cost",
+            }, `${r.cost_delta.amount > 0 ? "+" : ""}${fmtMoney(r.cost_delta)}`) : null,
+          ].filter(Boolean)),
+        ];
+        if (r.blocked) lines.push(el("div", { style: "font-size:0.75rem;color:#e05454;margin:0.15rem 0 0 1.6rem" }, r.blocked));
+        if (rep && !r.blocked && r.suggested_name && state.edges.has(r.edge_id)) {
+          const rn = el("input", {
+            type: "checkbox",
+            onchange: (e) => { if (e.target.checked) state.renames[r.parent_id] = r.suggested_name; else delete state.renames[r.parent_id]; },
+          });
+          rn.checked = !!state.renames[r.parent_id];
+          lines.push(el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.75rem;color:var(--muted,#8b93a1);margin:0.15rem 0 0 1.6rem;cursor:pointer" }, [
+            rn, el("span", {}, ["Rename to ", el("strong", {}, r.suggested_name)]),
+          ]));
+        }
+        return el("div", { style: `padding:0.35rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem;${r.blocked ? "opacity:0.75" : ""}` }, lines);
+      };
+
+      const maps = p.planner_mappings || [];
+      const costs = p.costs || {};
+      const costLine = rep ? el("p", { class: "muted", style: "margin:0.5rem 0 0;font-size:0.8125rem" },
+        costs.old && costs.new
+          ? `Unit cost: ${fmtMoney(costs.old)} → ${fmtMoney(costs.new)}${costs.old.currency !== costs.new.currency ? " (different currencies, so no change per assembly is shown)" : ""}.`
+          : !costs.new ? `“${rep.name}” has no cost yet, so the cost roll-up will be missing it.` : `“${comp.name}” has no cost, so the change cannot be shown.`) : null;
+
+      setChildren(body,
+        rep ? el("p", { style: "margin:0 0 0.5rem;font-size:0.875rem" }, [
+          el("strong", {}, comp.name), " → ", el("strong", {}, rep.name),
+          el("span", { class: "muted", style: "font-family:monospace;font-size:0.75rem;margin-left:0.4rem" }, rep.part_number || ""),
+        ]) : el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" }, "Choose the replacement to see which assemblies can take it."),
+        ...(p.warnings || []).map((w) => el("div", { style: "font-size:0.8125rem;color:#b45309;margin-bottom:0.25rem" }, `⚠ ${w}`)),
+        el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;font-weight:600;margin:0.4rem 0 0.25rem;cursor:pointer" }, [
+          tickAll, `Used in ${p.rows.length} link${p.rows.length === 1 ? "" : "s"}${rep ? ` · ${p.replaceable} can be replaced` : ""}`,
+        ]),
+        el("div", { style: "max-height:40vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, p.rows.map(rowEl)),
+        costLine,
+        rep && maps.length ? el("div", { style: "margin-top:0.6rem" }, [
+          el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Website planner mappings that point at this part"),
+          ...maps.map((m) => {
+            const cb = el("input", { type: "checkbox", onchange: (e) => { e.target.checked ? state.maps.add(m.id) : state.maps.delete(m.id); } });
+            cb.checked = state.maps.has(m.id);
+            return el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;margin-top:0.2rem;cursor:pointer" }, [
+              cb, el("span", {}, `${m.source_type}: ${m.source_key} (revision ${m.mapping_revision} → ${m.mapping_revision + 1})`),
+            ]);
+          }),
+        ]) : null,
+        rep ? (() => {
+          const cb = el("input", { type: "checkbox", onchange: (e) => { state.deactivate = e.target.checked; } });
+          cb.checked = state.deactivate;
+          return el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;margin-top:0.6rem;cursor:pointer" }, [
+            cb, el("span", {}, ["Set ", el("strong", {}, comp.name), " inactive afterwards (it is kept, never deleted)"]),
+          ]);
+        })() : null,
+        rep ? el("p", { class: "muted", style: "margin:0.6rem 0 0;font-size:0.75rem" },
+          "The old links are closed with today's date and kept in the history. Orders in Order Operations keep the BOM they already resolved; the new part is used the next time an order's BOM is resolved.") : null,
+      );
+      paintGo();
+    }
+
+    go.onclick = async () => {
+      err.textContent = "";
+      go.disabled = true; go.textContent = "Replacing…";
+      try {
+        const r = await API.post(token, "replaceComponentEverywhere", {
+          component_id: comp.id,
+          replacement_id: state.replacement.id,
+          edge_ids: [...state.edges],
+          mapping_ids: [...state.maps],
+          renames: Object.entries(state.renames).map(([id, name]) => ({ id, name })),
+          deactivate_old: state.deactivate,
+        });
+        close();
+        if (opts.onDone) await opts.onDone(r);
+      } catch (ex) {
+        err.textContent = ex.message;
+        paintGo();
+      }
+    };
+
+    setChildren(box,
+      el("p", { class: "muted", style: "margin:0 0 0.6rem;font-size:0.8125rem" },
+        `Puts another part in place of “${comp.name}” (${comp.part_number || "no part number"}) in the assemblies you choose.`),
+      pickBtn,
+      body,
+      err,
+      el("div", { style: "display:flex;gap:0.5rem;justify-content:flex-end;margin-top:0.5rem" }, [
+        el("button", { class: "btn btn-sm", type: "button", onclick: () => close() }, "Cancel"),
+        go,
+      ]),
+    );
+    load();
   }
 
   // --- Add-child modal: link existing OR create new and link ---------------
@@ -8545,7 +8732,21 @@
 
       const usedInParents = (usedIn && usedIn.parents) || [];
       const usedInSection = el("div", { style: "margin-top:1rem" }, [
-        el("h4", {}, "Used in"),
+        el("div", { style: "display:flex;align-items:center;gap:0.5rem" }, [
+          el("h4", { style: "margin:0" }, "Used in"),
+          // 0080: swap this part for another in every assembly that uses it.
+          role === "rushroom" && usedInParents.length ? el("button", {
+            class: "btn btn-xs", type: "button", title: "Put another part in its place, in the assemblies you choose",
+            onclick: () => replaceEverywhereModal(
+              { id: componentId, name: (nodeData && nodeData.name) || "this part", part_number: nodeData && nodeData.part_number },
+              token,
+              { onDone: async () => {
+                try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
+                openComponentDetail(componentId, token, panel, nodeData, role);
+              } },
+            ),
+          }, "Replace everywhere…") : null,
+        ].filter(Boolean)),
         usedInParents.length
           ? el("div", { class: "table-wrap" }, el("table", { style: "font-size:0.875rem" }, [
               el("thead", {}, el("tr", {}, ["Assembly", "Part #", "Qty", "Ref"].map((h) => el("th", {}, h)))),

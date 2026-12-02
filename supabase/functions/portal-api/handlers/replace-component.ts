@@ -1,0 +1,150 @@
+// Replace a part everywhere it is used (where-used replace).
+// ============================================================================
+// previewReplaceComponent — every active link to the old part, which of them
+//   can take the new part and why not, the planner mappings that point at the
+//   old part, and the planned unit cost of both. Writes nothing.
+// replaceComponentEverywhere — re-checks the same plan, then hands the chosen
+//   links to bom_replace_component() (migration 0080): one transaction.
+//
+// The decisions live in _shared/replace-part-core.mjs so the tests can run them.
+// Rushroom role only: supplier.html loads the same app.js.
+import { json } from "../../_shared/http.ts";
+import { db } from "../../_shared/env.ts";
+import { bomRuleError } from "./bom-structure.ts";
+import { costDelta, planReplacement, plannedCost, validateReplaceRequest } from "../../_shared/replace-part-core.mjs";
+
+export const REPLACE_ACTIONS = new Set(["previewReplaceComponent", "replaceComponentEverywhere"]);
+
+type Ctx = {
+  role: string;
+  tdb: (table: string) => any;
+  organizationId: string;
+  uid: string | null;
+};
+
+const COMPONENT_COLS = "id, part_number, name, type, make_or_buy, category_id, lifecycle_status";
+
+async function descendantsOf(tdb: Ctx["tdb"], rootId: string): Promise<Set<string>> {
+  const seen = new Set<string>([rootId]);
+  let frontier = [rootId];
+  while (frontier.length) {
+    const { data, error } = await tdb("bom_edges").select("child_id").in("parent_id", frontier).is("effective_to", null);
+    if (error) throw new Error(error.message);
+    const next = (data || []).map((r: any) => r.child_id).filter((id: string) => !seen.has(id));
+    next.forEach((id: string) => seen.add(id));
+    frontier = next;
+  }
+  return seen;
+}
+
+async function buildPlan(tdb: Ctx["tdb"], oldId: string, newId: string | null) {
+  const { data: comps, error: ce } = await tdb("bom_components").select(COMPONENT_COLS)
+    .in("id", newId ? [oldId, newId] : [oldId]);
+  if (ce) throw new Error(ce.message);
+  const oldPart = (comps || []).find((c: any) => c.id === oldId);
+  if (!oldPart) return { status: 404, error: "Part not found" };
+  const newPart = newId ? (comps || []).find((c: any) => c.id === newId) : null;
+  if (newId && !newPart) return { status: 404, error: "Replacement not found" };
+
+  const { data: edges, error: ee } = await tdb("bom_edges")
+    .select("id, parent_id, quantity, reference_designator, variant_condition, fitting_stage, is_reference, sort_order")
+    .eq("child_id", oldId).is("effective_to", null);
+  if (ee) throw new Error(ee.message);
+  const parentIds = [...new Set((edges || []).map((e: any) => e.parent_id))];
+  const parents: Record<string, any> = {};
+  if (parentIds.length) {
+    const { data: ps, error: pe } = await tdb("bom_components").select(COMPONENT_COLS).in("id", parentIds);
+    if (pe) throw new Error(pe.message);
+    (ps || []).forEach((p: any) => { parents[p.id] = p; });
+  }
+
+  let newDescendants = new Set<string>();
+  const holding = new Set<string>();
+  if (newPart) {
+    newDescendants = await descendantsOf(tdb, newPart.id);
+    if (parentIds.length) {
+      const { data: hold, error: he } = await tdb("bom_edges").select("parent_id")
+        .eq("child_id", newPart.id).in("parent_id", parentIds).is("effective_to", null).is("variant_condition", null);
+      if (he) throw new Error(he.message);
+      (hold || []).forEach((h: any) => holding.add(h.parent_id));
+    }
+  }
+
+  const plan = planReplacement({ oldPart, newPart, edges: edges || [], parents, newDescendants, parentsHoldingNew: holding });
+  return { oldPart, newPart, plan };
+}
+
+export async function handleReplaceAction(action: string, body: any, ctx: Ctx): Promise<Response> {
+  if (ctx.role !== "rushroom") return json({ error: "Not authorised" }, 403);
+  const { tdb } = ctx;
+  const oldId = body?.component_id ? String(body.component_id) : "";
+  const newId = body?.replacement_id ? String(body.replacement_id) : null;
+  if (!oldId) return json({ error: "component_id required" }, 400);
+
+  try {
+    const built: any = await buildPlan(tdb, oldId, newId);
+    if (built.error) return json({ error: built.error }, built.status);
+    const { oldPart, newPart, plan } = built;
+
+    if (action === "previewReplaceComponent") {
+      const { data: maps, error: me } = await tdb("planner_mappings")
+        .select("id, source_type, source_key, quantity_rule, fixed_quantity, mapping_revision")
+        .eq("target_component_id", oldId).eq("is_active", true);
+      if (me) return json({ error: me.message }, 400);
+
+      const ids = newPart ? [oldId, newPart.id] : [oldId];
+      const { data: costRows, error: cErr } = await tdb("component_costs")
+        .select("component_id, kind, unit_cost, unit_currency").in("component_id", ids);
+      if (cErr) return json({ error: cErr.message }, 400);
+      const oldCost = plannedCost((costRows || []).filter((r: any) => r.component_id === oldId));
+      const newCost = newPart ? plannedCost((costRows || []).filter((r: any) => r.component_id === newPart.id)) : null;
+
+      return json({
+        part: oldPart,
+        replacement: newPart,
+        rows: plan.rows.map((r: any) => ({ ...r, cost_delta: newPart ? costDelta(r.quantity, oldCost, newCost) : null })),
+        warnings: plan.warnings,
+        replaceable: plan.replaceable,
+        planner_mappings: maps || [],
+        costs: { old: oldCost, new: newCost },
+      });
+    }
+
+    // replaceComponentEverywhere
+    if (!newPart) return json({ error: "replacement_id required" }, 400);
+    const checked: any = validateReplaceRequest(plan, body);
+    if (checked.error) return json({ error: checked.error }, 400);
+    const mappingIds = Array.isArray(body.mapping_ids) ? [...new Set(body.mapping_ids.map(String))] : [];
+    const { data, error } = await db.rpc("bom_replace_component", {
+      p_org: ctx.organizationId,
+      p_old: oldId,
+      p_new: newPart.id,
+      p_edges: checked.edge_ids,
+      p_mappings: mappingIds,
+      p_renames: checked.renames,
+      p_deactivate: body.deactivate_old === true,
+      p_user: ctx.uid,
+    });
+    if (error) return json({ error: replaceError(error.message) }, 400);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) return json({ error: "Replace returned no result" }, 500);
+    return json({
+      ok: true,
+      replaced: row.replaced,
+      mappings_moved: row.mappings_moved,
+      renamed: row.renamed,
+      deactivated: row.deactivated === true,
+    });
+  } catch (e: any) {
+    return json({ error: String(e?.message || e) }, 400);
+  }
+}
+
+function replaceError(raw: string): string {
+  const rule = bomRuleError(raw);
+  if (rule) return rule;
+  if (raw.includes("bom_edges_unconditional_unique")) return "One of the assemblies already holds the replacement. Open the dialog again.";
+  if (raw.includes("BOM cycle detected")) return "The swap would make a loop: one of the assemblies sits inside the replacement.";
+  if (raw.includes("planner_mappings_one_active_source")) return "A planner mapping changed since the preview. Open the dialog again.";
+  return raw;
+}

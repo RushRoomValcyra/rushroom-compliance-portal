@@ -9,8 +9,10 @@ const code = SQL.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n"
 
 test("0079 is the next migration and adds no table", () => {
   const files = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((f) => /^\d{4}_/.test(f)).sort();
-  assert.equal(files.at(-1), "0079_sandbox_ask.sql");
-  assert.match(files.at(-2), /^0078_/);
+  // 0080_replace_part_everywhere.sql came after it, so 0079 is no longer the newest; it stays the one after 0078.
+  const i = files.indexOf("0079_sandbox_ask.sql");
+  assert.ok(i > 0, "0079_sandbox_ask.sql is missing");
+  assert.match(files[i - 1], /^0078_/);
   assert.doesNotMatch(code, /CREATE TABLE/i, "no new table: drawing_spec_turns is already in TENANT_TABLES");
 });
 

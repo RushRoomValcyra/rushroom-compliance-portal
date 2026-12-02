@@ -134,7 +134,8 @@ test("cache v500 on both shells (api.js 434); the spec core 500, the rules core 
     // 499: Drawing Controls step 9 (DT phase 7): the sandbox's Ask row and Suggest types; app.js and styles changed, viewer moves with them (498 was the ?part= deep link).
     // 500: Drawing Controls step 11a (groundwork for new views): the pending lines list view and sheet differences; app.js changed, styles and viewer move with it.
     // 501: Replace everywhere (Gateway migration 0080): app.js changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "501", `${f}: ${a}`);
+    // 502: Replace everywhere also in the part panel header.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "502", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -164,7 +165,7 @@ test("cache v500 on both shells (api.js 434); the spec core 500, the rules core 
   // 499: Drawing Controls step 9 (after the ?part= deep link took 498).
   // 500: Drawing Controls step 11a (moved by the build agent, as the step-11a contract §2 item 7 asks).
   // 501: Replace everywhere (Gateway migration 0080).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=501 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; drawing-spec-core\.mjs \?v=500, template-rules-core\.mjs \?v=498/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=502 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; drawing-spec-core\.mjs \?v=500, template-rules-core\.mjs \?v=498/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

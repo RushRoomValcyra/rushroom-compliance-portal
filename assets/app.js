@@ -8731,20 +8731,23 @@
       });
 
       const usedInParents = (usedIn && usedIn.parents) || [];
+      // 0080: swap this part for another in every assembly that uses it. Offered
+      // in the header (always in view) and beside "Used in" on Relations.
+      const openReplaceEverywhere = () => replaceEverywhereModal(
+        { id: componentId, name: (nodeData && nodeData.name) || "this part", part_number: nodeData && nodeData.part_number },
+        token,
+        { onDone: async () => {
+          try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
+          openComponentDetail(componentId, token, panel, nodeData, role);
+        } },
+      );
       const usedInSection = el("div", { style: "margin-top:1rem" }, [
         el("div", { style: "display:flex;align-items:center;gap:0.5rem" }, [
           el("h4", { style: "margin:0" }, "Used in"),
           // 0080: swap this part for another in every assembly that uses it.
           role === "rushroom" && usedInParents.length ? el("button", {
             class: "btn btn-xs", type: "button", title: "Put another part in its place, in the assemblies you choose",
-            onclick: () => replaceEverywhereModal(
-              { id: componentId, name: (nodeData && nodeData.name) || "this part", part_number: nodeData && nodeData.part_number },
-              token,
-              { onDone: async () => {
-                try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
-                openComponentDetail(componentId, token, panel, nodeData, role);
-              } },
-            ),
+            onclick: openReplaceEverywhere,
           }, "Replace everywhere…") : null,
         ].filter(Boolean)),
         usedInParents.length
@@ -10118,6 +10121,11 @@
             ...(propSaveErr ? [propSaveErr] : []),
             ...(propSaveBtn ? [propSaveBtn] : []),
             ...(wrapInPreparedBtn ? [wrapInPreparedBtn] : []),
+            ...(role === "rushroom" && usedInParents.length ? [el("button", {
+              class: "btn btn-sm", type: "button",
+              title: `Put another part in its place, in the ${usedInParents.length} assembl${usedInParents.length === 1 ? "y" : "ies"} that use it`,
+              onclick: openReplaceEverywhere,
+            }, "⇄ Replace everywhere…")] : []),
             el("button", {
               class: "btn btn-sm btn-primary", type: "button",
               title: "Read a datasheet, drawing or screenshot and fill these fields",

@@ -65,7 +65,6 @@ async function ordersHolding(ids: string[], names: Record<string, any>) {
       status: "ok" as const,
       // An assembly chain longer than one call takes: say so rather than imply "no orders".
       incomplete: ids.length > asked.length,
-      checked_at: body.checked_at ?? null,
       open_lines: Number(body.open_lines) || 0,
       lines_without_bom: Number(body.lines_without_bom) || 0,
       lines: body.lines.map((l: any) => ({

@@ -108,7 +108,9 @@ test("the write is one database function, scoped to the org, closed to the brows
 
 test("the dialog is reachable from the part panel and from both delete dialogs", () => {
   assert.match(app, /function replaceEverywhereModal\(comp, token, opts = \{\}\)/);
-  assert.equal((app.match(/"Replace it in these instead…"/g) || []).length, 2);
+  // Both delete dialogs are one function since the impact panel (docs/BOM_IMPACT.md); each passes the way to Replace.
+  assert.equal((app.match(/"Replace it in these instead…"/g) || []).length, 1);
+  assert.equal((app.match(/onReplace: \(\) => replaceEverywhereModal\(/g) || []).length, 2);
   assert.match(app, /"Replace everywhere…"/);
   assert.match(app, /API\.post\(token, "previewReplaceComponent"/);
   assert.match(app, /API\.post\(token, "replaceComponentEverywhere"/);

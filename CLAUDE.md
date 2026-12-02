@@ -36,6 +36,12 @@ Bump cache:            increment ?v=N on every asset tag in index.html (and supp
 - Schema changes = new migration file in supabase/migrations/ (never paste into SQL editor)
 - AI responses MUST use JSON schema structured output (no free-form text parsing)
 - Never use claude-opus-4-8 for cheap tasks (classification, metadata) — use haiku instead
+- Every BOM change shows its impact end to end BEFORE it is saved (Matte, 2026-12-02): the
+  storefront keys that reach the part through ANY number of assemblies, and the open orders
+  in Order Operations that hold it. Use previewBomImpact + bomImpactPanel() with a change kind
+  from _shared/bom-impact-core.mjs (replace, unlink, delete, inactive; add a kind for a new
+  action). A key that points straight at the part is not enough: the live keys point at
+  Prepared assemblies above it. docs/BOM_IMPACT.md; tests/bom-impact.test.mjs.
 
 ## How to end a reply — always
 Every reply that changes code or docs ends with a **Next steps** block: numbered commands
@@ -113,6 +119,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=502 (app.js, viewer.js, styles.css; api.js ?v=434; drawing-spec-core.mjs ?v=500, template-rules-core.mjs ?v=498; standard-costs.js ?v=491)
+Frontend cache version: ?v=503 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=500, template-rules-core.mjs ?v=498; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

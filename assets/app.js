@@ -5036,34 +5036,9 @@
             ev.target.disabled = true;
             try {
               const { parents } = await API.post(token, "listParentsOf", { component_id: comp.id });
-              const confirmed = await new Promise((resolve) => {
-                const mo = el("div", { "data-modal-overlay": "", class: "modal-scrim" });
-                const close = (v) => { mo.remove(); resolve(v); };
-                mo.onclick = (e) => { if (e.target === mo) close(false); };
-                const rows = [
-                  el("div", { style: "display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem" }, [
-                    el("span", { style: "font-size:1.25rem;line-height:1" }, "🗑"),
-                    el("h3", { style: "margin:0;font-size:1rem;color:#e05454" }, `Delete "${comp.name}" from registry?`),
-                  ]),
-                  el("p", { style: "margin:0 0 0.75rem;font-size:0.875rem" }, "This permanently removes the component and all its compliance data."),
-                ];
-                if (parents && parents.length) rows.push(el("div", { style: "background:#e0545415;border:1px solid #e0545450;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem" }, [
-                  el("div", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin-bottom:0.3rem" }, `⚠ Linked in ${parents.length} assembl${parents.length > 1 ? "ies" : "y"}:`),
-                  el("ul", { style: "margin:0.2rem 0 0.3rem;padding-left:1.2rem;font-size:0.8125rem" }, parents.map((p) => el("li", {}, p.parent ? p.parent.name : p.parent_id))),
-                  el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, "Deleting will unlink it from all of them."),
-                  role === "rushroom" ? el("button", {
-                    class: "btn btn-sm", type: "button", style: "margin-top:0.5rem",
-                    onclick: () => { close(false); replaceEverywhereModal(comp, token, { onDone: () => refreshTree() }); },
-                  }, "Replace it in these instead…") : null,
-                ].filter(Boolean)));
-                if (comp.has_children) rows.push(el("p", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1);margin:0 0 0.5rem" }, "Direct children will become standalone BOM Nodes."));
-                rows.push(el("p", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin:0 0 1.1rem" }, "This cannot be undone."));
-                rows.push(el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem" }, [
-                  el("button", { class: "btn btn-sm", type: "button", onclick: () => close(false) }, "Cancel"),
-                  el("button", { type: "button", style: "background:#e05454;color:#fff;border:none;border-radius:6px;padding:0.45rem 1.1rem;font-size:0.875rem;font-weight:700;cursor:pointer;letter-spacing:0.01em", onclick: () => close(true) }, "Delete Permanently"),
-                ]));
-                mo.append(el("div", { style: "background:var(--bg,#fff);border:2px solid #e05454;border-radius:10px;padding:1.5rem;width:min(440px,95vw);max-height:90vh;overflow-y:auto;box-shadow:0 8px 40px #0003" }, rows));
-                document.body.append(mo);
+              const confirmed = await confirmDeleteComponent(comp, token, role, {
+                parents, childCount: !!comp.has_children,
+                onReplace: () => replaceEverywhereModal(comp, token, { onDone: () => refreshTree() }),
               });
               if (!confirmed) { ev.target.disabled = false; return; }
               await API.post(token, "deleteComponent", { component_id: comp.id });
@@ -5508,7 +5483,7 @@
                 try {
                   if (canUnlink) {
                     // Child row: unlink from this assembly only — component stays in registry
-                    if (!confirm(`Remove "${n.name}" from this assembly?\n\nThe component stays in the registry and can be re-linked. This cannot be undone.`)) {
+                    if (!(await confirmUnlinkComponent(n, parentNode, edgeId, token, role))) {
                       ev.target.disabled = false; ev.target.textContent = "×";
                       return;
                     }
@@ -5519,36 +5494,9 @@
                     // Root row: delete from registry — show custom danger modal
                     const { parents } = await API.post(token, "listParentsOf", { component_id: n.id });
                     const childCount = (childrenOf[n.id] || []).length;
-                    const confirmed = await new Promise((resolve) => {
-                      const mo = el("div", { "data-modal-overlay": "", class: "modal-scrim" });
-                      const close = (v) => { mo.remove(); resolve(v); };
-                      mo.onclick = (e) => { if (e.target === mo) close(false); };
-                      const rows = [
-                        el("div", { style: "display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem" }, [
-                          el("span", { style: "font-size:1.25rem;line-height:1" }, "🗑"),
-                          el("h3", { style: "margin:0;font-size:1rem;color:#e05454" }, `Delete "${n.name}" from registry?`),
-                        ]),
-                        el("p", { style: "margin:0 0 0.75rem;font-size:0.875rem" }, "This permanently removes the component and all its compliance data."),
-                      ];
-                      if (parents && parents.length) {
-                        rows.push(el("div", { style: "background:#e0545415;border:1px solid #e0545450;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem" }, [
-                          el("div", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin-bottom:0.3rem" }, `⚠ Linked in ${parents.length} assembl${parents.length > 1 ? "ies" : "y"}:`),
-                          el("ul", { style: "margin:0.2rem 0 0.3rem;padding-left:1.2rem;font-size:0.8125rem" }, parents.map((p) => el("li", {}, p.parent ? p.parent.name : p.parent_id))),
-                          el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, "Deleting will unlink it from all of them."),
-                          role === "rushroom" ? el("button", {
-                            class: "btn btn-sm", type: "button", style: "margin-top:0.5rem",
-                            onclick: () => { close(false); replaceEverywhereModal(n, token, { onDone: () => onRefresh() }); },
-                          }, "Replace it in these instead…") : null,
-                        ].filter(Boolean)));
-                      }
-                      if (childCount) rows.push(el("p", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1);margin:0 0 0.5rem" }, `${childCount} direct child${childCount > 1 ? "ren" : ""} will become standalone BOM Nodes.`));
-                      rows.push(el("p", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin:0 0 1.1rem" }, "This cannot be undone."));
-                      rows.push(el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem" }, [
-                        el("button", { class: "btn btn-sm", type: "button", onclick: () => close(false) }, "Cancel"),
-                        el("button", { type: "button", style: "background:#e05454;color:#fff;border:none;border-radius:6px;padding:0.45rem 1.1rem;font-size:0.875rem;font-weight:700;cursor:pointer;letter-spacing:0.01em", onclick: () => close(true) }, "Delete Permanently"),
-                      ]));
-                      mo.append(el("div", { style: "background:var(--bg,#fff);border:2px solid #e05454;border-radius:10px;padding:1.5rem;width:min(440px,95vw);max-height:90vh;overflow-y:auto;box-shadow:0 8px 40px #0003" }, rows));
-                      document.body.append(mo);
+                    const confirmed = await confirmDeleteComponent(n, token, role, {
+                      parents, childCount,
+                      onReplace: () => replaceEverywhereModal(n, token, { onDone: () => onRefresh() }),
                     });
                     if (!confirmed) { ev.target.disabled = false; ev.target.textContent = "×"; return; }
                     await API.post(token, "deleteComponent", { component_id: n.id });
@@ -6677,10 +6625,158 @@
   // uses the part before anything changes, lets the user choose which ones,
   // and the server swaps them in one transaction (bom_replace_component).
   // Each link keeps its quantity, stage, condition and In-the-box.
+  // --- The end-to-end impact of a BOM change (docs/BOM_IMPACT.md) -----------
+  // Matte 2026-12-02: a BOM change must always show what it does end to end.
+  // previewBomImpact gives the storefront keys that reach the part (through any
+  // number of assemblies) and the open orders that hold it; which of them a
+  // given change touches is decided by bom-impact-core.mjs (window.PortalBomImpact).
+  function loadBomImpact(token, componentId) {
+    return API.post(token, "previewBomImpact", { component_id: componentId });
+  }
+
+  function bomImpactPanel(impact, change, opts = {}) {
+    const core = window.PortalBomImpact;
+    if (!impact) return el("div", { class: "loading", style: "font-size:0.8125rem" }, "Checking storefront keys and open orders…");
+    if (impact.error) return el("div", { style: "font-size:0.8125rem;color:#e05454" }, `Impact could not be checked: ${impact.error}`);
+    if (!core) return el("div", { style: "font-size:0.8125rem;color:#e05454" }, "Impact could not be checked: reload the page.");
+    const ancestors = new Map((impact.ancestors || []).map((a) => [a.id, { via: new Set(a.via_edge_ids), depth: a.depth }]));
+    const partName = (impact.part && impact.part.name) || "this part";
+    const warnColor = "#b45309", okColor = "#2fa564", muted = "var(--muted,#8b93a1)";
+
+    const keys = (impact.keys || []).map((k) => ({ ...k, outcome: core.keyOutcome(k, change) }))
+      .filter((k) => k.outcome !== "unaffected");
+    const keyRow = (k) => el("div", { style: "padding:0.3rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem" }, [
+      el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;align-items:baseline" }, [
+        el("span", { style: "font-family:monospace;font-size:0.75rem" }, `${k.source_type}: ${k.source_key}`),
+        el("span", { style: `font-weight:600;color:${core.OUTCOME_WARN.has(k.outcome) ? warnColor : okColor}` }, core.OUTCOME_TEXT[k.outcome]),
+      ]),
+      el("div", { style: `font-size:0.75rem;color:${muted}` }, k.direct ? "Points straight at the part" : k.chain.map((c) => c.name).join(" → ")),
+    ]);
+    const keysBlock = [
+      el("div", { style: "font-size:0.8125rem;font-weight:600;margin-top:0.25rem" },
+        keys.length ? `Storefront keys: ${keys.length} reach${keys.length === 1 ? "es" : ""} “${partName}”` : `Storefront keys: none ${change.kind === "unlink" ? "reach it through this link" : "reach this part"}`),
+      keys.length ? el("div", { style: "max-height:30vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px;margin-top:0.25rem" }, keys.map(keyRow)) : null,
+    ];
+
+    const o = impact.orders || {};
+    let ordersBlock;
+    if (o.status === "ok") {
+      const touched = core.ordersTouched(o.lines, impact.part.id, ancestors, change);
+      const orderNumbers = [...new Set(touched.map((l) => l.order_number))];
+      const after = {
+        replace: "They keep the BOM they already resolved; the new part is used when it is resolved again.",
+        unlink: "They keep the BOM they already resolved; it changes only when it is resolved again.",
+        delete: "They keep the BOM they already resolved. A key whose mapping is deleted stops resolving for any order resolved later.",
+        inactive: "Nothing in their BOM changes: an inactive part still resolves.",
+      }[change.kind] || "";
+      ordersBlock = [
+        el("div", { style: "font-size:0.8125rem;font-weight:600;margin-top:0.6rem" },
+          touched.length
+            ? `Open orders: ${touched.length} line${touched.length === 1 ? "" : "s"} in ${orderNumbers.length} order${orderNumbers.length === 1 ? "" : "s"} hold${touched.length === 1 ? "s" : ""} it`
+            : `Open orders: none of ${o.open_lines} open line${o.open_lines === 1 ? "" : "s"} hold it`),
+        touched.length ? el("div", { style: "max-height:20vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px;margin-top:0.25rem" },
+          touched.map((l) => el("div", { style: "padding:0.3rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem;display:flex;gap:0.5rem;flex-wrap:wrap" }, [
+            l.order_url ? el("a", { href: l.order_url, target: "_blank", rel: "noopener", style: "font-weight:600" }, l.order_number) : el("strong", {}, l.order_number),
+            el("span", { style: `color:${muted};font-size:0.75rem` }, String(l.order_stage || "").replace(/_/g, " ")),
+            el("span", { style: "font-size:0.75rem" }, l.components.map((c) => `${c.name} ×${c.quantity}`).join(", ")),
+          ]))) : null,
+        touched.length ? el("div", { style: `font-size:0.75rem;color:${muted};margin-top:0.2rem` }, after) : null,
+        o.lines_without_bom ? el("div", { style: `font-size:0.75rem;color:${muted};margin-top:0.2rem` },
+          `${o.lines_without_bom} open line${o.lines_without_bom === 1 ? " has" : "s have"} no BOM yet; they get the BOM as it is when they are resolved.`) : null,
+        o.incomplete ? el("div", { style: `font-size:0.75rem;color:${warnColor};margin-top:0.2rem` }, "Only the nearest 200 assemblies above the part were checked against orders.") : null,
+      ];
+    } else {
+      ordersBlock = [el("div", { style: `font-size:0.8125rem;margin-top:0.6rem;color:${warnColor}` },
+        o.status === "not_connected" ? "Open orders: not checked, Order Operations is not connected yet."
+          : `Open orders: could not be checked (${o.error || "no answer"}).`)];
+    }
+
+    return el("div", { style: "margin-top:0.75rem;padding:0.6rem 0.75rem;border:1px solid var(--border,#e2e8f0);border-radius:8px;background:var(--surface-2,transparent)" }, [
+      el("div", { style: "font-size:0.875rem;font-weight:700" }, opts.title || "Impact, end to end"),
+      ...keysBlock, ...ordersBlock,
+    ].filter(Boolean));
+  }
+
+  // Delete from the registry: the part, its links and the keys that point at it.
+  function confirmDeleteComponent(comp, token, role, { parents = [], childCount = 0, onReplace } = {}) {
+    return new Promise((resolve) => {
+      const mo = el("div", { "data-modal-overlay": "", class: "modal-scrim" });
+      const close = (v) => { mo.remove(); resolve(v); };
+      mo.onclick = (e) => { if (e.target === mo) close(false); };
+      const impactSlot = el("div", {}, role === "rushroom" ? bomImpactPanel(null) : null);
+      const rows = [
+        el("div", { style: "display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem" }, [
+          el("span", { style: "font-size:1.25rem;line-height:1" }, "🗑"),
+          el("h3", { style: "margin:0;font-size:1rem;color:#e05454" }, `Delete "${comp.name}" from registry?`),
+        ]),
+        el("p", { style: "margin:0 0 0.75rem;font-size:0.875rem" }, "This permanently removes the component and all its compliance data."),
+      ];
+      if (parents && parents.length) rows.push(el("div", { style: "background:#e0545415;border:1px solid #e0545450;border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem" }, [
+        el("div", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin-bottom:0.3rem" }, `⚠ Linked in ${parents.length} assembl${parents.length > 1 ? "ies" : "y"}:`),
+        el("ul", { style: "margin:0.2rem 0 0.3rem;padding-left:1.2rem;font-size:0.8125rem" }, parents.map((p) => el("li", {}, p.parent ? p.parent.name : p.parent_id))),
+        el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, "Deleting will unlink it from all of them."),
+        role === "rushroom" && onReplace ? el("button", {
+          class: "btn btn-sm", type: "button", style: "margin-top:0.5rem",
+          onclick: () => { close(false); onReplace(); },
+        }, "Replace it in these instead…") : null,
+      ].filter(Boolean)));
+      // childCount is a number from the tree, or true from the list (which knows only that there are some).
+      if (childCount) rows.push(el("p", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1);margin:0 0 0.5rem" },
+        childCount === true ? "Direct children will become standalone BOM Nodes." : `${childCount} direct child${childCount > 1 ? "ren" : ""} will become standalone BOM Nodes.`));
+      if (role === "rushroom") rows.push(impactSlot);
+      rows.push(el("p", { style: "font-size:0.8125rem;font-weight:700;color:#e05454;margin:0.75rem 0 1.1rem" }, "This cannot be undone."));
+      rows.push(el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem" }, [
+        el("button", { class: "btn btn-sm", type: "button", onclick: () => close(false) }, "Cancel"),
+        el("button", { type: "button", style: "background:#e05454;color:#fff;border:none;border-radius:6px;padding:0.45rem 1.1rem;font-size:0.875rem;font-weight:700;cursor:pointer;letter-spacing:0.01em", onclick: () => close(true) }, "Delete Permanently"),
+      ]));
+      mo.append(el("div", { style: "background:var(--bg,#fff);border:2px solid #e05454;border-radius:10px;padding:1.5rem;width:min(520px,95vw);max-height:90vh;overflow-y:auto;box-shadow:0 8px 40px #0003" }, rows));
+      document.body.append(mo);
+      if (role === "rushroom") {
+        loadBomImpact(token, comp.id)
+          .then((imp) => setChildren(impactSlot, bomImpactPanel(imp, { kind: "delete" })))
+          .catch((ex) => setChildren(impactSlot, bomImpactPanel({ error: ex.message }, { kind: "delete" })));
+      }
+    });
+  }
+
+  // Remove one link from one assembly: the part stays in the registry.
+  function confirmUnlinkComponent(child, parent, edgeId, token, role) {
+    return new Promise((resolve) => {
+      const box = el("div", {});
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+      const impactSlot = el("div", {}, role === "rushroom" ? bomImpactPanel(null) : null);
+      setChildren(box,
+        el("p", { style: "margin:0 0 0.5rem;font-size:0.875rem" }, ["Remove ", el("strong", {}, child.name), " from ", el("strong", {}, parent.name || "this assembly"), "?"]),
+        el("p", { class: "muted", style: "margin:0;font-size:0.8125rem" }, "The component stays in the registry and can be re-linked. This cannot be undone."),
+        role === "rushroom" ? impactSlot : null,
+        el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem;margin-top:1rem" }, [
+          el("button", { class: "btn btn-sm", type: "button", onclick: () => finish(false) }, "Cancel"),
+          el("button", { class: "btn btn-sm", type: "button", style: "background:#e05454;color:#fff;border-color:#e05454", onclick: () => finish(true) }, "Remove"),
+        ]),
+      );
+      const closeModal = openModal(`Remove from assembly`, box);
+      // Esc, ✕ or a click outside close without removing.
+      const watch = new MutationObserver(() => { if (!box.isConnected) { watch.disconnect(); if (!done) { done = true; resolve(false); } } });
+      watch.observe(document.body, { childList: true });
+      if (role === "rushroom") {
+        const change = { kind: "unlink", edges: [edgeId] };
+        loadBomImpact(token, child.id)
+          .then((imp) => setChildren(impactSlot, bomImpactPanel(imp, change)))
+          .catch((ex) => setChildren(impactSlot, bomImpactPanel({ error: ex.message }, change)));
+      }
+    });
+  }
+
   function replaceEverywhereModal(comp, token, opts = {}) {
     const box = el("div", {});
     const close = openModal(`Replace “${comp.name}” everywhere`, box);
-    const state = { replacement: null, preview: null, edges: new Set(), maps: new Set(), renames: {}, deactivate: false };
+    const state = { replacement: null, preview: null, edges: new Set(), maps: new Set(), renames: {}, deactivate: false, impact: null };
+    // Keys through every assembly above the part, and open orders (docs/BOM_IMPACT.md).
+    loadBomImpact(token, comp.id)
+      .then((imp) => { state.impact = imp; })
+      .catch((ex) => { state.impact = { error: ex.message }; })
+      .then(() => { if (state.preview) paint(); });
     const err = el("div", { style: "min-height:1.2rem;font-size:0.8125rem;margin-top:0.4rem;color:#e05454" }, "");
     const go = el("button", { class: "btn btn-primary btn-sm", type: "button", disabled: true }, "Replace");
     const body = el("div", { style: "margin:0.6rem 0" }, el("div", { class: "loading" }, "Finding where it is used…"));
@@ -6717,6 +6813,14 @@
       state.maps = new Set(state.replacement ? (p.planner_mappings || []).map((m) => m.id) : []);
       state.renames = {};
       paint();
+    }
+
+    // Keys that keep the old part after this replace: worth knowing before setting it inactive.
+    function stillOld() {
+      const core = window.PortalBomImpact;
+      if (!core || !state.impact || !state.impact.keys) return 0;
+      const change = { kind: "replace", edges: state.edges, mappings: state.maps };
+      return state.impact.keys.filter((k) => ["stays", "partly"].includes(core.keyOutcome(k, change))).length;
     }
 
     function paint() {
@@ -6795,7 +6899,7 @@
         rep && maps.length ? el("div", { style: "margin-top:0.6rem" }, [
           el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Website planner mappings that point at this part"),
           ...maps.map((m) => {
-            const cb = el("input", { type: "checkbox", onchange: (e) => { e.target.checked ? state.maps.add(m.id) : state.maps.delete(m.id); } });
+            const cb = el("input", { type: "checkbox", onchange: (e) => { e.target.checked ? state.maps.add(m.id) : state.maps.delete(m.id); paint(); } });
             cb.checked = state.maps.has(m.id);
             return el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;margin-top:0.2rem;cursor:pointer" }, [
               cb, el("span", {}, `${m.source_type}: ${m.source_key} (revision ${m.mapping_revision} → ${m.mapping_revision + 1})`),
@@ -6803,14 +6907,17 @@
           }),
         ]) : null,
         rep ? (() => {
-          const cb = el("input", { type: "checkbox", onchange: (e) => { state.deactivate = e.target.checked; } });
+          const cb = el("input", { type: "checkbox", onchange: (e) => { state.deactivate = e.target.checked; paint(); } });
           cb.checked = state.deactivate;
           return el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;margin-top:0.6rem;cursor:pointer" }, [
             cb, el("span", {}, ["Set ", el("strong", {}, comp.name), " inactive afterwards (it is kept, never deleted)"]),
           ]);
         })() : null,
+        rep && state.deactivate && stillOld() ? el("div", { style: "font-size:0.8125rem;color:#b45309;margin-top:0.35rem" },
+          `⚠ ${stillOld()} storefront key${stillOld() === 1 ? "" : "s"} will still resolve to “${comp.name}” after it is set inactive.`) : null,
+        rep ? bomImpactPanel(state.impact, { kind: "replace", edges: state.edges, mappings: state.maps }) : null,
         rep ? el("p", { class: "muted", style: "margin:0.6rem 0 0;font-size:0.75rem" },
-          "The old links are closed with today's date and kept in the history. Orders in Order Operations keep the BOM they already resolved; the new part is used the next time an order's BOM is resolved.") : null,
+          "The old links are closed with today's date and kept in the history.") : null,
       );
       paintGo();
     }
@@ -9123,6 +9230,21 @@
         }
         syncConditionalFields();
         statusSel.addEventListener("change", syncConditionalFields);
+        // Setting a part inactive or replaced: show which storefront keys still
+        // resolve to it, and which open orders hold it (docs/BOM_IMPACT.md).
+        const lifecycleImpact = el("div", {});
+        let lifecycleImpactData = null;
+        statusSel.addEventListener("change", () => {
+          const leaving = ["inactive", "replaced"].includes(statusSel.value) && !["inactive", "replaced"].includes(currentStatus);
+          if (!leaving || role !== "rushroom") { lifecycleImpact.replaceChildren(); return; }
+          const paintImpact = () => setChildren(lifecycleImpact, bomImpactPanel(lifecycleImpactData, { kind: "inactive" }, { title: `Impact of setting it ${statusSel.value}` }));
+          paintImpact();
+          if (lifecycleImpactData) return;
+          loadBomImpact(token, componentId)
+            .then((imp) => { lifecycleImpactData = imp; })
+            .catch((ex) => { lifecycleImpactData = { error: ex.message }; })
+            .then(() => { if (lifecycleImpact.isConnected && lifecycleImpact.childNodes.length) paintImpact(); });
+        });
 
         const TYPE_OPTS = [["part", "Part"], ["sub_assembly", "Sub-Assembly"], ["phantom_assembly", "Kit (picked together, not built)"], ["finished_good", "Finished Good"]];
         const currentType = nodeData?.type || "part";
@@ -9238,7 +9360,7 @@
         };
 
         const lbl = (text) => el("span", { style: "font-size:0.75rem;font-weight:600;color:var(--muted,#8b93a1);display:block;margin-bottom:3px;text-transform:uppercase;letter-spacing:0.04em" }, text);
-        const statusColWrapper = el("div", {}, [lbl("Lifecycle status"), statusSel, replNoteArea, flagReasonArea]);
+        const statusColWrapper = el("div", {}, [lbl("Lifecycle status"), statusSel, replNoteArea, flagReasonArea, lifecycleImpact]);
         const categoryColWrapper = el("div", {}, [lbl("Category"), catSel]);
         const partTypeColWrapper = el("div", {}, [lbl("Part type"), ptSel]);
 

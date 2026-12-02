@@ -96,6 +96,9 @@ Ask on Drawing Templates (0079, no new table; docs/DRAWING_TEMPLATES.md phase 7,
         a sandbox's Ask turns are drawing_spec_turns rows with change_id (thread_key change:<id>,
         scope null); close reason "added" (Add) beside kept/applied/discarded/moved/legacy; a probe
         catch is a catch item with request.probe_rule, never read as the sandbox's own catch
+Replace everywhere (0080, no new table): one Save is ONE database function, bom_replace_component():
+        chosen links close (effective_to = today) and reopen on the new part with quantity, stage,
+        condition and In-the-box kept; planner mappings get a new revision; history on every part touched
 Custom fields (PROP-040): custom_spec_fields
 Standard costs (Order Operations 0077): standard_cost_versions
         (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
@@ -110,6 +113,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=500 (app.js, viewer.js, styles.css; api.js ?v=434; drawing-spec-core.mjs ?v=500, template-rules-core.mjs ?v=498; standard-costs.js ?v=491)
+Frontend cache version: ?v=501 (app.js, viewer.js, styles.css; api.js ?v=434; drawing-spec-core.mjs ?v=500, template-rules-core.mjs ?v=498; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

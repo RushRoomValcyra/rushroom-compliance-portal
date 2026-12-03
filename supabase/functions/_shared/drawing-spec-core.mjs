@@ -1643,6 +1643,27 @@ export const HOUSE_STYLE_BOUNDS = Object.freeze({
 });
 export const HOUSE_STYLE_WORDS = Object.freeze({ arrow: "Arrow", text: "Text", line_visible: "Visible", line_thin: "Thin", line_hidden: "Hidden" });
 
+// The 3D cover (COVER3D contract C1-C3, docs/DRAWING_TEMPLATES.md "House style"): one closed-choice key,
+// style.cover_3d, "off" | "inside" | "outside". "off" (the default, and absent) draws today's set byte for byte;
+// "inside" puts an unnumbered page in front with a 3D view of the inside face (the face that carries the
+// machining), "outside" of the other face. Only the Base sets it, as every House style key; a part type and a
+// drawing's patch never do. Kept apart from the five numbers: HOUSE_STYLE_KEYS, DEFAULTS, BOUNDS and
+// effectiveHouseStyle stay numeric. Canonical storage omits "off", so a Base without the cover keeps its sha.
+export const HOUSE_COVER_KEY = "cover_3d";
+export const HOUSE_COVER_CHOICES = Object.freeze(["off", "inside", "outside"]);
+export const HOUSE_COVER_DEFAULT = "off";
+/** The Base sandbox's select options and the CHANGE lines. */
+export const HOUSE_COVER_WORDS = Object.freeze({ off: "Off", inside: "Inside face", outside: "Outside face" });
+// Its two errors, the engine's words verbatim (house_style.py E_COVER_TEXT, E_COVER_CHOICE): not text, then not a choice.
+const HOUSE_COVER_TEXT_ERROR = "style: cover_3d must be text";
+const HOUSE_COVER_ERROR = 'style: cover_3d must be "off", "inside" or "outside"';
+
+/** effectiveHouseCover(styleObj) → "off" | "inside" | "outside" (anything else reads as "off"). */
+export function effectiveHouseCover(styleObj) {
+  const v = isObj(styleObj) ? styleObj[HOUSE_COVER_KEY] : undefined;
+  return HOUSE_COVER_CHOICES.includes(v) ? v : HOUSE_COVER_DEFAULT;
+}
+
 // The House style words (WORDS + LEGEND contract §1): a closed list of four printed
 // words the Base may rename, and nothing more. They live in style.words, apart from
 // the five numbers: HOUSE_STYLE_KEYS, DEFAULTS and BOUNDS stay numeric, and so does
@@ -1713,6 +1734,12 @@ export function validateHouseStyle(obj, opts = {}) {
       for (const id of ids) { const err = houseWordError(id, w[id]); if (err) return { ok: false, error: err }; }
       continue;
     }
+    if (k === HOUSE_COVER_KEY) {
+      // A closed choice, like the count sign: no number, no bounds (sorts between arrow and line_hidden).
+      if (typeof obj[k] !== "string") return { ok: false, error: HOUSE_COVER_TEXT_ERROR };
+      if (!HOUSE_COVER_CHOICES.includes(obj[k])) return { ok: false, error: HOUSE_COVER_ERROR };
+      continue;
+    }
     if (!HOUSE_STYLE_KEYS.includes(k)) return { ok: false, error: `style: unknown key ${k}` };
     const v = obj[k];
     if (!isNum(v)) return { ok: false, error: `style: ${k} must be a number` };
@@ -1758,12 +1785,13 @@ export function effectiveHouseStyle(obj) {
   return out;
 }
 
-/** canonicalHouseStyle(obj) → the keys whose value differs from the default, sorted, then words
- *  (the renamed ids, sorted) when any; null when none is left. */
+/** canonicalHouseStyle(obj) → the keys whose value differs from the default, sorted (cover_3d among
+ *  them, only when not "off"), then words (the renamed ids, sorted) when any; null when none is left. */
 export function canonicalHouseStyle(obj) {
-  const e = effectiveHouseStyle(obj);
+  const e = { ...effectiveHouseStyle(obj), [HOUSE_COVER_KEY]: effectiveHouseCover(obj) };
+  const dflt = { ...HOUSE_STYLE_DEFAULTS, [HOUSE_COVER_KEY]: HOUSE_COVER_DEFAULT };
   const out = {};
-  for (const k of HOUSE_STYLE_KEYS) if (e[k] !== HOUSE_STYLE_DEFAULTS[k]) out[k] = e[k];
+  for (const k of [...HOUSE_STYLE_KEYS, HOUSE_COVER_KEY].sort()) if (e[k] !== dflt[k]) out[k] = e[k];
   const w = effectiveHouseWords(obj);
   const words = {};
   for (const k of HOUSE_WORD_KEYS) if (w[k] !== HOUSE_WORD_DEFAULTS[k]) words[k] = w[k];
@@ -1772,14 +1800,17 @@ export function canonicalHouseStyle(obj) {
 }
 
 /** "House style · arrow 5 · text 6.2 pt · lines 0.55 / 0.25 / 0.25 pt" (effective values),
- *  then " · words d = depth, s. = see sheet" only when a word is renamed, and " · count ×" when the count is ×. */
+ *  then " · words d = depth, s. = see sheet" only when a word is renamed, " · count ×" when the count is ×,
+ *  and " · 3D cover inside face" (or outside face) only when the cover is on. */
 export function houseStyleWords(obj) {
   const e = effectiveHouseStyle(obj);
   const legend = houseWordLegend(obj);
   const count = effectiveHouseWords(obj).count;
+  const cover = effectiveHouseCover(obj);
   return `House style · arrow ${String(e.arrow)} · text ${String(e.text)} pt · lines ${String(e.line_visible)} / ${String(e.line_thin)} / ${String(e.line_hidden)} pt`
     + (legend.length ? ` · words ${legend.join(", ")}` : "")
-    + (count !== HOUSE_WORD_DEFAULTS.count ? ` · count ${count}` : "");
+    + (count !== HOUSE_WORD_DEFAULTS.count ? ` · count ${count}` : "")
+    + (cover !== HOUSE_COVER_DEFAULT ? ` · 3D cover ${HOUSE_COVER_WORDS[cover].toLowerCase()}` : "");
 }
 
 /** The Base page's House style line for a body (its Lines tab, after Sheets). Kept apart from
@@ -1794,6 +1825,9 @@ export function diffHouseStyle(fromStyle, toStyle) {
   const a = effectiveHouseStyle(fromStyle), b = effectiveHouseStyle(toStyle);
   const lines = [];
   for (const k of Object.keys(HOUSE_STYLE_DEFAULTS)) if (a[k] !== b[k]) lines.push(`House style: ${HOUSE_STYLE_WORDS[k]} ${String(a[k])} \u2192 ${String(b[k])}`);
+  // The 3D cover, after the numbers: "House style: 3D cover Off → Inside face".
+  const ca = effectiveHouseCover(fromStyle), cb = effectiveHouseCover(toStyle);
+  if (ca !== cb) lines.push(`House style: 3D cover ${HOUSE_COVER_WORDS[ca]} \u2192 ${HOUSE_COVER_WORDS[cb]}`);
   // Then one line per word id whose effective word changed: "House style: depth → d".
   const wa = effectiveHouseWords(fromStyle), wb = effectiveHouseWords(toStyle);
   for (const k of HOUSE_WORD_KEYS) if (wa[k] !== wb[k]) lines.push(`House style: ${wa[k]} \u2192 ${wb[k]}`);

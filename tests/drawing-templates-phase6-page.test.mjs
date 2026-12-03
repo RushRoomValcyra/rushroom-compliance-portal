@@ -342,7 +342,7 @@ test("the page, run: Decide, the preview, Save, the saved type, an edit after a 
   noBtn("Render");
   assert.deepEqual(host.querySelectorAll(".sheet-tab").map(text), ["Rules (0)"], "Rules only");
   const pane = host.querySelector(".dtpl-pane");
-  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Board thickness Set Edge round Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden Set depth groove interrupted see sheet through c\/c count 4x 4× Set Edges Front edge as modelled ✎ /);
+  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Board thickness Set Edge round Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden 3D cover Off Inside face Outside face Set depth groove interrupted see sheet through c\/c count 4x 4× Set Edges Front edge as modelled ✎ /);
   assert.doesNotMatch(text(host.querySelector(".drawing-rail")), /Marks|Catch|Verdict/);
   // One tolerance line set: label outside its box, Set live only when the value moved.
   const dts = pane.querySelectorAll("dt");
@@ -755,8 +755,8 @@ test("the page, run: the Base sandbox's House style row — one Set, the ops in 
   const boxes = () => row().querySelectorAll("input");
   const set = () => find(row(), "button", "Set")[0];
   const type = async (values) => { const b = boxes(); for (const [i, v] of Object.entries(values)) { b[i].value = v; await b[i].fire("input"); } };
-  // One row: labels outside the boxes, the effective values, Set off until a box moves.
-  assert.equal(text(row()), "Arrow Text Visible Thin Hidden Set");
+  // One row: labels outside the boxes, the effective values, Set off until a box moves; the 3D cover select (v504) last.
+  assert.equal(text(row()), "Arrow Text Visible Thin Hidden 3D cover Off Inside face Outside face Set");
   assert.deepEqual(boxes().map((b) => b.value), ["5", "6.2", "0.55", "0.25", "0.25"]);
   assert.equal(set().disabled, true);
   await type({ 0: "5.0" });
@@ -792,6 +792,19 @@ test("the page, run: the Base sandbox's House style row — one Set, the ops in 
   await type({ 0: "5", 2: "0.55", 3: "0.25" });
   await set().click(); await P.settle();
   assert.equal(P.sandbox().sb.body.style, undefined);
+  // The 3D cover (COVER3D C1): Off by default; Inside face through the same Set; Off again drops the key.
+  const cover = () => row().querySelectorAll("select")[0];
+  assert.equal(cover().value, "off");
+  assert.equal(set().disabled, true);
+  cover().value = "inside"; await cover().fire("change");
+  assert.equal(set().disabled, false);
+  await set().click(); await P.settle();
+  assert.deepEqual(P.sandbox().sb.body.style, { cover_3d: "inside" });
+  assert.match(text(host.querySelector(".drawing-rail")), /House style: 3D cover Off → Inside face ×/);
+  assert.equal(cover().value, "inside", "the row shows the sandbox's choice");
+  cover().value = "off"; await cover().fire("change");
+  await set().click(); await P.settle();
+  assert.equal(P.sandbox().sb.body.style, undefined, "Off is sent as null: the key goes");
 });
 
 test("the page, run: the Base sandbox's House style words row — labels are the default words, one Set, dotted keys, null back to the default, a numeric Set keeps the words",

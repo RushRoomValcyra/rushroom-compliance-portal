@@ -15718,6 +15718,14 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       if (value != null) s.value = String(value);
       return s;
     };
+    // A render's numbered sheets: its sheet PNGs (the worker uploads the plan sheets only, <set>_s<N>.png). The PDF's
+    // pages also count the unnumbered 3D cover in front (COVER3D C2), so one page more than PNGs reads "+ 3D cover".
+    const dtplSheetsWords = (sum) => {
+      const pngs = sum && sum.artifacts && Array.isArray(sum.artifacts.pngs) ? sum.artifacts.pngs.length : 0;
+      const pages = sum && sum.pages != null && Number.isFinite(Number(sum.pages)) ? Number(sum.pages) : null;
+      if (!pngs) return pages != null ? String(pages) : "\u2014";
+      return pages === pngs + 1 ? `${pngs} + 3D cover` : String(pngs);
+    };
     const dtplInput = (label, value, cls) => el("input", { class: `up-text${cls ? ` ${cls}` : ""}`, type: "text", "aria-label": label, value: value == null ? "" : String(value) });
     const DTPL_TERM_WORDS = { dia: "Ø", drilled: "Drilled", through: "Through / blind", place: "Place", column: "Column", row: "Row", spacing: "Spacing", near: "Near", feature: "Groove in" };
     const DTPL_DRILLED_WORDS = { face: "a face", inside: "inside face", outside: "outside face", both: "both faces", through: "through", neither: "neither face", edge: "an edge" };
@@ -16133,7 +16141,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         el("dl", { class: "drawing-meta dtpl-verify" }, [
           el("dt", {}, "Verdict"), el("dd", { class: rWords && rWords.warn ? "is-warn" : null }, rWords ? rWords.text : "Not rendered"),
           el("dt", {}, "Rendered"), el("dd", {}, rNow && rNow.finished_at ? dtplWhen(rNow.finished_at) : "—"),
-          el("dt", {}, "Sheets"), el("dd", {}, rSum && rNow.verdict !== "failure" && rSum.pages != null ? String(rSum.pages) : "—"),
+          el("dt", {}, "Sheets"), el("dd", {}, rSum && rNow.verdict !== "failure" ? dtplSheetsWords(rSum) : "—"),
           el("dt", {}, "On"), el("dd", {}, onBase),
         ]),
         ...(notDrawn.length ? [
@@ -18251,9 +18259,9 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
 
     // ---- A Base sandbox: the House style (§5.6, DRAWING_TEMPLATES.md) ----
-    // One row: Arrow · Text · Visible · Thin · Hidden (pt, effective values), one Set.
+    // One row: Arrow · Text · Visible · Thin · Hidden (pt, effective values) · 3D cover, one Set.
     // All or nothing: one set_house_style per changed box in one apply, ordered so each
-    // step keeps thin and hidden no heavier than visible.
+    // step keeps thin and hidden no heavier than visible; the 3D cover (COVER3D C1) goes last.
     function dtplSbBaseStyle(S) {
       const SC = specCore();
       if (!SC || !SC.effectiveHouseStyle) return [];
@@ -18265,15 +18273,20 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         box.style.width = "3.5rem";
         return [k, box];
       });
+      // The 3D cover: a closed choice, Off / Inside face / Outside face; Off is sent as null (the key dropped).
+      const coverNow = SC.effectiveHouseCover ? SC.effectiveHouseCover((S.sb.body || {}).style) : null;
+      const cover = coverNow ? dtplSelect("3D cover", SC.HOUSE_COVER_CHOICES.map((v) => [v, SC.HOUSE_COVER_WORDS[v]]), coverNow) : null;
+      const coverOps = () => (cover && cover.value !== coverNow
+        ? [{ op: "set_house_style", key: SC.HOUSE_COVER_KEY, value: cover.value === SC.HOUSE_COVER_DEFAULT ? null : cover.value, reason: "" }] : []);
       const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
       const changed = () => boxes.filter(([k, box]) => box.value.trim() !== String(now[k]) && num(box.value) !== now[k]);
-      const sync = () => { const c = changed(); set.disabled = !c.length || c.some(([, box]) => num(box.value) === null); };
+      const sync = () => { const c = changed(); set.disabled = (!c.length && !coverOps().length) || c.some(([, box]) => num(box.value) === null); };
       const go = () => {
         if (set.disabled) return;
         const c = changed().map(([k, box]) => ({ op: "set_house_style", key: k, value: num(box.value), reason: "" }));
         const vis = c.find((o) => o.key === "line_visible");
         const rest = c.filter((o) => o !== vis);
-        const ops = !vis ? rest : vis.value >= now.line_visible ? [vis, ...rest] : [...rest, vis];
+        const ops = [...(!vis ? rest : vis.value >= now.line_visible ? [vis, ...rest] : [...rest, vis]), ...coverOps()];
         dtplSbApply(S, ops, { btn: set });
       };
       set.onclick = go;
@@ -18281,9 +18294,10 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         box.addEventListener("input", sync);
         box.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
       }
+      if (cover) cover.addEventListener("change", sync);
       return [
         el("h4", { class: "drawing-rail-h" }, "House style"),
-        el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(SC.HOUSE_STYLE_WORDS[k], box)), set]),
+        el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(SC.HOUSE_STYLE_WORDS[k], box)), ...(cover ? [dtplField("3D cover", cover)] : []), set]),
       ];
     }
 

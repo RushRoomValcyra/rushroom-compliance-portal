@@ -77,7 +77,7 @@ import {
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys, ownSettingsCount,
-  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts,
+  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts, effectiveHouseCover,
 } from "../_shared/drawing-spec-core.mjs";
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
@@ -2540,7 +2540,7 @@ async function queueFeatureItems(tdb: any, session: any, parts: any[]): Promise<
     tdb("drawing_template_items").select("cad_file_id, cad_sha256").eq("purpose", "features")
       .in("status", ["queued", "running"]).in("cad_file_id", fileIds),
     // A read that failed a moment ago is not asked again on every catch.
-    tdb("drawing_template_items").select("cad_file_id, cad_sha256, status, finished_at, created_at").eq("purpose", "features")
+    tdb("drawing_template_items").select("cad_file_id, cad_sha256, status, error, finished_at, created_at").eq("purpose", "features")
       .eq("status", "failed").in("cad_file_id", fileIds)
       .gte("created_at", new Date(now - FEATURES_FAIL_WINDOW_MS).toISOString()),
   ]);
@@ -3531,22 +3531,25 @@ async function pumpPreviewItem(tdb: any, item: any, agent: string, at: string, f
   const rowTypeBody = !isBase || rowType?.body == null ? null : withoutRules(rowType.body,
     (overridesOfRemovedBaseRules(scope.baseCurrent?.body ?? {}, change.body, [{ part_type_id: row.part_type_id, name: "", body: rowType.body }]) as any[])
       .map((o) => o.rule_id)).body;
-  const candidate = await previewSide(
-    isBase ? change.body : baseOn.body, isBase ? rowTypeBody : change.body, tb(scope.candidateLabel(row)));
+  const candidateSpec = isBase ? change.body : baseOn.body;
+  const candidate = await previewSide(candidateSpec, isBase ? rowTypeBody : change.body, tb(scope.candidateLabel(row)));
   const own = isBase ? candidate.spec_body_sha256 : candidate.type_body_sha256;
   if (own !== change.body_sha256) { await failItem("the sandbox's rules do not hash to their fingerprint"); return PUMP_CLOSED; }
-  let before: any = null;
+  let before: any = null, beforeCover: string | null = null;
   if (onVersion) {
     const sides: any = versionSides({ version: onVersion, baseVersion: onBase });
+    beforeCover = effectiveHouseCover(sides.spec?.style);
     const onCat = scope.catByName.get(onVersion.name);
     before = await previewSide(sides.spec, sides.type, tb(templateLine({
       kind: onVersion.kind, level: onCat?.level ?? "legacy", typeName: onCat?.title ?? onVersion.name,
       version: onVersion.version, baseVersion: onBase?.version ?? null,
     })));
   }
+  // The 3D cover of each side (House style cover_3d): the sheet PNGs and the dimension list do not
+  // show it (the cover is an unnumbered page in the PDF only), so the finish reads it from here.
   const want = {
-    before: before ? { spec: before.spec_body_sha256, type: before.type_body_sha256, patch: patch_sha256 } : null,
-    candidate: { spec: candidate.spec_body_sha256, type: candidate.type_body_sha256, patch: patch_sha256 },
+    before: before ? { spec: before.spec_body_sha256, type: before.type_body_sha256, patch: patch_sha256, cover: beforeCover } : null,
+    candidate: { spec: candidate.spec_body_sha256, type: candidate.type_body_sha256, patch: patch_sha256, cover: effectiveHouseCover(candidateSpec?.style) },
   };
   const specName = isBase ? scope.sets.base?.spec?.name ?? "flat_panel" : baseOn.name;
   const { data: job, error } = await tdb("drawing_render_jobs").insert({
@@ -11659,6 +11662,7 @@ Deno.serve(async (req) => {
       const { want: _want, key: _key, kind: _kind, issue: _issue, cad_revision: _rev, on_label: _on, candidate_label: _cand, sampled: _sampled, ...fingerprint } = item.request || {};
       const summary: any = previewSummary({
         result: res, beforeRows, afterRows, fingerprint, artifacts: sheets,
+        cover: { before: want.before?.cover ?? null, after: want.candidate?.cover ?? null },
         changeRuleIds: ownRules.map((r: any) => r.id), rules: ownRules.map((r: any) => ({ id: r.id, measure: r.measure })),
       });
       const words = summary.verdict === "failure" ? `Not drawn · ${summary.failure}`.slice(0, 600)

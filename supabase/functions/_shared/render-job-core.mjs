@@ -14,7 +14,7 @@
  * lists have different owners (the add-in, the drawing worker).
  */
 
-import { diffDimensionLists, describeDiffHead, describeRowKind, movedRows, liveHead as chainLiveHead, overlapEntries } from "./drawing-spec-core.mjs";
+import { diffDimensionLists, describeDiffHead, describeRowKind, movedRows, liveHead as chainLiveHead, overlapEntries, HOUSE_COVER_CHOICES, HOUSE_COVER_WORDS } from "./drawing-spec-core.mjs";
 import { ruleEffects, shadowedBy, effectWords } from "./template-rules-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -467,8 +467,12 @@ export function sandboxRenderSummary(result) {
 // ---------------------------------------------------------------------------
 /** The raw-features format the portal caches under. MUST equal
  *  fusion_scripts/catch.py's FEATURES_FORMAT: a cache row of another format is
- *  never handed to the engine. */
-export const FEATURES_FORMAT = 1;
+ *  never handed to the engine. 2 since v504 (the Rev G engine merge, merge_handover
+ *  §7.4): format 2 adds `cones`, `round_max` and `open_at` on every floor, and the
+ *  merged engine refuses a format 1 row by name. No migration: every cache read is
+ *  filtered on this number, so the format 1 rows are simply not found, and the next
+ *  catch (or a STEP sent) queues a format 2 read per part (queueFeatureItems). */
+export const FEATURES_FORMAT = 2;
 
 const hex64 = (v) => /^[0-9a-f]{64}$/i.test(String(v ?? "")) ? String(v).toLowerCase() : null;
 const plainObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -509,9 +513,17 @@ const itemTime = (it) => {
   return Number.isFinite(t) ? t : NaN;
 };
 
+/** A features read refused because the engine writes another format than the portal reads
+ *  (featuresFinishCheck's words). It says the engine's version, not the STEP: between the portal
+ *  deploy and the engine's (ROADMAP v504) every read fails this way. */
+export const FEATURES_FORMAT_REFUSAL = /^features format (\d+|missing); the portal reads format \d+$/;
+
 /** The (file, sha) keys whose features must not be queued again now.
- *  `items` features items [{ cad_file_id, cad_sha256, status, finished_at, created_at }]
- *  (other statuses are ignored), `nowMs` the clock. → Set of featureKey. */
+ *  `items` features items [{ cad_file_id, cad_sha256, status, error, finished_at, created_at }]
+ *  (other statuses are ignored), `nowMs` the clock. → Set of featureKey.
+ *  A format refusal (FEATURES_FORMAT_REFUSAL) holds the key for the cooldown like any failure,
+ *  but is not counted toward FEATURES_MAX_FAILS: it is no fault of the STEP, so once the
+ *  engine is brought level a catch reads the part again after the cooldown, not after 24 h. */
 export function featureRetryBlocked(items, nowMs) {
   const fails = new Map();
   for (const it of Array.isArray(items) ? items : []) {
@@ -520,7 +532,7 @@ export function featureRetryBlocked(items, nowMs) {
     if (!Number.isFinite(t) || nowMs - t > FEATURES_FAIL_WINDOW_MS) continue;
     const k = featureKey(it.cad_file_id, it.cad_sha256);
     const f = fails.get(k) || { count: 0, newest: -Infinity };
-    f.count++;
+    if (!FEATURES_FORMAT_REFUSAL.test(String(it.error ?? ""))) f.count++;
     if (t > f.newest) f.newest = t;
     fails.set(k, f);
   }
@@ -846,8 +858,12 @@ export function normalisePreviewArtifacts(prefix, raw) {
  *   changeRuleIds  the ids of the rules of the change's own level ("takes 0" is said of those only)
  *   artifacts      normalisePreviewArtifacts' answer
  *   rules          the rules the candidate was drawn with [{ id, measure }] (what the drawing keeps is read against them)
+ *   cover          { before, after }: each side's House style cover_3d ("off" | "inside" | "outside"), as the
+ *                  pump wrote it on want; null when not known (an item asked before the cover existed). The
+ *                  cover is an unnumbered PDF page outside the sheet PNGs and the dimension list, so neither
+ *                  sheets_identical nor the two lists can see it: a side whose cover differs is a difference.
  */
-export function previewSummary({ result, beforeRows, afterRows, fingerprint, changeRuleIds, artifacts, rules } = {}) {
+export function previewSummary({ result, beforeRows, afterRows, fingerprint, changeRuleIds, artifacts, rules, cover } = {}) {
   const res = plainObj(result) ? result : {};
   const cand = plainObj(res.candidate) ? res.candidate : {};
   const before = plainObj(res.before) ? res.before : null;
@@ -860,8 +876,11 @@ export function previewSummary({ result, beforeRows, afterRows, fingerprint, cha
   const sheets_identical = res.sheets_identical === true ? true : res.sheets_identical === false ? false : null;
   const geometry_same = res.geometry_same === true ? true : res.geometry_same === false ? false : null;
   const dlBefore = before ? hex64(before.dimension_list_sha256) : null, dlAfter = hex64(cand.dimension_list_sha256);
+  const coverOf = (v) => (HOUSE_COVER_CHOICES.includes(v) ? v : null);
+  const coverBefore = plainObj(cover) && before ? coverOf(cover.before) : null, coverAfter = plainObj(cover) ? coverOf(cover.after) : null;
+  const cover_changed = !!coverBefore && !!coverAfter && coverBefore !== coverAfter;
   // Two sides compared; a part without a drawing has one side and nothing to compare: null, never "changed".
-  const no_difference = before ? (!failure && sheets_identical === true && !!dlBefore && dlBefore === dlAfter) : null;
+  const no_difference = before ? (!failure && !cover_changed && sheets_identical === true && !!dlBefore && dlBefore === dlAfter) : null;
   const diff = before && a && b ? diffDimensionLists(a, b) : null;
   const moved = diff ? movedRows(a, b) : 0;
   const swaps = diff ? diff.counts.datum_swaps + diff.counts.face_swaps : 0;
@@ -925,6 +944,7 @@ export function previewSummary({ result, beforeRows, afterRows, fingerprint, cha
     verdict, failure, noDifference: no_difference, effects, diffHead: diff ? restHead() : [], moved,
     sheets, baseDefault: base_default, unmatchedNew: unmatched.rules.length + unmatched.overrides.length,
     wallFlags: wall_flags, shadowed, shallBe: shall_be, sheetsIdentical: sheets_identical,
+    cover: cover_changed ? `3D cover ${HOUSE_COVER_WORDS[coverBefore]} \u2192 ${HOUSE_COVER_WORDS[coverAfter]}` : null,
   });
   const verify = plainObj(cand.verify) ? {
     round_trip: cand.verify.round_trip ?? null,
@@ -936,6 +956,7 @@ export function previewSummary({ result, beforeRows, afterRows, fingerprint, cha
     sheets_identical, geometry_same, no_difference,
     rows: { before: before ? (a ? a.length : int(before.n)) : null, after: b ? b.length : int(cand.n) },
     sheets, counts, unmatched,
+    cover: { before: coverBefore, after: coverAfter, changed: cover_changed },
     misprints: count(cand.misprints), unlinked: count(cand.unlinked_rows), wall_flags, shadowed,
     rules: ruleRows, base_default, shall_be, effect,
     before: before ? {
@@ -1264,7 +1285,9 @@ export function previewEffect({ items, changeId, onId, issueId, patchSha, cadSha
   const s = plainObj(hit.summary) ? hit.summary : {};
   const dlBefore = plainObj(s.before) ? low(s.before.dimension_list_sha256) : null;
   const dlAfter = plainObj(s.candidate) ? low(s.candidate.dimension_list_sha256) : null;
-  const same_lists = s.no_difference === true || (s.sheets_identical === true && !!dlBefore && dlBefore === dlAfter);
+  // A 3D cover switched on or off shows in neither the sheets nor the lists (previewSummary's cover).
+  const coverChanged = plainObj(s.cover) && s.cover.changed === true;
+  const same_lists = !coverChanged && (s.no_difference === true || (s.sheets_identical === true && !!dlBefore && dlBefore === dlAfter));
   return same_lists && s.verdict !== "failure" ? "no_difference" : "changes";
 }
 

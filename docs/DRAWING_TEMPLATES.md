@@ -13,7 +13,9 @@ Ask thread, the census, the millimetre guard, the probe catch; `suggestPartTypes
 (0079, v499), deployed 2026-12-01, not yet run live; see "As built in phase 7". Phase 8 is built 2026-11-29 (0075, v487), not
 deployed; see "As built in phase 8". Phase 9 is not built. House style on the Base (arrow, text and three line weights, §5.6):
 built, not deployed (2026-11-29). Words and legend in the House style (four printed words the Base
-may rename, and a legend drawn by the engine, §5.6): built, not deployed (2026-11-29).** It
+may rename, and a legend drawn by the engine, §5.6): built, not deployed (2026-11-29). The 3D cover
+(`style.cover_3d`, an unnumbered page in front with a 3D view of the part, §5.6): portal half built 2026-12-03 (v504),
+not committed, not deployed; the engine half is a patch in scratch, not applied to fusion_scripts.** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -1511,6 +1513,146 @@ default word is left on a sheet when it is renamed (kind `style`). With no word 
 moves: no legend, no extra draw, every pinned sheet unchanged. A renamed word reaches what the
 Base reaches: once a Base with a renamed word is saved, every `flat_panel` sheet that prints the
 word moves its picture (dl stays); re-pinning those cases is the owner's decision.
+
+#### 3D cover
+
+Asked by the owner on 2026-12-03 ("Yes, add it"): a 3D view of the part on the drawing set, drawn by the engine from
+the STEP, in place of the Fusion viewport captures the Rev G per-family scripts pasted onto sheet 1 by hand
+(`Rev G 2026-12-01/_build/*_iso.png`, captioned "3D VIEW, NOT TO SCALE"). Built for every family's parts, not one-off.
+
+**C1, the key.** One House style key, `style.cover_3d`, a closed choice like the count sign, not a number:
+
+| value | what is drawn |
+|---|---|
+| `"off"` (default; absent) | nothing: every render byte for byte as before |
+| `"inside"` | the cover, looking at the inside face (the engine's `inside`, the face that carries the machining) |
+| `"outside"` | the cover, looking at the other face |
+
+A value that is not text is refused with `style: cover_3d must be text`, any other text with
+`style: cover_3d must be "off", "inside" or "outside"`, the same words on both sides (engine `house_style.py`
+`E_COVER_TEXT`, `E_COVER_CHOICE`; keys are checked sorted, so `arrow` is checked before it and `line_*`, `text` and
+`words` after). The engine also refuses the key, by name, in a part type body or a drawing's patch ("cover_3d: lives
+in the Base's House style (style.cover_3d), not a part type" / "… not a drawing's patch", kind `style`). It is not one of the five numbers:
+`HOUSE_STYLE_KEYS`, defaults, bounds and the effective style stay numeric; its own constants are `HOUSE_COVER_KEY`,
+`HOUSE_COVER_CHOICES`, `HOUSE_COVER_DEFAULT`, `HOUSE_COVER_WORDS` and `effectiveHouseCover` in drawing-spec-core.
+**Canonical form**: stored only when not `"off"`, sorted among the numeric keys (`arrow`, `cover_3d`, `line_hidden` …,
+then `words`), so a Base without it keeps its sha: the production Base flat_panel v3 canonicalises to `2dd96de4…`
+before, after Off, and after Inside then back to Off (tests/cover3d-house-style.test.mjs, with the stored Base as
+`tests/fixtures/base-flat-panel-v3.json`). **Operation**: `set_house_style` with key `cover_3d` and `"inside"`,
+`"outside"`, or `"off"` / null for back to off; a numeric or word Set carries the stored cover, and a cover Set carries
+the numbers and words. Only the Base sets it, as every House style key: a part type's operations and a drawing's
+patch have no style operation, so a type or a drawing cannot. A per-type face override (a door seen from the outside
+on a Base that says inside) is a later step (ROADMAP).
+
+**The row**: in the House style row, after Hidden and before Set, one select labelled **3D cover** (outside the box)
+with Off · Inside face · Outside face, sent through the same Set and the same apply as the numbers (the cover
+operation last). The Base page line gains " · 3D cover inside face" (or outside face) only when on; History,
+Compare and CHANGE say "House style: 3D cover Off → Inside face".
+
+**C2, an unnumbered page in front.** The cover is PDF page 1, with the normal title block whose sheet field reads
+"3D". Every plan sheet keeps its number: sheet 1 is still the overview, and `sheet` in patches, sidecars,
+`see sheet N`, the Ask and `set_sheet` are all unchanged, so turning the cover on re-addresses no stored patch or Ask
+turn. "Sheet n of m" counts plan sheets only. Its PNG, if the engine writes one, is `<set>_s3d.png`, never `_s0` or
+`_s1`. What the worker and the portal need to know (read in tools/drawing-worker/worker.py and assets/viewer.js on
+2026-12-03; worker.py not changed):
+
+- The worker takes the sheet PNGs from drawset's `summary.artifacts.pngs` when that list is non-empty
+  (`local_artifacts`), uploads them in that order, and the viewer files PNG *i* as sheet *i* + 1
+  (`pngs[currentSheet - 1]`). So **the engine must list only the numbered sheets there**; then `_s3d.png`, if
+  written, is never uploaded and never misfiled. Only when that list is empty does the worker glob `<set>_s*.png`, and
+  that glob *would* pick up `_s3d.png` and sort it first (its `_s(\d+)` test fails, so it sorts as 0), shifting every
+  sheet by one. drawset always lists its PNGs when `--png` is given, so the fallback is not reached today.
+- The worker's `pages` is the PDF's page count, so with the cover on it is one more than the numbered sheets. The
+  portal's sandbox render panel therefore shows **Sheets** as the number of uploaded sheet PNGs, and "3 + 3D cover"
+  when the PDF has one page more (`dtplSheetsWords` in app.js).
+- The worker passes the Base's `style` to the engine as stored (`build_temp_spec`), so it needs no change to carry
+  `cover_3d`. Its `drawset_version` fingerprint (`RENDER_FILES`) does not name the engine's new `cover3d.py`, so an
+  uncommitted edit to that file alone would not stamp `-dirty` (ROADMAP, Discovered While Building).
+
+**C3, the camera.** The Rev G camera (owner, 2026-12-03, "Yes, match Rev G"): orthographic, near-frontal on the
+chosen face, seen from its left and from below, as the Rev G Fusion captures (`_build/*_iso.png`) were; not a true
+isometric. The part is turned so that its length runs the same way as on the overview's face view and the edge at the
+bottom of the face view is nearest the viewer (Rev G rule 26: the face view is drawn "as in the 3D view"). One engine
+function pins the convention. The caption under the image reads
+"3D VIEW, INSIDE FACE, NOT TO SCALE" (or OUTSIDE) and goes through the layout guard and `text_overlaps`.
+
+**As the engine built it** (engine-cover3d.patch on engine-revg.patch, 2026-12-03; copied here from the engine
+handover, which lived in a session scratchpad, so that the facts outlive it):
+
+- *Parse.* `house_style.parse_style` reads `cover_3d` in the sorted-key order; `Style.values()` stays the five
+  numbers, `Style.summary()` carries `cover_3d` only when on, and `style_scope` and the set-name `suffix()` ignore
+  it. Off runs nothing (`cover3d.py` is not even imported): every pinned render is byte for byte as before, and
+  `{"cover_3d": "off"}` written in the Base gives every pin of the render without it.
+- *The page.* PDF page 1, unnumbered, the same size and orientation as sheet 1, with the normal form-2 title block:
+  Sheet cell `3D`, Scale cell `none`, everything else as on the plan sheets (drawstamp stamps it like every page).
+  Nothing is registered for it: no dimension, no recorder sheet, no entity in `<set>_entities.json`. The caption's
+  ink box lives in a record of its own (`sheet: '3D'`) that `layout_guard` and `text_overlaps` read.
+- *The PNG.* `<set>_s3d.png` in the `--png` folder, NOT in `artifacts.pngs`: it is `artifacts.cover_png` and
+  `cover_3d.png` in the summary. Today's worker reads neither, so the cover reaches the portal inside the PDF only.
+  The PDF embeds the raster unresampled (200 dpi on paper).
+- *The camera* (`cover3d.camera(part, face)`, the one function). In the face view's frame (E = `part.eye`, toward
+  the viewer; R = `part.right`, paper right; U = `part.up`, paper up) the direction toward the viewer is
+  d = E·cos 15°·cos 20° − R·cos 15°·sin 20° − U·sin 15° ≈ 0.9077 E − 0.3304 R − 0.2588 U (`CAMERA_AZ_DEG = 20`,
+  `CAMERA_EL_DEG = 15`), normalised: orthographic, in front of the face, 20° toward its left edge and 15° below its
+  bottom edge. Image up `ya` is U seen along d (ya·U = cos 15°), image right `xa = ya × d` (its part along R
+  positive). So the length runs as on the overview's face view and the bottom edge is nearest the viewer. `outside`
+  uses −E and −R (the part turned about its length; U stays), so the outside face is also seen from its left and
+  below. The angles were fitted to the Rev G captures; the engine's visual sweep (47 compare pages, Rev G
+  `_compare/cover3d/`) found the same side as Fusion on every door, drawer part, back panel and the BB Narrow Shelf.
+  Fusion captured the top and bottom panels and the shelves lying flat, so those are not comparable. Five parts show
+  the other face in Fusion (Plinth S, M, L, BB Universal Plinth, Drawer Installation Panel UNIVERSAL); that is the
+  per-type face override, a later step, not the camera. The first build was a true isometric, d = (E + R − U)/√3
+  (front, right, below). The switch changed the engine's `cover3d.camera` and its two constants, the light
+  (`cover3d.light` and `DIFFUSE`, below), the docstrings of `cover3d`, `drawset.cover_page` and `house_style`, the
+  camera proof (`proofs/run_style.py` `cover_camera`), `proofs/README.md` and the hand-pinned cover PNG pins
+  (`cover3d_*`); no dimension, geometry or sheet pin moved.
+- *Shading.* A numpy z-buffer at 200 dpi on paper, 2 × 2 samples per pixel; one normal per plane face (one colour,
+  no seams), curved faces shaded per mesh node; warm grey. The light comes nearly along the view, a little left of
+  and below the viewer, as the Rev G captures are lit: the left edge palest, then the face, then the bottom edge
+  (0.97 / 0.92 / 0.83 of full; fitted to the Drawer Front L capture). The first light came from above and back-lit
+  the bottom edge, the edge nearest the viewer once the camera moved below it, so it drew dark. Edges from `HLRBRep_Algo` in the same projection
+  (visible sharp, smooth and outline edges, 0.35 pt) on top. A plane face that BRepMesh leaves without a mesh (the
+  Rev G Fixed Back Panel S / M / L: a hole whose edge touches a chamfered notch at a point) is filled from its
+  boundary wires at the plane's own depth (`faces_filled` in the summary). Same STEP, same PNG bytes.
+- *Timing* on the owner's Mac (the 3D view alone, 50 Rev G STEPs): median 0.50 s, max 0.98 s; doors 0.21-0.27 s.
+- *Dimensions untouched (C5).* With the cover on, dl, geo, n, the sidecars and verification equal the same render
+  with it off (proof cases `cover3d_left_revF` = `left_revF`, dl d8471e84; the Rev G door, bottom panel and fixed
+  back panel likewise).
+
+The engine's words, verbatim (all exit 4):
+
+| kind | words | when |
+|---|---|---|
+| `style` | `style: cover_3d must be text` | not a string (true, null, a number, a list) |
+| `style` | `style: cover_3d must be "off", "inside" or "outside"` | any other string; case-sensitive ("Inside" is refused) |
+| `style` | `cover_3d: lives in the Base's House style (style.cover_3d), not a part type` | top-level key in a type body |
+| `style` | `cover_3d: lives in the Base's House style (style.cover_3d), not a drawing's patch` | top-level key in a patch |
+| `style` | `style: lives in the Base's House style, not a part type` / `… not a drawing's patch` | `style.cover_3d` there (existing words) |
+| `cover_3d` | `cover_3d: the STEP has faces the engine cannot draw (face N has no mesh)` | a face neither meshed nor filled from its boundary |
+| `cover_3d` | `cover_3d: the STEP has faces the engine cannot draw (face N has no surface parameters)` | |
+| `cover_3d` | `cover_3d: the STEP has faces the engine cannot draw (face N has no normal)` | |
+| `cover_3d` | `cover_3d: the STEP has no faces to draw` | |
+| `cover_3d` | `cover_3d: nothing of the part faces the viewer` | |
+| `cover_3d` | `cover_3d: the part has no shape (features from a cache)` | |
+| `cover_3d` | `cover_3d: the 3D view could not be drawn (<ExceptionType>: <message>)` | any other failure inside the view |
+| `cover_3d` | `cover_3d: a set of N parts: the 3D cover draws the part of a one-part drawing` | doors_m: "a set of 2 parts" |
+| layout | `layout: sheet 3D: 1 text outside the drawing area; the farthest is '3D VIEW, …' (the 3D view caption), …` | the caption off the drawing area (cannot happen with today's box) |
+
+A `cover_3d` failure is raised before the PDF is opened: nothing is written. A part the engine refuses today (other
+faces, more than one solid, bbox not at 0) is refused as today (exit 2), before the cover. A second build whose
+cover differs prints `5b regression (same STEP twice -> identical 3D cover): FAIL` and the render does not pass.
+The portal keeps its own copy of the two parse words (drawing-spec-core) with no shared fixture to hold them level:
+`tests/fixtures/house-style-contract.json` has no cover cases (ROADMAP, Discovered While Building).
+
+**The Base preview sees the cover.** The cover is outside the sheet PNGs (`sheets_identical`) and the dimension list
+(C5), so on those two alone a cover-only Base change would read "No difference" on every row and fold the whole
+preview. The pump therefore writes each side's cover on the item (`want.before.cover`, `want.candidate.cover`,
+`effectiveHouseCover` of that side's Base style), and `previewSummary` counts a side whose cover differs as a
+difference: `no_difference` false, `cover: { before, after, changed }` on the summary, and the Effect reads
+"3D cover Off → Inside face". An item asked before v504 carries no cover and reads as before.
+
+**Close-up details** (hinge cup, grip, groove end, as the Rev G `detail_*.png` were) are not in this step (C7): they
+are the next one.
 
 **Proof pins.** A Base Save with a non-default style is mirrored into the engine's
 `specs/flat_panel.yaml`, and every `flat_panel` proof case then moves its PNG shas (dl unchanged).

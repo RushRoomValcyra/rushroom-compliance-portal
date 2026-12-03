@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import {
   FEATURES_FORMAT, ITEM_PUMP_ORDER, pickNextItem, featuresFinishCheck, catchFinishCheck, buildCatchInput, newestReleasedStep,
-  FEATURES_RETRY_COOLDOWN_MS, FEATURES_MAX_FAILS, FEATURES_FAIL_WINDOW_MS, featureKey, featureRetryBlocked, featureErrors,
+  FEATURES_RETRY_COOLDOWN_MS, FEATURES_MAX_FAILS, FEATURES_FAIL_WINDOW_MS, featureKey, featureRetryBlocked, featureErrors, FEATURES_FORMAT_REFUSAL,
 } from "../supabase/functions/_shared/render-job-core.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -201,8 +201,8 @@ test("the new tables are only read through tdb", () => {
 // ---------------------------------------------------------------------------
 const SHA = "a".repeat(64);
 
-test("FEATURES_FORMAT is 1 and equals catch.py's when the engine file is present", () => {
-  assert.equal(FEATURES_FORMAT, 1);
+test("FEATURES_FORMAT is 2 and equals catch.py's when the engine file is present (or 1 in the v504 ship window)", () => {
+  assert.equal(FEATURES_FORMAT, 2);
   // The engine repo lives outside this one; check it only where it exists.
   const p = "/Users/famqvick/Documents/Claude/Projects/VALCYRA Interiors/fusion_scripts/catch.py";
   let py = null;
@@ -210,7 +210,16 @@ test("FEATURES_FORMAT is 1 and equals catch.py's when the engine file is present
   if (py) {
     const m = py.match(/^FEATURES_FORMAT\s*=\s*(\d+)/m);
     assert.ok(m, "catch.py has no FEATURES_FORMAT constant");
-    assert.equal(Number(m[1]), FEATURES_FORMAT, "catch.py and render-job-core disagree on FEATURES_FORMAT");
+    // The ship order (ROADMAP v504, merge_handover §7.4): the portal reads format 2 first, then the engine
+    // patches are applied to fusion_scripts. Between the two the live catch.py still says 1; nothing is drawn
+    // wrong meanwhile (each side refuses the other by name). The allowance is tied to the engine's own state:
+    // 1 passes only while the engine has no cover3d.py (engine-cover3d.patch, applied with engine-revg.patch,
+    // adds it). Once it is there, only 2 passes; then drop the 1 and this branch.
+    let applied = false;
+    try { readFileSync(p.replace(/catch\.py$/, "cover3d.py")); applied = true; } catch { /* the engine patches are not applied yet */ }
+    const ok = applied ? [FEATURES_FORMAT] : [FEATURES_FORMAT, 1];
+    assert.ok(ok.includes(Number(m[1])),
+      `catch.py says FEATURES_FORMAT ${m[1]}; render-job-core says ${FEATURES_FORMAT}${applied ? " (the engine patches are applied: only 2 is right)" : ""}`);
   }
 });
 
@@ -225,19 +234,37 @@ test("the pump order puts features and catch first", () => {
 });
 
 test("featuresFinishCheck: the item's bytes, the portal's format, an object", () => {
-  assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: "b".repeat(64), features_format: 1, features: {} }, itemCadSha: SHA }),
+  assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: "b".repeat(64), features_format: 2, features: {} }, itemCadSha: SHA }),
     { error: "STEP changed while reading its features" });
-  assert.match(featuresFinishCheck({ result: { cad_sha256: SHA, features_format: 2, features: {} }, itemCadSha: SHA }).error, /format 2/);
-  assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: SHA, features_format: 1, features: [] }, itemCadSha: SHA }), { error: "No features returned" });
-  const ok = featuresFinishCheck({ result: { cad_sha256: SHA.toUpperCase(), features_format: 1, features: { holes: [] }, drawset_version: "3.2" }, itemCadSha: SHA });
-  assert.deepEqual(ok, { features_format: 1, features: { holes: [] }, cad_sha256: SHA, drawset_version: "3.2" });
+  // A format 1 engine (the live checkout before the v504 engine patches) is refused by name, never cached.
+  assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: SHA, features_format: 1, features: { holes: [] } }, itemCadSha: SHA }),
+    { error: "features format 1; the portal reads format 2" });
+  assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: SHA, features: {} }, itemCadSha: SHA }),
+    { error: "features format missing; the portal reads format 2" });
+  assert.match(featuresFinishCheck({ result: { cad_sha256: SHA, features_format: 3, features: {} }, itemCadSha: SHA }).error, /format 3/);
+  assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: SHA, features_format: 2, features: [] }, itemCadSha: SHA }), { error: "No features returned" });
+  const ok = featuresFinishCheck({ result: { cad_sha256: SHA.toUpperCase(), features_format: 2, features: { holes: [] }, drawset_version: "3.2" }, itemCadSha: SHA });
+  assert.deepEqual(ok, { features_format: 2, features: { holes: [] }, cad_sha256: SHA, drawset_version: "3.2" });
+});
+
+test("format 1 cache rows are re-read, not migrated: every cache read and the queue filter on FEATURES_FORMAT", () => {
+  // queueFeatureItems counts a part as read only when a row of THIS format exists, so after the bump every
+  // part's next catch (or a STEP sent) queues a format 2 read; the format 1 rows stay, unread.
+  const api = readFileSync(new URL("../supabase/functions/portal-api/index.ts", import.meta.url), "utf8");
+  const at = api.indexOf("async function queueFeatureItems(");
+  assert.ok(at > 0);
+  const fn = api.slice(at, api.indexOf("\n}\n", at));
+  assert.match(fn, /tdb\("cad_feature_cache"\)\.select\("cad_file_id, sha256"\)\.in\("cad_file_id", fileIds\)\.eq\("features_format", FEATURES_FORMAT\)/);
+  assert.equal((api.match(/tdb\("cad_feature_cache"\)\.select\(/g) || []).length, (api.match(/\.eq\("features_format", FEATURES_FORMAT\)/g) || []).length,
+    "every cache read is filtered on the format");
+  assert.doesNotMatch(api, /features_format",\s*1\b/, "no read pinned to format 1");
 });
 
 test("catchFinishCheck: one answer per part asked", () => {
   assert.deepEqual(catchFinishCheck({ result: {}, itemParts: [] }), { error: "No catch returned" });
   const parts = [{ component_id: "p1" }, { component_id: "p2" }];
   assert.match(catchFinishCheck({ result: { catch: { parts: [{ key: "p1" }] } }, itemParts: parts }).error, /1 of 2 parts/);
-  const out = { features_format: 1, parts: [{ key: "p1" }, { key: "p2" }], candidates: [], mark: null };
+  const out = { features_format: 2, parts: [{ key: "p1" }, { key: "p2" }], candidates: [], mark: null };
   assert.deepEqual(catchFinishCheck({ result: { catch: out, drawset_version: "3.2" }, itemParts: parts }), { catch: out, drawset_version: "3.2" });
 });
 
@@ -305,6 +332,22 @@ test("featureRetryBlocked: ten minutes after a failure, or three failures in a d
   // Only failed items count, and rows without a file or sha are ignored.
   assert.deepEqual([...featureRetryBlocked([fail("f1", A, 1, { status: "done" }), fail(null, A, 1), fail("f1", null, 1), null], now)], []);
   assert.deepEqual([...featureRetryBlocked(null, now)], []);
+  // A format refusal (the v504 ship window: the portal reads 2, the live engine writes 1) holds the
+  // cooldown but is not counted toward the day's three: the part is read again 10 min after the engine is level.
+  const fmt = (min) => fail("f1", A, min, { error: featuresFinishCheck({ result: { cad_sha256: A, features_format: 1, features: {} }, itemCadSha: A }).error });
+  assert.equal(fmt(1).error, `features format 1; the portal reads format ${FEATURES_FORMAT}`);
+  assert.ok(FEATURES_FORMAT_REFUSAL.test(fmt(1).error));
+  assert.deepEqual([...featureRetryBlocked([fmt(5)], now)], [`f1:${A}`], "the cooldown still holds");
+  assert.deepEqual([...featureRetryBlocked([fmt(60), fmt(120), fmt(180), fmt(240)], now)], [], "four refusals in a day do not block");
+  assert.deepEqual([...featureRetryBlocked([fmt(60), fail("f1", A, 120), fail("f1", A, 180)], now)], [], "two real failures and a refusal: not three");
+  assert.deepEqual([...featureRetryBlocked([fmt(60), fail("f1", A, 120, { error: "STEP could not be read" }), fail("f1", A, 180), fail("f1", A, 200)], now)], [`f1:${A}`]);
+  assert.ok(!FEATURES_FORMAT_REFUSAL.test("STEP changed while reading its features"));
+  assert.ok(FEATURES_FORMAT_REFUSAL.test("features format missing; the portal reads format 2"));
+});
+
+test("queueFeatureItems reads each failed item's error, so a format refusal is told apart", () => {
+  const q = between("async function queueFeatureItems(", "/** The pump's half for");
+  assert.match(q, /\.select\("cad_file_id, cad_sha256, status, error, finished_at, created_at"\)\.eq\("purpose", "features"\)/);
 });
 
 test("featureErrors: the newest features item per bytes, only when it failed", () => {

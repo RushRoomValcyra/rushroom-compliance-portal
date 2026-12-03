@@ -14,7 +14,7 @@
 import {
   parseTolerance, promoteTemplate, diffTemplateBodies, diffDimensionLists, describeRowKind, describeAt, atEquals, POS_SWAP,
   HOUSE_STYLE_KEYS, HOUSE_STYLE_DEFAULTS, validateHouseStyle, canonicalHouseStyle, effectiveHouseStyle,
-  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords,
+  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords, HOUSE_COVER_KEY, effectiveHouseCover,
 } from "./drawing-spec-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -792,8 +792,9 @@ export const BASE_SPEC_OPS = Object.freeze(["set_tolerance", "set_sheet_plan"]);
 /** The Base's House style (HOUSE_STYLE contract §4.3): one key per operation,
  *  {op: "set_house_style", key, value: <number> | null, reason}; null = back to the
  *  default. A word is the dotted key "words.<id>" (WORDS + LEGEND contract §4.2) with a
- *  string value, or null for its default. Kept apart from BASE_SPEC_OPS: it never goes
- *  through promoteTemplate. */
+ *  string value, or null for its default. The 3D cover is the key "cover_3d" with "off",
+ *  "inside" or "outside", or null for "off" (COVER3D contract C1). Kept apart from
+ *  BASE_SPEC_OPS: it never goes through promoteTemplate. */
 export const BASE_STYLE_OPS = Object.freeze(["set_house_style"]);
 const NOT_A_BASE_CHANGE = "Not a change the Base takes";
 /** Which key of a body a rule operation writes. */
@@ -844,12 +845,16 @@ function applyBaseOp(body, op, opts = {}) {
       const id = key.slice("words.".length);
       if (!HOUSE_WORD_KEYS.includes(id)) return { error: `style: unknown word ${id}` };
       const value = op.value === null || op.value === undefined ? HOUSE_WORD_DEFAULTS[id] : op.value;
-      style = { ...effectiveHouseStyle(src.style), words: { ...effectiveHouseWords(src.style), [id]: value } };
+      style = { ...effectiveHouseStyle(src.style), [HOUSE_COVER_KEY]: effectiveHouseCover(src.style), words: { ...effectiveHouseWords(src.style), [id]: value } };
+    } else if (key === HOUSE_COVER_KEY) {
+      // The 3D cover: null = "off"; the stored numbers and words ride along.
+      const value = op.value === null || op.value === undefined ? "off" : op.value;
+      style = { ...effectiveHouseStyle(src.style), words: effectiveHouseWords(src.style), [HOUSE_COVER_KEY]: value };
     } else {
       if (typeof key !== "string" || !HOUSE_STYLE_KEYS.includes(key)) return { error: `style: unknown key ${String(key)}` };
       const value = op.value === null || op.value === undefined ? HOUSE_STYLE_DEFAULTS[key] : op.value;
-      // The stored words ride along: a numeric Set never erases them.
-      style = { ...effectiveHouseStyle(src.style), words: effectiveHouseWords(src.style), [key]: value };
+      // The stored words and the 3D cover ride along: a numeric Set never erases them.
+      style = { ...effectiveHouseStyle(src.style), [HOUSE_COVER_KEY]: effectiveHouseCover(src.style), words: effectiveHouseWords(src.style), [key]: value };
     }
     const v = validateHouseStyle(style, { sameLater: !!(isObj(opts) && opts.sameLater) });
     if (!v.ok) return { error: v.error };
@@ -930,6 +935,10 @@ function replayBaseOpsOnce(startBody, ops, oldStartBody, runs) {
     if (old && isObj(op) && op.op === "set_house_style" && HOUSE_STYLE_KEYS.includes(op.key)) {
       // A House style key the newer Base changed as well conflicts, as a tolerance line does.
       if (effectiveHouseStyle(old.style)[op.key] !== effectiveHouseStyle(startBody.style)[op.key]) { block(ALSO); return; }
+    }
+    if (old && isObj(op) && op.op === "set_house_style" && op.key === HOUSE_COVER_KEY) {
+      // The 3D cover the newer Base changed as well conflicts the same way.
+      if (effectiveHouseCover(old.style) !== effectiveHouseCover(startBody.style)) { block(ALSO); return; }
     }
     if (old && isObj(op) && op.op === "set_house_style" && typeof op.key === "string" && op.key.startsWith("words.")) {
       // A word the newer Base renamed as well conflicts the same way.
@@ -1208,7 +1217,7 @@ export function shadowedBy(afterRows, rules) {
  *  Effect cell of one preview row, in a fixed order. A named failure stands
  *  alone; "No difference" is followed only by what the drawing keeps. */
 export function effectWords({
-  verdict, failure, noDifference, effects, diffHead, moved, sheets, baseDefault, unmatchedNew, wallFlags, shadowed, shallBe, sheetsIdentical,
+  verdict, failure, noDifference, effects, diffHead, moved, sheets, baseDefault, unmatchedNew, wallFlags, shadowed, shallBe, sheetsIdentical, cover,
 } = {}) {
   if (verdict === "failure") return [{ text: str(failure) || "Not drawn", tone: "warn" }];
   const kept = (Array.isArray(shadowed) ? shadowed : []).filter(isObj);
@@ -1217,6 +1226,8 @@ export function effectWords({
     : [];
   if (noDifference === true) return [{ text: "No difference", tone: "muted" }, ...keptSeg];
   const out = [];
+  // The 3D cover switched (previewSummary's words): the one change a cover-only Base change makes.
+  if (str(cover)) out.push({ text: str(cover), tone: "" });
   const rules = (Array.isArray(effects) ? effects : []).filter(isObj);
   for (const r of rules) {
     for (const g of Array.isArray(r.now) ? r.now : []) if (g && g.n > 0) out.push({ text: `${r.name}: ${g.n} now ${g.words}`, tone: "" });

@@ -1,0 +1,180 @@
+// BOM consistency: the checks that keep the chain right without fixing it by hand
+// (Matte, 2026-12-03; docs/BOM_CONSISTENCY.md).
+//
+// 1. Names above a renamed part: an assembly named after the part follows the new name.
+// 2. Identical assemblies: two active assemblies with the same contents are one part twice.
+// 3. Storefront keys against their family: a door key whose BOM lacks what every other
+//    key of the same width (or the same handle) holds points at the wrong part.
+//
+// One file for portal-api, the browser (window.PortalBomConsistency) and the tests.
+
+import { suggestRename } from "./replace-part-core.mjs";
+
+export { suggestRename };
+
+/** Deepest walk below a key's target before giving up (cycles are refused by a trigger anyway). */
+export const MAX_DEPTH = 30;
+/** A family needs this many keys before an outlier means anything. */
+export const MIN_FAMILY = 3;
+/**
+ * A part is expected in a family when at least this share of its keys reach it. Half, not
+ * a clear majority: on 2026-12-03 the 580 mm keys were split 6 / 4 / 2 between three doors,
+ * and only half reached the right one.
+ */
+export const EXPECTED_SHARE = 1 / 2;
+
+/**
+ * door_left_389mm_color_white_handle_knob_color_gold → parts of the key.
+ * handleType is null for the old keys without one (handle_color_white).
+ */
+export function parseDoorKey(key) {
+  const m = /^door_(left|right)_(\d+)mm_color_([a-z0-9]+)_handle(?:_([a-z]+))?_color_([a-z0-9]+)$/.exec(String(key || ""));
+  if (!m) return null;
+  return { side: m[1], width: m[2], color: m[3], handleType: m[4] || null, handleColor: m[5] };
+}
+
+/**
+ * The families a key belongs to: its door (width and colour), and, when it names a handle
+ * type, its handle (type and colour). Each family also says what varies inside it (`across`):
+ * the handle within a door family, the door width within a handle family. A part is only
+ * expected when keys from at least two of those values reach it, so a cut-out part, which
+ * only cut-out keys hold, is never expected of a knob door, and a door, which only one width
+ * holds, never of a handle. Keys without a handle type are the old cut-out keys.
+ */
+export function keyFamilies(sourceKey) {
+  const k = parseDoorKey(sourceKey);
+  if (!k) return [];
+  const type = k.handleType || "cutout";
+  const fams = [{ id: `door:${k.width}:${k.color}`, label: `${k.width} mm ${k.color} doors`, across: type }];
+  if (k.handleType) fams.push({ id: `handle:${k.handleType}:${k.handleColor}`, label: `${k.handleColor} ${k.handleType} handles`, across: k.width });
+  return fams;
+}
+
+/** Every part below `rootId` through active edges, the root included. edges: [{parent_id, child_id}]. */
+export function partsBelow(rootId, childrenOf) {
+  const seen = new Set([rootId]);
+  let frontier = [rootId];
+  for (let d = 0; frontier.length && d < MAX_DEPTH; d++) {
+    const next = [];
+    for (const id of frontier) for (const c of childrenOf.get(id) || []) {
+      if (!seen.has(c)) { seen.add(c); next.push(c); }
+    }
+    frontier = next;
+  }
+  return seen;
+}
+
+export function childrenIndex(edges) {
+  const idx = new Map();
+  for (const e of edges || []) {
+    if (!idx.has(e.parent_id)) idx.set(e.parent_id, []);
+    idx.get(e.parent_id).push(e.child_id);
+  }
+  return idx;
+}
+
+/**
+ * Keys that miss what the rest of their family holds.
+ *
+ * @param {Array<{id:string,source_type:string,source_key:string,target_component_id:string}>} mappings active
+ * @param {Array<{parent_id:string,child_id:string}>} edges active
+ * @param {Record<string,{id:string,name:string,part_number?:string}>} components
+ * @returns {Array<{mapping_id,source_key,target,family,expected:Array<{id,name,part_number}>}>}
+ */
+export function keyOutliers(mappings, edges, components) {
+  const kids = childrenIndex(edges);
+  const below = new Map();
+  const holds = (m) => {
+    if (!below.has(m.target_component_id)) below.set(m.target_component_id, partsBelow(m.target_component_id, kids));
+    return below.get(m.target_component_id);
+  };
+  const fams = new Map();
+  for (const m of mappings || []) {
+    if (m.source_type && m.source_type !== "door") continue;
+    for (const f of keyFamilies(m.source_key)) {
+      if (!fams.has(f.id)) fams.set(f.id, { label: f.label, keys: [] });
+      fams.get(f.id).keys.push({ ...m, across: f.across });
+    }
+  }
+  const out = [];
+  for (const [, fam] of fams) {
+    if (fam.keys.length < MIN_FAMILY) continue;
+    const count = new Map();
+    const spread = new Map();
+    for (const m of fam.keys) for (const id of holds(m)) {
+      if (id === m.target_component_id) continue;
+      count.set(id, (count.get(id) || 0) + 1);
+      if (!spread.has(id)) spread.set(id, new Set());
+      spread.get(id).add(m.across);
+    }
+    const expected = [...count]
+      .filter(([id, n]) => n >= fam.keys.length * EXPECTED_SHARE && n < fam.keys.length && spread.get(id).size >= 2)
+      .map(([id]) => id);
+    if (!expected.length) continue;
+    for (const m of fam.keys) {
+      const missing = expected.filter((id) => !holds(m).has(id));
+      if (!missing.length) continue;
+      const t = components[m.target_component_id] || { id: m.target_component_id, name: m.target_component_id };
+      out.push({
+        mapping_id: m.id,
+        source_key: m.source_key,
+        target: { id: t.id, name: t.name, part_number: t.part_number || null },
+        family: fam.label,
+        family_size: fam.keys.length,
+        expected: missing.map((id) => {
+          const c = components[id] || { id, name: id };
+          return { id, name: c.name, part_number: c.part_number || null };
+        }).sort((a, b) => a.name.localeCompare(b.name)),
+      });
+    }
+  }
+  return out.sort((a, b) => a.source_key.localeCompare(b.source_key) || a.family.localeCompare(b.family));
+}
+
+/** What an assembly holds, as one string: same contents, same fingerprint. */
+export function contentsFingerprint(links) {
+  return (links || [])
+    .map((e) => [e.child_id, Number(e.quantity) || 0, e.fitting_stage || "", e.is_reference ? 1 : 0,
+                 e.variant_condition ? JSON.stringify(e.variant_condition) : ""].join("|"))
+    .sort()
+    .join("\n");
+}
+
+/**
+ * Active assemblies that hold exactly the same thing.
+ *
+ * @param {Array<{id,parent_id,child_id,quantity,fitting_stage,is_reference,variant_condition}>} edges active
+ * @param {Record<string,{id,name,part_number,lifecycle_status}>} components
+ * @param {Record<string,number>} [keyCounts] active storefront keys per component
+ * @returns {Array<{assemblies: Array<{id,name,part_number,keys}>}>} groups of two or more, the one with most keys first
+ */
+export function identicalAssemblies(edges, components, keyCounts = {}) {
+  const byParent = new Map();
+  for (const e of edges || []) {
+    if (!byParent.has(e.parent_id)) byParent.set(e.parent_id, []);
+    byParent.get(e.parent_id).push(e);
+  }
+  const groups = new Map();
+  for (const [pid, links] of byParent) {
+    const c = components[pid];
+    if (!c || (c.lifecycle_status && c.lifecycle_status !== "active")) continue;
+    const fp = contentsFingerprint(links);
+    if (!groups.has(fp)) groups.set(fp, []);
+    groups.get(fp).push({ id: pid, name: c.name, part_number: c.part_number || null, keys: keyCounts[pid] || 0 });
+  }
+  return [...groups.values()]
+    .filter((g) => g.length > 1)
+    .map((g) => ({ assemblies: g.sort((a, b) => b.keys - a.keys || a.name.localeCompare(b.name)) }))
+    .sort((a, b) => a.assemblies[0].name.localeCompare(b.assemblies[0].name));
+}
+
+/**
+ * Assemblies above a renamed part whose names carry the old name, with the new name in its place.
+ * ancestors: [{id,name,part_number,depth}]
+ */
+export function renameCascade(ancestors, oldName, newName) {
+  return (ancestors || [])
+    .map((a) => ({ ...a, suggested_name: suggestRename(a.name, oldName, newName) }))
+    .filter((a) => a.suggested_name)
+    .sort((a, b) => (a.depth || 0) - (b.depth || 0) || a.name.localeCompare(b.name));
+}

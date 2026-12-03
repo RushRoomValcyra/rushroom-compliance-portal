@@ -136,7 +136,8 @@ test("cache v500 on both shells (api.js 434); the spec core 500, the rules core 
     // 501: Replace everywhere (Gateway migration 0080): app.js changed, styles and viewer move with it.
     // 502: Replace everywhere also in the part panel header.
     // 503: the end-to-end impact panel (docs/BOM_IMPACT.md).
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "503", `${f}: ${a}`);
+    // 504: BOM check, rename cascade and key findings (docs/BOM_CONSISTENCY.md).
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "504", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -166,7 +167,7 @@ test("cache v500 on both shells (api.js 434); the spec core 500, the rules core 
   // 499: Drawing Controls step 9 (after the ?part= deep link took 498).
   // 500: Drawing Controls step 11a (moved by the build agent, as the step-11a contract §2 item 7 asks).
   // 501: Replace everywhere (Gateway migration 0080).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=503 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=500, template-rules-core\.mjs \?v=498/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=504 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=500, template-rules-core\.mjs \?v=498/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

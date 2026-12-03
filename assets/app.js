@@ -6728,7 +6728,7 @@
         el("div", { style: "flex:1" }, [
           el("div", { class: "muted", style: "text-decoration:line-through;font-size:0.75rem" }, c.name),
           el("div", { style: "font-weight:600" }, c.suggested_name),
-          el("div", { class: "muted", style: "font-family:monospace;font-size:0.7rem" },
+          el("div", { class: "muted", style: "font-family:monospace;font-size:0.6875rem" },
             `${c.part_number || ""}${c.depth > 1 ? ` · ${c.depth} levels up` : ""}${c.lifecycle_status && c.lifecycle_status !== "active" ? ` · ${c.lifecycle_status}` : ""}`),
         ]),
       ]);
@@ -12145,8 +12145,8 @@
             el("div", { class: "muted", style: "font-size:0.75rem;margin-bottom:0.2rem" }, "Same contents. Merge moves the other's keys and links to the first and retires it."),
             ...g.assemblies.map((a, i) => el("div", { style: "display:flex;gap:0.5rem;align-items:center;padding:0.15rem 0" }, [
               el("span", { style: `flex:1;${i === 0 ? "font-weight:600" : ""}` }, a.name),
-              el("span", { class: "muted", style: "font-family:monospace;font-size:0.7rem" }, `${a.part_number || ""} · ${a.keys} key${a.keys === 1 ? "" : "s"}`),
-              i === 0 ? el("span", { class: "muted", style: "font-size:0.7rem;width:5.5rem;text-align:right" }, "keep")
+              el("span", { class: "muted", style: "font-family:monospace;font-size:0.6875rem" }, `${a.part_number || ""} · ${a.keys} key${a.keys === 1 ? "" : "s"}`),
+              i === 0 ? el("span", { class: "muted", style: "font-size:0.6875rem;width:5.5rem;text-align:right" }, "keep")
                 : el("button", { class: "btn btn-sm", type: "button", style: "width:5.5rem",
                     onclick: () => replaceEverywhereModal(a, token, { replacement: keep, deactivate: true, onDone: async () => { await reload(); await runConsistency(); } }) }, "Merge…"),
             ])),

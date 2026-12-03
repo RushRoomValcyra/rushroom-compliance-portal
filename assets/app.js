@@ -6645,12 +6645,19 @@
 
     const keys = (impact.keys || []).map((k) => ({ ...k, outcome: core.keyOutcome(k, change) }))
       .filter((k) => k.outcome !== "unaffected");
+    // Keys that miss what the rest of their family holds (docs/BOM_CONSISTENCY.md).
+    const findingsBy = new Map();
+    for (const f of impact.key_findings || []) {
+      if (!findingsBy.has(f.mapping_id)) findingsBy.set(f.mapping_id, []);
+      findingsBy.get(f.mapping_id).push(f);
+    }
     const keyRow = (k) => el("div", { style: "padding:0.3rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem" }, [
       el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;align-items:baseline" }, [
         el("span", { style: "font-family:monospace;font-size:0.75rem" }, `${k.source_type}: ${k.source_key}`),
         el("span", { style: `font-weight:600;color:${core.OUTCOME_WARN.has(k.outcome) ? warnColor : okColor}` }, core.OUTCOME_TEXT[k.outcome]),
       ]),
       el("div", { style: `font-size:0.75rem;color:${muted}` }, k.direct ? "Points straight at the part" : k.chain.map((c) => c.name).join(" → ")),
+      ...(findingsBy.get(k.mapping_id) || []).map((f) => el("div", { style: `font-size:0.75rem;color:${warnColor}` }, keyFindingText(f))),
     ]);
     const keysBlock = [
       el("div", { style: "font-size:0.8125rem;font-weight:600;margin-top:0.25rem" },
@@ -6695,6 +6702,62 @@
       el("div", { style: "font-size:0.875rem;font-weight:700" }, opts.title || "Impact, end to end"),
       ...keysBlock, ...ordersBlock,
     ].filter(Boolean));
+  }
+
+  // After a part is renamed: the assemblies above it named after the old name get the
+  // new one in its place, ticked, in one step (docs/BOM_CONSISTENCY.md). Nothing to
+  // offer, nothing shown.
+  async function offerRenameCascade(token, componentId, oldName, newName, onDone) {
+    let r;
+    try {
+      r = await API.post(token, "previewRenameCascade", { component_id: componentId, old_name: oldName, new_name: newName });
+    } catch { return; }
+    const cands = (r && r.candidates) || [];
+    if (!cands.length) return;
+    const chosen = new Map(cands.map((c) => [c.id, c.suggested_name]));
+    const box = el("div", {});
+    const close = openModal(`Rename the assemblies named after “${oldName}”?`, box);
+    const err = el("div", { style: "min-height:1.2rem;font-size:0.8125rem;margin-top:0.4rem;color:#e05454" }, "");
+    const go = el("button", { class: "btn btn-primary btn-sm", type: "button" }, "");
+    const paintGo = () => { go.disabled = !chosen.size; go.textContent = `Rename ${chosen.size} assembl${chosen.size === 1 ? "y" : "ies"}`; };
+    const rows = cands.map((c) => {
+      const cb = el("input", { type: "checkbox", onchange: (e) => { e.target.checked ? chosen.set(c.id, c.suggested_name) : chosen.delete(c.id); paintGo(); } });
+      cb.checked = true;
+      return el("label", { style: "display:flex;gap:0.5rem;align-items:flex-start;padding:0.35rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem;cursor:pointer" }, [
+        cb,
+        el("div", { style: "flex:1" }, [
+          el("div", { class: "muted", style: "text-decoration:line-through;font-size:0.75rem" }, c.name),
+          el("div", { style: "font-weight:600" }, c.suggested_name),
+          el("div", { class: "muted", style: "font-family:monospace;font-size:0.7rem" },
+            `${c.part_number || ""}${c.depth > 1 ? ` · ${c.depth} levels up` : ""}${c.lifecycle_status && c.lifecycle_status !== "active" ? ` · ${c.lifecycle_status}` : ""}`),
+        ]),
+      ]);
+    });
+    go.onclick = async () => {
+      err.textContent = ""; go.disabled = true; go.textContent = "Renaming…";
+      try {
+        await API.post(token, "applyRenames", { renames: [...chosen].map(([id, name]) => ({ id, name })) });
+        close();
+        if (onDone) onDone();
+      } catch (ex) { err.textContent = ex.message; paintGo(); }
+    };
+    paintGo();
+    setChildren(box,
+      el("p", { class: "muted", style: "margin:0 0 0.6rem;font-size:0.8125rem" },
+        `${cands.length} assembl${cands.length === 1 ? "y" : "ies"} above the part carr${cands.length === 1 ? "ies" : "y"} its old name. Only the names change: links, keys and orders stay as they are.`),
+      el("div", { style: "max-height:50vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, rows),
+      err,
+      el("div", { style: "display:flex;gap:0.5rem;justify-content:flex-end;margin-top:0.5rem" }, [
+        el("button", { class: "btn btn-sm", type: "button", onclick: () => close() }, "Keep the old names"),
+        go,
+      ]),
+    );
+  }
+
+  // "The other 389 mm white door keys hold X; this one does not." (docs/BOM_CONSISTENCY.md)
+  function keyFindingText(f) {
+    const names = f.expected.map((e) => `“${e.name}”`).join(", ");
+    return `⚠ The other ${f.family} keys hold ${names}; this key's BOM (${f.target.name}) does not.`;
   }
 
   // Delete from the registry: the part, its links and the keys that point at it.
@@ -6771,7 +6834,7 @@
   function replaceEverywhereModal(comp, token, opts = {}) {
     const box = el("div", {});
     const close = openModal(`Replace “${comp.name}” everywhere`, box);
-    const state = { replacement: null, preview: null, edges: new Set(), maps: new Set(), renames: {}, deactivate: false, impact: null };
+    const state = { replacement: opts.replacement || null, preview: null, edges: new Set(), maps: new Set(), renames: {}, deactivate: !!opts.deactivate, impact: null };
     // Keys through every assembly above the part, and open orders (docs/BOM_IMPACT.md).
     loadBomImpact(token, comp.id)
       .then((imp) => { state.impact = imp; })
@@ -6793,8 +6856,10 @@
 
     function paintGo() {
       const n = state.edges.size;
-      go.disabled = !state.replacement || !n;
-      go.textContent = n ? `Replace in ${n} link${n === 1 ? "" : "s"}` : "Replace";
+      const k = state.maps.size;
+      // Keys alone is enough (0081): merging an assembly that nothing holds moves only its keys.
+      go.disabled = !state.replacement || (!n && !k);
+      go.textContent = n ? `Replace in ${n} link${n === 1 ? "" : "s"}` : k ? `Move ${k} key${k === 1 ? "" : "s"}` : "Replace";
     }
 
     async function load() {
@@ -6827,8 +6892,11 @@
       const p = state.preview;
       const rep = state.replacement;
       pickBtn.textContent = rep ? "Change…" : "Choose the replacement…";
-      if (!p.rows.length) {
-        setChildren(body, el("p", { class: "muted", style: "margin:0;font-size:0.875rem" }, "This part is not linked in any assembly, so there is nothing to replace."));
+      if (!p.rows.length && !(rep && (p.planner_mappings || []).length)) {
+        setChildren(body, el("p", { class: "muted", style: "margin:0;font-size:0.875rem" },
+          (p.planner_mappings || []).length
+            ? "This part is not linked in any assembly. Choose the replacement to move its planner mappings."
+            : "This part is not linked in any assembly and no planner mapping points at it, so there is nothing to replace."));
         paintGo();
         return;
       }
@@ -6894,7 +6962,7 @@
         el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;font-weight:600;margin:0.4rem 0 0.25rem;cursor:pointer" }, [
           tickAll, `Used in ${p.rows.length} link${p.rows.length === 1 ? "" : "s"}${rep ? ` · ${p.replaceable} can be replaced` : ""}`,
         ]),
-        el("div", { style: "max-height:40vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, p.rows.map(rowEl)),
+        p.rows.length ? el("div", { style: "max-height:40vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, p.rows.map(rowEl)) : null,
         costLine,
         rep && maps.length ? el("div", { style: "margin-top:0.6rem" }, [
           el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Website planner mappings that point at this part"),
@@ -9298,6 +9366,8 @@
             return;
           }
           propSaveBtn.disabled = true; propSaveBtn.textContent = "Saving…"; propSaveErr.textContent = "";
+          // The name as it was, for the assemblies above that carry it (docs/BOM_CONSISTENCY.md).
+          const oldName = (nodeData && nodeData.name) || "";
           try {
             const ptChanged = ptTouched && ptSel.value !== ptInitial;
             // Under drBusy: the bar beside Save while the five calls run. A
@@ -9347,9 +9417,13 @@
             }
             if (ptChanged && nodeData) nodeData.part_type_id = ptSel.value || null;
             propSaveBtn.textContent = "Saved ✓";
+            if (nodeData) nodeData.name = newName;
             // Every field in this card shows on the list row, and category also
             // drives the chip counts — so the list behind the panel must reload.
             try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
+            if (role === "rushroom" && oldName && oldName !== newName) {
+              offerRenameCascade(token, componentId, oldName, newName, () => { try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ } });
+            }
             setTimeout(() => {
               if (panel.__hide) panel.__hide(); else panel.style.display = "none";
             }, 400);
@@ -12039,7 +12113,57 @@
 
 
 
+    // BOM check (docs/BOM_CONSISTENCY.md): keys that miss what the rest of their family
+    // holds, and active assemblies with identical contents. Read-only until Merge is pressed.
+    const consistencyBody = el("div", { class: "muted", style: "font-size:0.8125rem" }, "Checking…");
+    async function runConsistency() {
+      setChildren(consistencyBody, el("div", { class: "loading" }, "Checking every key and assembly…"));
+      let r;
+      try { r = await API.post(token, "checkBomConsistency"); }
+      catch (ex) { setChildren(consistencyBody, el("div", { class: "error" }, ex.message)); return; }
+      const findings = r.key_findings || [];
+      const groups = r.identical || [];
+      const parts = [];
+      parts.push(el("p", { style: `margin:0 0 0.5rem;font-size:0.8125rem;color:${findings.length || groups.length ? "#b45309" : "#15803d"}` },
+        findings.length || groups.length
+          ? `${r.checked_keys} keys checked: ${findings.length} key${findings.length === 1 ? "" : "s"} to look at, ${groups.length} set${groups.length === 1 ? "" : "s"} of identical assemblies.`
+          : `${r.checked_keys} keys checked. Every key holds what its family holds, and no two active assemblies are identical.`));
+      if (findings.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Keys that miss what their family holds"));
+        parts.push(el("div", { style: "border:1px solid var(--border,#e2e8f0);border-radius:6px" }, findings.map((f) =>
+          el("div", { style: "padding:0.4rem 0.6rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem" }, [
+            el("code", { style: "font-size:0.75rem" }, f.source_key),
+            el("div", { style: "color:#b45309" }, keyFindingText(f)),
+            el("div", { class: "muted", style: "font-size:0.75rem" }, `${f.family_size} keys in the family. Fix it with Edit on the key's mapping below.`),
+          ]))));
+      }
+      if (groups.length) {
+        parts.push(el("h4", { style: "margin:0.75rem 0 0.25rem;font-size:0.8125rem" }, "Identical assemblies"));
+        parts.push(el("div", { style: "border:1px solid var(--border,#e2e8f0);border-radius:6px" }, groups.map((g) => {
+          const keep = g.assemblies[0];
+          return el("div", { style: "padding:0.4rem 0.6rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem" }, [
+            el("div", { class: "muted", style: "font-size:0.75rem;margin-bottom:0.2rem" }, "Same contents. Merge moves the other's keys and links to the first and retires it."),
+            ...g.assemblies.map((a, i) => el("div", { style: "display:flex;gap:0.5rem;align-items:center;padding:0.15rem 0" }, [
+              el("span", { style: `flex:1;${i === 0 ? "font-weight:600" : ""}` }, a.name),
+              el("span", { class: "muted", style: "font-family:monospace;font-size:0.7rem" }, `${a.part_number || ""} · ${a.keys} key${a.keys === 1 ? "" : "s"}`),
+              i === 0 ? el("span", { class: "muted", style: "font-size:0.7rem;width:5.5rem;text-align:right" }, "keep")
+                : el("button", { class: "btn btn-sm", type: "button", style: "width:5.5rem",
+                    onclick: () => replaceEverywhereModal(a, token, { replacement: keep, deactivate: true, onDone: async () => { await reload(); await runConsistency(); } }) }, "Merge…"),
+            ])),
+          ]);
+        })));
+      }
+      setChildren(consistencyBody, ...parts);
+    }
+
     wrap.replaceChildren(
+      el("section", { class: "card", style: "padding:1rem;margin-bottom:0.75rem" }, [
+        el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.5rem" }, [
+          el("h3", { style: "margin:0" }, "BOM check"),
+          actionBtn("Check again", "refresh", { onClick: runConsistency }),
+        ]),
+        consistencyBody,
+      ]),
       el("section", { class: "card", style: "padding:1rem;margin-bottom:0.75rem" }, [
         el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.5rem" }, [
           el("h3", { style: "margin:0" }, "Saved planner keys"),
@@ -12056,6 +12180,7 @@
       list,
     );
     await Promise.all([reload(), loadCatalog()]);
+    runConsistency();
     return wrap;
   }
 

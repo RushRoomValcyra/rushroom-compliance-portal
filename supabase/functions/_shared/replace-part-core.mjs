@@ -97,7 +97,10 @@ export function planReplacement({ oldPart, newPart, edges, parents, newDescendan
 export function validateReplaceRequest(plan, request) {
   const allowed = new Map(plan.rows.filter((r) => !r.blocked).map((r) => [r.edge_id, r]));
   const edgeIds = [...new Set((request.edge_ids || []).map(String))];
-  if (!edgeIds.length) return { error: "Choose at least one assembly." };
+  // Keys only is allowed (0081): merging two identical assemblies that nothing holds
+  // moves their storefront keys and nothing else.
+  const mappingCount = new Set((request.mapping_ids || []).map(String)).size;
+  if (!edgeIds.length && !mappingCount) return { error: "Choose at least one assembly or planner mapping." };
   const refused = edgeIds.filter((id) => !allowed.has(id));
   if (refused.length) return { error: "One or more of the chosen links can no longer be replaced. Open the dialog again." };
   const parentIds = new Set(edgeIds.map((id) => allowed.get(id).parent_id));

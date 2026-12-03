@@ -467,7 +467,7 @@ export function sandboxRenderSummary(result) {
 // ---------------------------------------------------------------------------
 /** The raw-features format the portal caches under. MUST equal
  *  fusion_scripts/catch.py's FEATURES_FORMAT: a cache row of another format is
- *  never handed to the engine. 2 since v504 (the Rev G engine merge, merge_handover
+ *  never handed to the engine. 2 since v505 (the Rev G engine merge, merge_handover
  *  §7.4): format 2 adds `cones`, `round_max` and `open_at` on every floor, and the
  *  merged engine refuses a format 1 row by name. No migration: every cache read is
  *  filtered on this number, so the format 1 rows are simply not found, and the next
@@ -515,7 +515,7 @@ const itemTime = (it) => {
 
 /** A features read refused because the engine writes another format than the portal reads
  *  (featuresFinishCheck's words). It says the engine's version, not the STEP: between the portal
- *  deploy and the engine's (ROADMAP v504) every read fails this way. */
+ *  deploy and the engine's (ROADMAP v505) every read fails this way. */
 export const FEATURES_FORMAT_REFUSAL = /^features format (\d+|missing); the portal reads format \d+$/;
 
 /** The (file, sha) keys whose features must not be queued again now.

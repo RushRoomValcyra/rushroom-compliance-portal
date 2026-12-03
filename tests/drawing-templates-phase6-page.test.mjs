@@ -755,7 +755,7 @@ test("the page, run: the Base sandbox's House style row — one Set, the ops in 
   const boxes = () => row().querySelectorAll("input");
   const set = () => find(row(), "button", "Set")[0];
   const type = async (values) => { const b = boxes(); for (const [i, v] of Object.entries(values)) { b[i].value = v; await b[i].fire("input"); } };
-  // One row: labels outside the boxes, the effective values, Set off until a box moves; the 3D cover select (v504) last.
+  // One row: labels outside the boxes, the effective values, Set off until a box moves; the 3D cover select (v505) last.
   assert.equal(text(row()), "Arrow Text Visible Thin Hidden 3D cover Off Inside face Outside face Set");
   assert.deepEqual(boxes().map((b) => b.value), ["5", "6.2", "0.55", "0.25", "0.25"]);
   assert.equal(set().disabled, true);

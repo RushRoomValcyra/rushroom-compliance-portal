@@ -14,7 +14,7 @@ Ask thread, the census, the millimetre guard, the probe catch; `suggestPartTypes
 deployed; see "As built in phase 8". Phase 9 is not built. House style on the Base (arrow, text and three line weights, §5.6):
 built, not deployed (2026-11-29). Words and legend in the House style (four printed words the Base
 may rename, and a legend drawn by the engine, §5.6): built, not deployed (2026-11-29). The 3D cover
-(`style.cover_3d`, an unnumbered page in front with a 3D view of the part, §5.6): portal half built 2026-12-03 (v504),
+(`style.cover_3d`, an unnumbered page in front with a 3D view of the part, §5.6): portal half built 2026-12-03 (v505),
 not committed, not deployed; the engine half is a patch in scratch, not applied to fusion_scripts.** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
@@ -1649,7 +1649,7 @@ The portal keeps its own copy of the two parse words (drawing-spec-core) with no
 preview. The pump therefore writes each side's cover on the item (`want.before.cover`, `want.candidate.cover`,
 `effectiveHouseCover` of that side's Base style), and `previewSummary` counts a side whose cover differs as a
 difference: `no_difference` false, `cover: { before, after, changed }` on the summary, and the Effect reads
-"3D cover Off → Inside face". An item asked before v504 carries no cover and reads as before.
+"3D cover Off → Inside face". An item asked before v505 carries no cover and reads as before.
 
 **Close-up details** (hinge cup, grip, groove end, as the Rev G `detail_*.png` were) are not in this step (C7): they
 are the next one.

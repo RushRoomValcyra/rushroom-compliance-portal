@@ -42,6 +42,11 @@ Bump cache:            increment ?v=N on every asset tag in index.html (and supp
   from _shared/bom-impact-core.mjs (replace, unlink, delete, inactive; add a kind for a new
   action). A key that points straight at the part is not enough: the live keys point at
   Prepared assemblies above it. docs/BOM_IMPACT.md; tests/bom-impact.test.mjs.
+- The chain must stay right without hand work (Matte, 2026-12-03): renaming a part offers to
+  rename the assemblies named after it (previewRenameCascade / applyRenames), and the BOM check
+  on Planner mappings lists keys that miss what their family holds and identical active
+  assemblies, with Merge (Replace everywhere, keys alone allowed since 0081). The impact panel
+  shows the same key findings. docs/BOM_CONSISTENCY.md; tests/bom-consistency.test.mjs.
 
 ## How to end a reply — always
 Every reply that changes code or docs ends with a **Next steps** block: numbered commands
@@ -105,6 +110,8 @@ Ask on Drawing Templates (0079, no new table; docs/DRAWING_TEMPLATES.md phase 7,
 Replace everywhere (0080, no new table): one Save is ONE database function, bom_replace_component():
         chosen links close (effective_to = today) and reopen on the new part with quantity, stage,
         condition and In-the-box kept; planner mappings get a new revision; history on every part touched
+Keys-only replace (0081, no new table): bom_replace_component() also takes zero links when
+        mappings are chosen, so merging an assembly nothing holds moves only its keys
 Custom fields (PROP-040): custom_spec_fields
 Standard costs (Order Operations 0077): standard_cost_versions
         (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
@@ -119,6 +126,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=504 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=504, template-rules-core.mjs ?v=504; standard-costs.js ?v=491)
+Frontend cache version: ?v=505 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=505, template-rules-core.mjs ?v=505; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

@@ -3,7 +3,7 @@
 // "off" is never stored, so the production Base (flat_panel v3, tests/fixtures/base-flat-panel-v3.json) keeps its
 // sha 2dd96de4… The cover is an unnumbered page in front: the render panel counts the numbered sheets (its PNGs).
 // The shared house-style fixture is NOT changed here: its engine copy in fusion_scripts must stay byte-identical,
-// and the engine side of the cover ships after the portal (ROADMAP v504).
+// and the engine side of the cover ships after the portal (ROADMAP v505).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -199,7 +199,7 @@ test("Base preview: the pump writes each side's cover on want, and the finish ha
 test("the cover's two parse words equal the live engine's house_style.py, once the engine carries them", (t) => {
   let py = null;
   try { py = readFileSync("/Users/famqvick/Documents/Claude/Projects/VALCYRA Interiors/fusion_scripts/house_style.py", "utf8"); } catch { /* not on this machine */ }
-  if (!py || !/^E_COVER_TEXT\s*=/m.test(py)) { t.skip("the live engine has no cover words yet (the engine patch is applied after the portal, ROADMAP v504)"); return; }
+  if (!py || !/^E_COVER_TEXT\s*=/m.test(py)) { t.skip("the live engine has no cover words yet (the engine patch is applied after the portal, ROADMAP v505)"); return; }
   const word = (name) => {
     const m = py.match(new RegExp(`^${name}\\s*=\\s*'([^']*)'\\s*$`, "m")) || py.match(new RegExp(`^${name}\\s*=\\s*"((?:[^"\\\\]|\\\\.)*)"\\s*$`, "m"));
     assert.ok(m, `house_style.py has no plain ${name} string`);

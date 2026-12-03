@@ -201,7 +201,7 @@ test("the new tables are only read through tdb", () => {
 // ---------------------------------------------------------------------------
 const SHA = "a".repeat(64);
 
-test("FEATURES_FORMAT is 2 and equals catch.py's when the engine file is present (or 1 in the v504 ship window)", () => {
+test("FEATURES_FORMAT is 2 and equals catch.py's when the engine file is present (or 1 in the v505 ship window)", () => {
   assert.equal(FEATURES_FORMAT, 2);
   // The engine repo lives outside this one; check it only where it exists.
   const p = "/Users/famqvick/Documents/Claude/Projects/VALCYRA Interiors/fusion_scripts/catch.py";
@@ -210,7 +210,7 @@ test("FEATURES_FORMAT is 2 and equals catch.py's when the engine file is present
   if (py) {
     const m = py.match(/^FEATURES_FORMAT\s*=\s*(\d+)/m);
     assert.ok(m, "catch.py has no FEATURES_FORMAT constant");
-    // The ship order (ROADMAP v504, merge_handover §7.4): the portal reads format 2 first, then the engine
+    // The ship order (ROADMAP v505, merge_handover §7.4): the portal reads format 2 first, then the engine
     // patches are applied to fusion_scripts. Between the two the live catch.py still says 1; nothing is drawn
     // wrong meanwhile (each side refuses the other by name). The allowance is tied to the engine's own state:
     // 1 passes only while the engine has no cover3d.py (engine-cover3d.patch, applied with engine-revg.patch,
@@ -236,7 +236,7 @@ test("the pump order puts features and catch first", () => {
 test("featuresFinishCheck: the item's bytes, the portal's format, an object", () => {
   assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: "b".repeat(64), features_format: 2, features: {} }, itemCadSha: SHA }),
     { error: "STEP changed while reading its features" });
-  // A format 1 engine (the live checkout before the v504 engine patches) is refused by name, never cached.
+  // A format 1 engine (the live checkout before the v505 engine patches) is refused by name, never cached.
   assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: SHA, features_format: 1, features: { holes: [] } }, itemCadSha: SHA }),
     { error: "features format 1; the portal reads format 2" });
   assert.deepEqual(featuresFinishCheck({ result: { cad_sha256: SHA, features: {} }, itemCadSha: SHA }),
@@ -332,7 +332,7 @@ test("featureRetryBlocked: ten minutes after a failure, or three failures in a d
   // Only failed items count, and rows without a file or sha are ignored.
   assert.deepEqual([...featureRetryBlocked([fail("f1", A, 1, { status: "done" }), fail(null, A, 1), fail("f1", null, 1), null], now)], []);
   assert.deepEqual([...featureRetryBlocked(null, now)], []);
-  // A format refusal (the v504 ship window: the portal reads 2, the live engine writes 1) holds the
+  // A format refusal (the v505 ship window: the portal reads 2, the live engine writes 1) holds the
   // cooldown but is not counted toward the day's three: the part is read again 10 min after the engine is level.
   const fmt = (min) => fail("f1", A, min, { error: featuresFinishCheck({ result: { cad_sha256: A, features_format: 1, features: {} }, itemCadSha: A }).error });
   assert.equal(fmt(1).error, `features format 1; the portal reads format ${FEATURES_FORMAT}`);

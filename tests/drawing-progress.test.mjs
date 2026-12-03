@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v504 on both shells (api.js 434); the spec core 504, the rules core 504; CLAUDE.md at 504", () => {
+test("cache v505 on both shells (api.js 434); the spec core 505, the rules core 505; CLAUDE.md at 505", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -136,9 +136,10 @@ test("cache v504 on both shells (api.js 434); the spec core 504, the rules core 
     // 501: Replace everywhere (Gateway migration 0080): app.js changed, styles and viewer move with it.
     // 502: Replace everywhere also in the part panel header.
     // 503: the end-to-end impact panel (docs/BOM_IMPACT.md).
-    // 504: the 3D cover (COVER3D C1-C2): the Base's House style row gets the "3D cover" select and the render panel counts
+    // 504: BOM check, rename cascade and key findings (docs/BOM_CONSISTENCY.md).
+    // 505: the 3D cover (COVER3D C1-C2): the Base's House style row gets the "3D cover" select and the render panel counts
     //      numbered sheets; app.js changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "504", `${f}: ${a}`);
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "505", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -150,10 +151,10 @@ test("cache v504 on both shells (api.js 434); the spec core 504, the rules core 
   // 496: step 7's overlap words (OVERLAP_WORDS, textOverlapLines) in the spec core; the rules core stays 492.
   // 497: step 8's kinds pos and cc and the side in the spec core; the rules core moves too (shadowedBy reads tol_level).
   // 500: step 11a's refusals, facts and inert flags (viewContext facts, renderFacts, VIEW_LETTERS) in the spec core; the rules core stays 498.
-  // 504: the 3D cover (HOUSE_COVER_*, effectiveHouseCover, its words) in the spec core; the rules core moves too (set_house_style cover_3d).
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=504/);
+  // 505: the 3D cover (HOUSE_COVER_*, effectiveHouseCover, its words) in the spec core; the rules core moves too (set_house_style cover_3d).
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=505/);
   // 498: step 9's probeCounts and probeLine (the Ask card's counts before Add) in the rules core; the spec core stays 497.
-  assert.match(read("index.html"), /template-rules-core\.mjs\?v=504/);
+  assert.match(read("index.html"), /template-rules-core\.mjs\?v=505/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
   // CLAUDE.md moved to 480 with the Ask build, 481 with the Request redraft, 482 with the offered line (owner: "Deploy and push", 2026-11-29).
   // House style words (486): CLAUDE.md moved by the session, not the build agents.
@@ -169,8 +170,8 @@ test("cache v504 on both shells (api.js 434); the spec core 504, the rules core 
   // 499: Drawing Controls step 9 (after the ?part= deep link took 498).
   // 500: Drawing Controls step 11a (moved by the build agent, as the step-11a contract §2 item 7 asks).
   // 501: Replace everywhere (Gateway migration 0080).
-  // 504: the 3D cover (moved by the build agent, as the COVER3D contract's portal piece 6 asks).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=504 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=504, template-rules-core\.mjs \?v=504/);
+  // 505: the 3D cover (moved by the build agent, as the COVER3D contract's portal piece 6 asks).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=505 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=505, template-rules-core\.mjs \?v=505/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

@@ -10,6 +10,7 @@
 // Rushroom role only: supplier.html loads the same app.js.
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf, keysReaching, MAX_DEPTH } from "../../_shared/bom-impact-core.mjs";
+import { keyFindings } from "./bom-consistency.ts";
 
 export const IMPACT_ACTIONS = new Set(["previewBomImpact"]);
 
@@ -109,6 +110,14 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   // Nearest first, so the order lookup keeps the assemblies that matter most
   // when the chain is longer than one call takes.
   const byDepth = [...ancestors.entries()].sort((a, b) => a[1].depth - b[1].depth);
+  const keys = keysReaching(partId, ancestors, mappings, components);
+  const keyIds = new Set(keys.map((k: any) => k.mapping_id));
+  const [orders, findings] = await Promise.all([
+    ordersHolding([partId, ...byDepth.map(([id]) => id)], components),
+    keys.length
+      ? keyFindings(tdb).then((all: any[]) => all.filter((f) => keyIds.has(f.mapping_id))).catch(() => null)
+      : Promise.resolve([]),
+  ]);
   return {
     part: components[partId],
     first_level_edges: firstLevel.map((e) => ({ edge_id: e.id, parent_id: e.parent_id, parent_name: components[e.parent_id]?.name ?? e.parent_id })),
@@ -116,8 +125,10 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
       id, name: components[id]?.name ?? id, part_number: components[id]?.part_number ?? null,
       depth: a.depth, via_edge_ids: [...a.via].sort(),
     })),
-    keys: keysReaching(partId, ancestors, mappings, components),
-    orders: await ordersHolding([partId, ...byDepth.map(([id]) => id)], components),
+    keys,
+    // Keys among these that miss what the rest of their family holds (docs/BOM_CONSISTENCY.md).
+    key_findings: findings,
+    orders,
   };
 }
 

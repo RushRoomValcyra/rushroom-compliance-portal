@@ -87,6 +87,7 @@ import {
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-component.ts";
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
+import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
 import { STANDARD_COST_ACTIONS, handleListStandardCosts, handleStandardCostAction } from "./handlers/standard-costs.ts";
@@ -8330,6 +8331,11 @@ Deno.serve(async (req) => {
   // --- BOM: the end-to-end impact of a change, keys and orders — role-checked inside --
   if (IMPACT_ACTIONS.has(action)) {
     return await handleImpactAction(action, body, { role, tdb });
+  }
+
+  // --- BOM: consistency — keys against their family, identical assemblies, renames (docs/BOM_CONSISTENCY.md) --
+  if (CONSISTENCY_ACTIONS.has(action)) {
+    return await handleConsistencyAction(action, body, { role, tdb, uid: (session.uid as string) || null });
   }
 
   // --- BOM: wrap a bought part in a Prepared sub-assembly (PROP-067) --------

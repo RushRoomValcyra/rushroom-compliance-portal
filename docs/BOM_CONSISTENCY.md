@@ -44,7 +44,10 @@ key's BOM (Prepared M Left/Right Door - White - Black Knob Handle) does not."
 
 Run against the live data on 2026-12-03 (after the 388/389 fix), the check found 7 keys: six
 580 mm keys (the middle door) on outer or S doors, and one 588 mm key (the outer door) on the
-middle door. No identical assemblies were left.
+middle door. No identical assemblies were left. Matte said yes to fixing them the same day: two new
+assemblies (Prepared M Middle Door - White - Black / Gold Knob Handle, copied from the
+Left/Right ones with the middle door) and seven keys moved, each as a new revision. No order
+in Order Ops had resolved through those keys. The check then found nothing.
 
 The findings show in two places:
 - **BOM check** on Planner mappings, for every key. Fix a finding with Edit on that key's mapping.

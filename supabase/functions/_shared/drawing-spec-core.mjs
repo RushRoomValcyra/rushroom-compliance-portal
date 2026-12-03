@@ -451,7 +451,7 @@ export function validateOp(raw) {
   if (!isObj(raw)) return { reason: "op must be an object" };
   const name = raw.op;
   if (typeof name !== "string" || !OPS.includes(name)) {
-    return { reason: `unknown op ${JSON.stringify(name === undefined ? null : name)}; the vocabulary is ${OPS.join(", ")}` };
+    return { reason: coverFaceInPatchWhy(raw) || `unknown op ${JSON.stringify(name === undefined ? null : name)}; the vocabulary is ${OPS.join(", ")}` };
   }
   const def = SPEC_VOCAB[name];
   // Portal facts first, so the refusal says why rather than "unknown key".
@@ -1664,6 +1664,48 @@ export function effectiveHouseCover(styleObj) {
   return HOUSE_COVER_CHOICES.includes(v) ? v : HOUSE_COVER_DEFAULT;
 }
 
+// The 3D cover's face per part type (FACE contract F1-F5, docs/DRAWING_TEMPLATES.md "3D cover"): ONE key in a
+// PART TYPE's body, cover_3d_face, "inside" | "outside". Absent = the type follows the Base. It is not in
+// `style` (style stays the Base's alone) and it only chooses the face: the Base alone decides whether a cover
+// is drawn at all, so a type under a Base with the cover off draws no cover whatever it says. Canonical
+// storage omits the key when unset, so every type version saved before it keeps its sha. The Base body and a
+// drawing's patch refuse it by name. The four refusals are the engine's words verbatim (drawset.py Set.__init__).
+export const TYPE_COVER_FACE_KEY = "cover_3d_face";
+export const TYPE_COVER_FACE_CHOICES = Object.freeze(["inside", "outside"]);
+export const TYPE_COVER_FACE_IN_BASE_ERROR = "cover_3d_face: lives in a part type, not the Base";
+export const TYPE_COVER_FACE_IN_PATCH_ERROR = "cover_3d_face: lives in a part type, not a drawing's patch";
+export const TYPE_COVER_FACE_TEXT_ERROR = "cover_3d_face must be text";
+export const TYPE_COVER_FACE_ERROR = 'cover_3d_face must be "inside" or "outside"';
+/** The type sandbox's operation: { op: "set_cover_face", face: "inside" | "outside" | null }; null = as the Base. */
+export const TYPE_COVER_FACE_OP = "set_cover_face";
+
+/** A drawing's patch never takes the face (F3): the type's operation, or the key on an op the vocabulary does not
+ *  know, is refused by name rather than as an unknown op. Read by validateOp (kept there on one line: the line
+ *  anchors of docs/DRAWING_CONTROLS.md into this file stay where they are). */
+function coverFaceInPatchWhy(raw) {
+  return isObj(raw) && (raw.op === TYPE_COVER_FACE_OP || TYPE_COVER_FACE_KEY in raw) ? TYPE_COVER_FACE_IN_PATCH_ERROR : null;
+}
+
+/** typeCoverFaceError(v) → null | the engine's words: not text first, then not a choice. */
+export function typeCoverFaceError(v) {
+  if (typeof v !== "string") return TYPE_COVER_FACE_TEXT_ERROR;
+  return TYPE_COVER_FACE_CHOICES.includes(v) ? null : TYPE_COVER_FACE_ERROR;
+}
+
+/** typeCoverFace(typeBody) → "inside" | "outside" | null (unset, or anything the engine would refuse). */
+export function typeCoverFace(typeBody) {
+  const v = isObj(typeBody) ? typeBody[TYPE_COVER_FACE_KEY] : undefined;
+  return TYPE_COVER_FACE_CHOICES.includes(v) ? v : null;
+}
+
+/** effectiveCover(styleObj, typeBody) → "off" | "inside" | "outside": the cover a drawing gets (F1). The Base
+ *  alone decides on or off; when it is on, the type's face stands in for the Base's. */
+export function effectiveCover(styleObj, typeBody) {
+  const base = effectiveHouseCover(styleObj);
+  if (base === HOUSE_COVER_DEFAULT) return HOUSE_COVER_DEFAULT;
+  return typeCoverFace(typeBody) || base;
+}
+
 // The House style words (WORDS + LEGEND contract §1): a closed list of four printed
 // words the Base may rename, and nothing more. They live in style.words, apart from
 // the five numbers: HOUSE_STYLE_KEYS, DEFAULTS and BOUNDS stay numeric, and so does
@@ -1836,7 +1878,7 @@ export function diffHouseStyle(fromStyle, toStyle) {
 
 /** The keys of a rule body (a type's, and the Base's own rules): worded per rule by
  *  diffRuleBodies in template-rules-core.mjs, so diffTemplateBodies skips them. */
-const RULE_BODY_KEYS = Object.freeze(["rules", "edges", "edge_band", "off"]);
+const RULE_BODY_KEYS = Object.freeze(["rules", "edges", "edge_band", "off", "cover_3d_face"]);
 
 /** "+a -b" → "+a / −b" (U+2212 minus); anything else as written. */
 function tolWords(raw) {

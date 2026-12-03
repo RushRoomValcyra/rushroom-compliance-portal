@@ -858,8 +858,9 @@ export function normalisePreviewArtifacts(prefix, raw) {
  *   changeRuleIds  the ids of the rules of the change's own level ("takes 0" is said of those only)
  *   artifacts      normalisePreviewArtifacts' answer
  *   rules          the rules the candidate was drawn with [{ id, measure }] (what the drawing keeps is read against them)
- *   cover          { before, after }: each side's House style cover_3d ("off" | "inside" | "outside"), as the
- *                  pump wrote it on want; null when not known (an item asked before the cover existed). The
+ *   cover          { before, after }: each side's effective 3D cover ("off" | "inside" | "outside"): the Base's
+ *                  House style cover_3d, with a part type's cover_3d_face standing in for the face when the Base
+ *                  has the cover on (effectiveCover), as the pump wrote it on want; null when not known (an item asked before the cover existed). The
  *                  cover is an unnumbered PDF page outside the sheet PNGs and the dimension list, so neither
  *                  sheets_identical nor the two lists can see it: a side whose cover differs is a difference.
  */

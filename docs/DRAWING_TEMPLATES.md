@@ -14,8 +14,9 @@ Ask thread, the census, the millimetre guard, the probe catch; `suggestPartTypes
 deployed; see "As built in phase 8". Phase 9 is not built. House style on the Base (arrow, text and three line weights, §5.6):
 built, not deployed (2026-11-29). Words and legend in the House style (four printed words the Base
 may rename, and a legend drawn by the engine, §5.6): built, not deployed (2026-11-29). The 3D cover
-(`style.cover_3d`, an unnumbered page in front with a 3D view of the part, §5.6): portal half built 2026-12-03 (v505),
-not committed, not deployed; the engine half is a patch in scratch, not applied to fusion_scripts.** It
+(`style.cover_3d`, an unnumbered page in front with a 3D view of the part, §5.6): built 2026-12-03 (v505), on main;
+the engine half is fusion_scripts 3773707. The cover's face per part type (`cover_3d_face` in a type body, §5.6):
+portal half built 2026-12-03 (v506), not committed, not deployed; the engine half is a patch in scratch, not applied.** It
 replaces the design of 2026-11-27 (one template, `flat_panel`, with one datum per panel). What
 survives from that design is carried over; what the new model ends is deleted and named in §14
 and §15. The owner answered the eight questions on 2026-11-28, all as recommended (§14). What was
@@ -1541,8 +1542,8 @@ before, after Off, and after Inside then back to Off (tests/cover3d-house-style.
 `tests/fixtures/base-flat-panel-v3.json`). **Operation**: `set_house_style` with key `cover_3d` and `"inside"`,
 `"outside"`, or `"off"` / null for back to off; a numeric or word Set carries the stored cover, and a cover Set carries
 the numbers and words. Only the Base sets it, as every House style key: a part type's operations and a drawing's
-patch have no style operation, so a type or a drawing cannot. A per-type face override (a door seen from the outside
-on a Base that says inside) is a later step (ROADMAP).
+patch have no style operation, so a type or a drawing cannot. A part type may choose which FACE its cover shows,
+with a key of its own outside `style` ("The face per part type" below); whether a cover is drawn stays the Base's.
 
 **The row**: in the House style row, after Hidden and before Set, one select labelled **3D cover** (outside the box)
 with Off · Inside face · Outside face, sent through the same Set and the same apply as the numbers (the cover
@@ -1601,7 +1602,7 @@ handover, which lived in a session scratchpad, so that the facts outlive it):
   `_compare/cover3d/`) found the same side as Fusion on every door, drawer part, back panel and the BB Narrow Shelf.
   Fusion captured the top and bottom panels and the shelves lying flat, so those are not comparable. Five parts show
   the other face in Fusion (Plinth S, M, L, BB Universal Plinth, Drawer Installation Panel UNIVERSAL); that is the
-  per-type face override, a later step, not the camera. The first build was a true isometric, d = (E + R − U)/√3
+  per-type face ("The face per part type" below), not the camera. The first build was a true isometric, d = (E + R − U)/√3
   (front, right, below). The switch changed the engine's `cover3d.camera` and its two constants, the light
   (`cover3d.light` and `DIFFUSE`, below), the docstrings of `cover3d`, `drawset.cover_page` and `house_style`, the
   camera proof (`proofs/run_style.py` `cover_camera`), `proofs/README.md` and the hand-pinned cover PNG pins
@@ -1646,10 +1647,110 @@ The portal keeps its own copy of the two parse words (drawing-spec-core) with no
 
 **The Base preview sees the cover.** The cover is outside the sheet PNGs (`sheets_identical`) and the dimension list
 (C5), so on those two alone a cover-only Base change would read "No difference" on every row and fold the whole
-preview. The pump therefore writes each side's cover on the item (`want.before.cover`, `want.candidate.cover`,
-`effectiveHouseCover` of that side's Base style), and `previewSummary` counts a side whose cover differs as a
+preview. The pump therefore writes each side's cover on the item (`want.before.cover`, `want.candidate.cover`:
+since v506 `effectiveCover` of that side's Base style and type body, below; at v505 the Base style alone), and `previewSummary` counts a side whose cover differs as a
 difference: `no_difference` false, `cover: { before, after, changed }` on the summary, and the Effect reads
 "3D cover Off → Inside face". An item asked before v505 carries no cover and reads as before.
+
+**The face per part type** (owner, 2026-12-03: "Add the per-type face override for the plinths"; decisions F1-F11).
+The Rev G sweep found five parts whose Fusion capture shows the other face than the engine's `inside`: Plinth S, M
+and L, BB Universal Plinth and Drawer Installation Panel UNIVERSAL. A plinth's telling face is the one with the
+counterbores, which the engine calls outside. The face is a fact of the kind of part, so it is said once on the part
+type and every drawing of that type follows; the Base keeps the one decision that must be the same everywhere,
+whether a drawing set has a cover at all.
+
+- **F1, the key.** ONE key in a PART TYPE's body: `cover_3d_face`, `"inside"` or `"outside"`. Absent = the type
+  follows the Base. It is not inside `style` (style stays the Base's alone, and a `style` key in a type is refused
+  as before). It only chooses the face:
+
+  | Base `style.cover_3d` | type `cover_3d_face` | drawn |
+  |---|---|---|
+  | `off` / absent | anything | no cover; the render is byte for byte as without the key |
+  | `inside` or `outside` | `inside` or `outside` | the cover, the TYPE's face |
+  | `inside` or `outside` | absent | the cover, the Base's face |
+
+  One function says it on each side: `effectiveCover(style, typeBody)` in drawing-spec-core (with `typeCoverFace`,
+  `typeCoverFaceError`, `TYPE_COVER_FACE_KEY`, `TYPE_COVER_FACE_CHOICES`), and `Set.cover_face()` in the engine's
+  drawset.py, which returns the face and who said it.
+- **F2, canonical body.** The key is omitted when unset, so every type version saved before it keeps its sha.
+  Proven on the one real type body the repository holds, `tools/drawing-worker/fixtures/seed_from_left_patch.json`
+  (keys rules, edges, edge_band; sha `facfb5a2…`), and on the empty type body (`7f13b1ba…`): unchanged through
+  normalise, and back to the same sha after Outside then As the Base (tests/cover3d-type-face.test.mjs).
+  `tests/fixtures` holds no type body, so the proof is on that fixture; no production type body was read.
+  `normaliseRuleBody` carries the key (it kept only rules, edges and edge_band before and would have dropped it on
+  every apply); a stored value that is not one of the two choices is not carried.
+- **F3, refused by name** in the Base body and in a drawing's patch, and bad values, the same words on both sides
+  (kind `style`, exit 4, in the engine; `change N: <words>` around them from the portal's apply):
+
+  | words | when |
+  |---|---|
+  | `cover_3d_face: lives in a part type, not the Base` | portal: `set_cover_face` in a Base sandbox. Engine: a top-level key in the Base body |
+  | `cover_3d_face: lives in a part type, not a drawing's patch` | portal: the op (or the key on an op the vocabulary does not know) in `validateOp`, so Apply, Promote and the Ask refuse it. Engine: a top-level key in the patch |
+  | `cover_3d_face must be text` | not a string: true, a number, null (unset is the key absent, never null) |
+  | `cover_3d_face must be "inside" or "outside"` | any other text: "off", "", "Inside", "front". Checked whether or not the Base has the cover on |
+  | `style: unknown key cover_3d_face` | the key inside the Base's `style` (the existing unknown-key words; no new code on either side) |
+
+  The portal had no "lives in" refusal before this; the form `<key>: lives in <where>, not <here>` is the engine's
+  (drawset.py `Set.__init__`). The portal refuses the operation; a Base body registered from the Mac's own
+  flat_panel file with the key in it, or a hand-written stored patch with it, is refused by the engine at render.
+- **F4.** The engine's `cover_3d: lives in the Base's House style (style.cover_3d), not a part type` for a top-level
+  `cover_3d` in a type stays, and its proof cases did not move.
+- **F5, caption and summary.** The caption follows the face drawn ("3D VIEW, OUTSIDE FACE, NOT TO SCALE"). The
+  summary's `cover_3d` block carries `face` (the face drawn) and `face_from`: `"base"` or `"type"`.
+- **F6, dimensions untouched.** dl, geo, n, the sidecars and the plan sheet PNGs are identical with the key set or
+  not. The camera is unchanged; for outside it is the existing mirror (−E, −R, U kept).
+- **F7, the page.** In a TYPE sandbox on Drawing Templates, between the edges and the rules, one row: a select
+  labelled **3D cover face** (outside the box) with As the Base · Inside face · Outside face, and Set (off until
+  the choice moves; its progress bar as the House style row's; no confirm). Set sends
+  `{ op: "set_cover_face", face: "inside" | "outside" | null }` (null = As the Base, the key leaves the body)
+  through the type sandbox's own `applyDrawingTemplateOps`, and a version is made by Save only, through the one
+  `drawing_template_save()`. CHANGE and the Save modal say "3D cover face Outside"; History's Compare says
+  "3D cover face As the Base → Outside"; the saved type shows a line "3D cover face: Outside face" when set and
+  nothing when not; History's Restore modal names the face of the version being restored ("3D cover face ·
+  Outside face", the History row's `cover_face`) when that version says one. The History table itself has no
+  column for it, as for no other key of a body. A Base sandbox has no such select (it has **3D cover**). Bring up
+  lists the operation as "changed in the newer version as well" when the newer type version changed the face too,
+  unless the operation asks for the very face the newer version chose: both said the same, so it applies and
+  nothing is listed.
+- **F8, the preview says it.** The pump writes the EFFECTIVE cover of each side on the item: `effectiveCover` of
+  the side's Base style and the side's type body (a type preview: the sandbox's body against the version the
+  drawing is on; a Base preview: each row's own type, so a Base face change does not move a type that says its own).
+  A row whose effective cover differs is not "No difference" and its Effect reads "3D cover Inside face → Outside
+  face". Under a Base with the cover off both sides are "off": the type's key changes nothing and the row reads as
+  before, which is F1. `previewSummary`, `effectWords` and `previewEffect` did not change.
+  The cover in the Effect is what the portal worked out from the two bodies, not what the engine reported: the
+  worker's preview result carries no `cover_3d` (its `side()` lists its keys; worker.py is not changed in this
+  step), so nothing is read back. An engine that does not know the key would draw the Base's face under an Effect
+  that says otherwise, which is why the engine ships first (F10).
+- **F9.** No migration: the type body is JSON in `drawing_spec_versions`, and no SQL reads a body's keys. The worker
+  is unchanged too: it writes `type_body` to the engine byte for byte.
+- **F11, not in this step.** Turning it on for the real plinth types (the owner presses Set and Save himself),
+  close-up details, a face per drawing.
+
+*As the engine built it* (`engine-face.patch` on fusion_scripts 3773707, in a session scratchpad, not applied;
+read from its source, 2026-12-03): the refusals sit in `Set.__init__` after the five existing type and patch checks,
+which keep their place and order; the value is validated whether or not the Base has the cover on; the face is
+resolved in the one place `Set.cover_face()`; the on/off gate still reads the Base's `style.cover_3d` alone;
+`cover3d.py`, `catch.py` and `house_style.py` are untouched. Its proof cases (all new, none moved):
+`cover3d_type_base_inside`, `cover3d_type_face_outside` (and `_again`, the same bytes in another process),
+`cover3d_type_base_outside` (its cover PNG equals the type-outside one: the same mirror camera),
+`cover3d_type_face_inside`, `cover3d_type_face_base_absent`, `cover3d_type_face_base_off`, the refusals
+`cover3d_face_in_base`, `_in_patch`, `_in_style`, `_bad_value`, `_bad_value_base_off`, `_not_text`, `_null`, and the
+Rev G Plinth S: `revg_plinth_s_type`, `cover3d_revg_plinth_s_inside`, `cover3d_revg_plinth_s_type_outside`. Per
+the engine handover (a scratchpad file, copied here so the facts outlive it): 17 cases appended, the 151 existing
+ones unchanged in place; one run of the five suites passed (168 render, 16 catch, 21 style, 48 plan, 8 stamp, none
+failed); the seed-type cases carry every pin of `type_seed_left_revB` (dl c285630c, n 231, 3 sheets), with the cover
+off there are 3 PDF pages and no cover; the cover PNGs were pinned by hand after two processes gave the same bytes.
+On the Rev G Plinth S (`RR-202609-8VDLC4KG`) the inside cover shows the plain through hole and the type-outside
+cover the Ø20 counterbore with the through hole in it, the face the Fusion capture shows; Fusion saw the plinth from
+above and the engine's camera is from below-left as for every part, so the two top-edge holes are not in the
+engine's view. Plinth M and L, BB Universal Plinth and the Drawer Installation Panel were not rendered.
+
+**Ship order (F10).** The ENGINE first this time: `cover_3d_face` is a new optional key, and an engine that does not
+know it ignores it (it has no whitelist of type-body keys), so a type saved with the key before the engine knows it
+would draw the Base's face without a word. Then portal-ai, portal-cellar, portal-api (`_shared/` changed), then
+main (v506). The portal's four words are checked against the live engine's drawset.py by
+tests/cover3d-type-face.test.mjs, skipped until that file carries the key.
 
 **Close-up details** (hinge cup, grip, groove end, as the Rev G `detail_*.png` were) are not in this step (C7): they
 are the next one.

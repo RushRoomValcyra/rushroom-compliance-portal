@@ -876,3 +876,103 @@ test("the page, run: the Base sandbox's House style words row — labels are the
   await set().click(); await P.settle();
   assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8 });
 });
+
+// ---- The 3D cover's face per part type (FACE contract F7-F8, docs/DRAWING_TEMPLATES.md "3D cover") ----------------
+// The page on the real portal-api: the select in a TYPE sandbox, one apply, the Change line, the preview's Effect
+// (the pump writes each side's effective cover: the Base's on/off + the type's face), ONE Save, the saved type's row.
+// The worker here answers identical sheets and identical dimension lists on purpose: the cover is the only difference.
+test("the page, run: a type sandbox's '3D cover face' — one row, Set, the Change line, the preview names the face, Save, the saved type", live, async () => {
+  const { P, T, files, ok, host, text, find, press, timers, rows, btn, modal } = await livePage({ before: async ({ T }) => {
+    // The Base has the cover on, inside face (the sha is the body's own, as a Base Save would store it).
+    const v3 = T("drawing_spec_versions").find((v) => v.id === "v3");
+    v3.body = { ...v3.body, style: { cover_3d: "inside" } };
+    v3.body_sha256 = await SpecCore.canonicalSha(v3.body);
+  } });
+  const sb = (await ok("createDrawingTemplateSandbox", { part_type_id: "T1", name: "plinth face" })).sandbox;
+  await P.dtplOpenSandbox(sb.id); await P.settle();
+  const styleRows = () => host.querySelectorAll(".dtpl-style");
+  const row = () => styleRows()[0];
+  const face = () => row().querySelectorAll("select")[0];
+  const set = () => find(row(), "button", "Set")[0];
+  // One row, the label outside the box, no other words; a type sandbox has no House style row.
+  assert.equal(styleRows().length, 1);
+  assert.equal(text(row()), "3D cover face As the Base Inside face Outside face Set");
+  assert.equal(face().value, "");
+  assert.equal(set().disabled, true, "off until the choice moves");
+  face().value = "outside"; await face().fire("change");
+  assert.equal(set().disabled, false);
+  face().value = ""; await face().fire("change");
+  assert.equal(set().disabled, true, "back on the stored choice is no change");
+  face().value = "outside"; await face().fire("change");
+  const mark = P.seen.calls.length;
+  await set().click(); await P.settle();
+  assert.deepEqual(P.seen.calls.slice(mark).filter((c) => c === "applyDrawingTemplateOps"), ["applyDrawingTemplateOps"], "one apply");
+  assert.equal(P.sandbox().sb.body.cover_3d_face, "outside");
+  assert.deepEqual(T("drawing_template_changes").find((c) => c.id === sb.id).operations.map((o) => ({ op: o.op, face: o.face })), [{ op: "set_cover_face", face: "outside" }]);
+  assert.match(text(host.querySelector(".drawing-rail")), /Change \(1\) 3D cover face Outside ×/);
+  assert.equal(face().value, "outside", "the row shows the sandbox's choice");
+  assert.ok(P.seen.bars.some((b) => b.label === "Set"), "the Set button carries a progress bar");
+  assert.equal(T("drawing_spec_versions").filter((v) => v.name === "side_panel").length, 0, "Set makes no version: Save does");
+
+  // ---- the preview: identical sheets, identical lists, and still not "no difference" ----
+  await press("Decide…");
+  const work = async () => {
+    let job = null;
+    for (let n = 0; n < 20; n++) {
+      const poll = await ok("pollDrawingRenderJob", { agent: "sim" });
+      job = poll.job;
+      if (!job || job.mode === "preview") break;
+      await ok("finishDrawingRender", { job_id: job.id, error: "no engine in this test" });
+    }
+    if (!job) return null;
+    const prefix = `drawing-templates/items/${job.template_item_id}/renders/${job.id}/`;
+    const side = (s) => ({ exit: 0, verify_ok: true, failure: null, failure_kind: null, spec_body_sha256: s.spec_body_sha256, type_body_sha256: s.type_body_sha256, patch_sha256: job.patch_sha256, sheets: 3, n: 1,
+      dimension_list_sha256: "d".repeat(64), verify: { round_trip: { n: 1, mismatches: 0 }, completeness_missing: [], wall_flags: [], regression: "OK" }, unmatched_rules: [], unmatched_overrides: [], misprints: [], unlinked_rows: 0 });
+    const dims = JSON.stringify([{ sheet: 2, view: "face 2", feature: "H0", kind: "pos_y", value: 10, text: "10", tol: "±0.2", entity: 0, at: { type: "hole", D: 5, axis: "Z", pos: [37, 10] }, level: "base", rule: null }]);
+    const artifacts = { before: null, candidate: { pdf: `${prefix}preview.pdf`, pngs: [`${prefix}set_s1.png`], dimensions: `${prefix}dimensions.json`, entities: `${prefix}entities.json` } };
+    const result = { mode: "preview", drawset_version: "sim", source_sha256: job.cad_sha256, sheets_identical: null, geometry_same: null, before: null, candidate: { ...side(job.candidate), base_default: 1, rules: [] }, artifacts };
+    files.set(`${prefix}dimensions.json`, dims);
+    if (job.before) {
+      result.before = side(job.before);
+      files.set(`${prefix}before_dimensions.json`, dims);
+      artifacts.before = { pngs: [`${prefix}before_set_s1.png`], dimensions: `${prefix}before_dimensions.json` };
+      result.sheets_identical = true; result.geometry_same = true;
+    }
+    await ok("finishDrawingRender", { job_id: job.id, source_sha256: job.cad_sha256, storage_path: artifacts.candidate.pdf, file_name: "preview.pdf", sha256: "f".repeat(64), result });
+    return job;
+  };
+  const jobs = [await work(), await work()];
+  const drawn = jobs.find((j) => j && j.before);
+  assert.ok(drawn, "the drawing's row has a before side");
+  // The type body reaches the worker as stored, the key in it; the Base's style rides in the spec body.
+  assert.equal(JSON.parse(drawn.candidate.type_body).cover_3d_face, "outside");
+  assert.equal(drawn.before.type_body ?? null, null, "the drawing is on the Base alone today");
+  const want = T("drawing_template_items").find((i) => i.id === drawn.template_item_id).request.want;
+  assert.deepEqual([want.before.cover, want.candidate.cover], ["inside", "outside"], "each side's effective cover: the Base's on, the type's face");
+  await timers.turn(); await P.settle();
+  const line = rows().find((r) => /RR-2 /.test(r));
+  assert.match(line, /3D cover Inside face → Outside face/);
+  assert.doesNotMatch(line, /No difference/);
+  const sum = T("drawing_template_items").find((i) => i.id === drawn.template_item_id).summary;
+  assert.deepEqual([sum.no_difference, sum.cover], [false, { before: "inside", after: "outside", changed: true }]);
+
+  // ---- ONE Save makes the version; the saved type says the face ----
+  await press("Save v1…");
+  const m = modal();
+  assert.match(text(m), /Changes 3D cover face Outside/);
+  const typed = m.querySelectorAll("input").at(-1);
+  if (btn("Save v1", m).disabled) { typed.value = "Side panel"; await typed.fire("input"); }
+  await press("Save v1", m);
+  const v1 = T("drawing_spec_versions").find((v) => v.name === "side_panel" && v.version === 1);
+  assert.ok(v1, "the version exists after Save");
+  assert.deepEqual(Object.keys(v1.body).sort(), ["cover_3d_face", "edges", "rules"]);
+  assert.equal(v1.body.cover_3d_face, "outside");
+  assert.equal(v1.body_sha256, await SpecCore.canonicalSha(v1.body));
+  assert.match(text(host), /3D cover face Outside face Rules \(0\)/, "the saved type's row, between the edges and the rules");
+  // A Base sandbox has "3D cover" in its House style row and no "3D cover face".
+  const bs = (await ok("createDrawingTemplateSandbox", { base: true, name: "house" })).sandbox;
+  await P.dtplOpenSandbox(bs.id); await P.settle();
+  assert.match(text(host), /3D cover Off Inside face Outside face Set/);
+  assert.doesNotMatch(text(host), /3D cover face/);
+  P.dtplStop();
+});

@@ -208,7 +208,7 @@ Re-anchored 2026-12-01 (step 11a): core lines are the working tree's; drawset li
 | DXF/DWG for CAM | SAVEAS | `Fixed` PDF + PNG only (`drawset.py:4063`, `:4099`) | Data/output option, only if Postęp asks | L | L |
 | Undo / remove ops | UNDO, ERASE | `Prompt` `remove_*` in the vocabulary (core `:96-116`); only `remove_rule` and type-sandbox undo are UI-only | as today | — | — |
 | Scope choice | — | `Prompt` UI chips; AI never picks (`drawing-spec.ts:124`); no Base scope from a drawing (`DRAWING_TEMPLATES.md:1266`) | as today. A Base Ask exists only on the Drawing Templates Base page (`:1354`) and ends in a Save, never a patch | — | — |
-| Type rules from the Ask | — | `Rule` form only. `RULE_OPS` exist (rules `:58`: add_rule, set_rule, remove_rule, reorder_rules, set_edges, set_edge_band), but the drawing Ask's `SPEC_VOCAB` has none (core `:94-117`) | Type via the Ask — designed as DRAWING_TEMPLATES phase 7 (`proposeDrawingRule`, census, guard; `:1379`, `:1502`), not built (`:1636`) | **H** — the richest model is out of the AI's reach | M–L |
+| Type rules from the Ask | — | `Rule` form only. `RULE_OPS` exist (rules `:58`: add_rule, set_rule, remove_rule, reorder_rules, set_edges, set_edge_band, and since v506 set_cover_face), but the drawing Ask's `SPEC_VOCAB` has none (core `:94-117`) | Type via the Ask — designed as DRAWING_TEMPLATES phase 7 (`proposeDrawingRule`, census, guard; `:1379`, `:1502`), not built (`:1636`) | **H** — the richest model is out of the AI's reach | M–L |
 | Layout guard | — | `Fixed` overlaps are reported on every render (`text_overlaps`, ink boxes, 0.3 mm; `Set.layout_guard` / `Set.text_overlaps`, `drawset.py:4547-`) and refused at Release (portal), never at Draft; hand uploads not gated; no exemption. c/c-over-CTQ survives on the legacy (no type) section sheets and is refused at their Release (`proofs/README.md:326-328`; `drawing-spec.ts:128`) | Built in step 7 (§5) | **H** — an unreadable number on a released sheet | S–M — no re-pin, no exemption: a new summary key |
 | Standards checker | CHECKSTANDARDS | `Fixed` verify + mirror read values back against the STEP (`drawset.py:4403-4404`, `:4680-4685`, `:5123`) | as today | — stronger than AutoCAD's | — |
 | Mass change / effectivity | none | `Not drawn` — phase 6 (versions, one Save) is live (0073, deployed 2026-11-28, commit 28da5f5); Rebase and "behind by effect" are phase 8 (`:1503`), live since v487/v488 | Data (phase 8) | **H** — see section 5, step 1 | M |
@@ -257,8 +257,15 @@ SCALE"); every plan sheet keeps its number, so no `sheet` in a patch, sidecar, `
 moves, and `dl`, geometry and verification are unchanged. No patch op or AI proposal can set it (the patch vocabulary
 has no style op). The drawing Ask's prompt does not name the cover yet: its House style line lists arrows, text, line
 weights and words only, so an ask for a 3D view is not yet pointed to "Drawing Templates → Base → House style" (ROADMAP,
-Discovered While Building). Close-up details and a per-type face are later steps.
+Discovered While Building). Close-up details are a later step.
 `docs/DRAWING_TEMPLATES.md` §5.6 "3D cover"; engine facts per the engine handover.
+
+**0c. 3D cover face per part type — built 2026-12-03 (v506), not deployed.** A part type may say which face its cover
+shows: `cover_3d_face` (`inside` · `outside`; absent = as the Base) in the type body, set in a type sandbox's
+**3D cover face** select (As the Base · Inside face · Outside face). Type level only: the Base and a drawing's patch
+refuse it by name ("cover_3d_face: lives in a part type, not the Base" / "… not a drawing's patch"), and no patch op
+or AI proposal can set it. It chooses the face only; whether a cover is drawn stays the Base's `style.cover_3d`.
+The plan sheets, `dl`, geometry and verification are unchanged. `docs/DRAWING_TEMPLATES.md` §5.6 "The face per part type".
 
 **1. Build phase 8 (effectivity and Rebase); phase 6 is already live — live since v487/v488.**
 - *Unlocks:* any Base or type change after House style can show which released drawings are behind, and reissue them as drafts.

@@ -77,7 +77,7 @@ import {
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys, ownSettingsCount,
-  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts, effectiveHouseCover,
+  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts, effectiveCover, typeCoverFace,
 } from "../_shared/drawing-spec-core.mjs";
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
@@ -3539,18 +3539,18 @@ async function pumpPreviewItem(tdb: any, item: any, agent: string, at: string, f
   let before: any = null, beforeCover: string | null = null;
   if (onVersion) {
     const sides: any = versionSides({ version: onVersion, baseVersion: onBase });
-    beforeCover = effectiveHouseCover(sides.spec?.style);
+    beforeCover = effectiveCover(sides.spec?.style, sides.type);
     const onCat = scope.catByName.get(onVersion.name);
     before = await previewSide(sides.spec, sides.type, tb(templateLine({
       kind: onVersion.kind, level: onCat?.level ?? "legacy", typeName: onCat?.title ?? onVersion.name,
       version: onVersion.version, baseVersion: onBase?.version ?? null,
     })));
   }
-  // The 3D cover of each side (House style cover_3d): the sheet PNGs and the dimension list do not
-  // show it (the cover is an unnumbered page in the PDF only), so the finish reads it from here.
+  // The 3D cover of each side as drawn (effectiveCover: the Base's style.cover_3d says on or off, a type's cover_3d_face the face
+  // when on): the sheet PNGs and the dimension list do not show it (an unnumbered PDF page), so the finish reads it from here.
   const want = {
     before: before ? { spec: before.spec_body_sha256, type: before.type_body_sha256, patch: patch_sha256, cover: beforeCover } : null,
-    candidate: { spec: candidate.spec_body_sha256, type: candidate.type_body_sha256, patch: patch_sha256, cover: effectiveHouseCover(candidateSpec?.style) },
+    candidate: { spec: candidate.spec_body_sha256, type: candidate.type_body_sha256, patch: patch_sha256, cover: effectiveCover(candidateSpec?.style, isBase ? rowTypeBody : change.body) },
   };
   const specName = isBase ? scope.sets.base?.spec?.name ?? "flat_panel" : baseOn.name;
   const { data: job, error } = await tdb("drawing_render_jobs").insert({
@@ -13149,6 +13149,8 @@ Deno.serve(async (req) => {
           proof: cov ? coverageWords(cov) : null, proof_warn: !!cov && Number(cov.previewed) < Number(cov.rows),
           // How many rules the version holds: the Restore modal's fact (the body itself is not answered).
           rules: Array.isArray(v.body?.rules) ? v.body.rules.length : 0,
+          // The face a type version says for its 3D cover (null = as the Base): History's Restore modal names it.
+          cover_face: typeCoverFace(v.body),
           current: v.id === top,
         };
       });
@@ -13207,10 +13209,11 @@ Deno.serve(async (req) => {
     let rules: any[] = [];
     let edges: any = describeEdges(DEFAULT_EDGES);
     let edge_band: any[] = [];
+    let cover_face: string | null = null;   // the type's own 3D cover face; null = as the Base
     if (typeCurrent) {
       const pinnedBase = typeCurrent.base_version_id === base.version?.id ? base.version : await loadSpecVersion(tdb, typeCurrent.base_version_id);
       const described: any = describeRuleBody(typeCurrent.body, pinnedBase?.body ?? {});
-      rules = described.rules; edges = described.edges; edge_band = described.edge_band;
+      rules = described.rules; edges = described.edges; edge_band = described.edge_band; cover_face = described.cover_face ?? null;
       const emails = await userEmails([typeCurrent.author_user_id]);
       part_type.version = {
         id: typeCurrent.id, version: typeCurrent.version, base_version: pinnedBase?.version ?? null, saved_at: typeCurrent.created_at,
@@ -13219,7 +13222,7 @@ Deno.serve(async (req) => {
         behind: !!base.version && typeCurrent.base_version_id !== base.version.id,
       };
     }
-    return json({ level: "type", base: base.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band });
+    return json({ level: "type", base: base.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band, cover_face });
   }
 
   // --- one template item and its job (the page polls this every 3 s) --------

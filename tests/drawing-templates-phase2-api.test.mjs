@@ -107,7 +107,7 @@ test("create starts from emptyRuleBody; discard cancels queued items; the type p
   // Phase 6: the sandboxes in play and put forward; the type's saved rules in words (none before its first version).
   assert.match(g, /\.in\("state", SANDBOX_OPEN\)\.order\("created_at", \{ ascending: false \}\)/);
   assert.match(g, /let edges: any = describeEdges\(DEFAULT_EDGES\);/);
-  assert.match(g, /return json\(\{ level: "type", base: base\.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band \}\);/);
+  assert.match(g, /return json\(\{ level: "type", base: base\.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band, cover_face \}\);/);
 });
 
 test("getDrawingTemplateSandbox answers sandbox, part_type, parts, catch and marks", () => {

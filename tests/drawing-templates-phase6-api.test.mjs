@@ -156,9 +156,9 @@ test("the pump: a preview item is taken before the not-built line; the sandbox, 
   assert.ok(!/spec_patch_id:/.test(p.slice(p.indexOf('tdb("drawing_render_jobs").insert('), p.indexOf("}).select(\"*\").maybeSingle();"))), "the patch is never on a preview job: a failed preview must not fail the drawing's patch");
   assert.match(p, /request: \{ \.\.\.asked, want \}/, "what the worker must echo is written on the item");
   assert.match(p, /before: before \? \{ spec: before\.spec_body_sha256, type: before\.type_body_sha256, patch: patch_sha256, cover: beforeCover \} : null,/);
-  assert.match(p, /candidate: \{ spec: candidate\.spec_body_sha256, type: candidate\.type_body_sha256, patch: patch_sha256, cover: effectiveHouseCover\(candidateSpec\?\.style\) \},/,
+  assert.match(p, /candidate: \{ spec: candidate\.spec_body_sha256, type: candidate\.type_body_sha256, patch: patch_sha256, cover: effectiveCover\(candidateSpec\?\.style, isBase \? rowTypeBody : change\.body\) \},/,
     "each side's 3D cover is written on the item: the sheet PNGs and the dimension list do not show it");
-  assert.match(p, /beforeCover = effectiveHouseCover\(sides\.spec\?\.style\);/);
+  assert.match(p, /beforeCover = effectiveCover\(sides\.spec\?\.style, sides\.type\);/);
   assert.match(p, /const candidateSpec = isBase \? change\.body : baseOn\.body;\s*\n\s*const candidate = await previewSide\(candidateSpec, isBase \? rowTypeBody : change\.body,/, "a type change is drawn on its Base; a Base change with the row's type");
   // ... the type as the fan-out will write it: without its overrides of the Base rules the change removes.
   assert.match(p, /const rowTypeBody = !isBase \|\| rowType\?\.body == null \? null : withoutRules\(rowType\.body,\s*\n\s*\(overridesOfRemovedBaseRules\(scope\.baseCurrent\?\.body \?\? \{\}, change\.body,/);

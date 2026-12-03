@@ -188,8 +188,8 @@ test("Base preview: the same cover on both sides, an item asked before the cover
 
 test("Base preview: the pump writes each side's cover on want, and the finish hands it to previewSummary", () => {
   const api = read("supabase/functions/portal-api/index.ts");
-  assert.match(api, /cover: effectiveHouseCover\(candidateSpec\?\.style\) \}/);
-  assert.match(api, /beforeCover = effectiveHouseCover\(sides\.spec\?\.style\);/);
+  assert.match(api, /cover: effectiveCover\(candidateSpec\?\.style, isBase \? rowTypeBody : change\.body\) \}/);
+  assert.match(api, /beforeCover = effectiveCover\(sides\.spec\?\.style, sides\.type\);/);
   assert.match(api, /cover: \{ before: want\.before\?\.cover \?\? null, after: want\.candidate\?\.cover \?\? null \},/);
 });
 

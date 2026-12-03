@@ -14,7 +14,7 @@
 import {
   parseTolerance, promoteTemplate, diffTemplateBodies, diffDimensionLists, describeRowKind, describeAt, atEquals, POS_SWAP,
   HOUSE_STYLE_KEYS, HOUSE_STYLE_DEFAULTS, validateHouseStyle, canonicalHouseStyle, effectiveHouseStyle,
-  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords, HOUSE_COVER_KEY, effectiveHouseCover,
+  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords, HOUSE_COVER_KEY, effectiveHouseCover, TYPE_COVER_FACE_KEY, TYPE_COVER_FACE_OP, TYPE_COVER_FACE_IN_BASE_ERROR, typeCoverFace, typeCoverFaceError,
 } from "./drawing-spec-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -56,7 +56,7 @@ const HOLE_ONLY_MEASURE = ["across", "up", "cc", "callout", "relation"];
 /** A relation to another group (§3.3, today's CTQ) is a difference in ONE named direction, never a distance in the plane. */
 export const RELATION_DIRS = Object.freeze(["up", "across"]);
 export const RELATION_LABEL = "CTQ";
-export const RULE_OPS = Object.freeze(["add_rule", "set_rule", "remove_rule", "reorder_rules", "set_edges", "set_edge_band"]);
+export const RULE_OPS = Object.freeze(["add_rule", "set_rule", "remove_rule", "reorder_rules", "set_edges", "set_edge_band", "set_cover_face"]);
 export const RULE_ID = /^r_[a-z0-9]{6,24}$/;
 export const NAME_MAX = 60;
 export const TEXT_MAX = 400;
@@ -418,6 +418,10 @@ export function normaliseRuleBody(body) {
     }
     if (Object.keys(eb).length) out.edge_band = eb;
   }
+  // The 3D cover's face (FACE contract F1-F2): carried when it is one of the two choices, so apply, answer and
+  // undo keep it; absent stays absent, so a body without it keeps its keys and its sha.
+  const face = typeCoverFace(b);
+  if (face) out[TYPE_COVER_FACE_KEY] = face;
   return out;
 }
 
@@ -451,6 +455,13 @@ export function checkRuleOp(op) {
       }
       if (extra(["edge", "text"]).length) e.push(`set_edge_band: unknown keys ${extra(["edge", "text"]).join(", ")}`);
       break;
+    case "set_cover_face": {
+      // The face a type's 3D cover shows; null = as the Base (the key leaves the body). The engine's two words.
+      const why = op.face === null ? null : typeCoverFaceError(op.face);
+      if (why) e.push(why);
+      if (extra(["face"]).length) e.push(`set_cover_face: unknown keys ${extra(["face"]).join(", ")}`);
+      break;
+    }
   }
   if (op.marks !== undefined && !Array.isArray(op.marks)) e.push("marks must be a list");
   return e;
@@ -496,6 +507,10 @@ export function applyRuleOps(body, ops) {
         else delete b.edge_band;
         break;
       }
+      case "set_cover_face":
+        // Unset = no key: the body is then exactly what it was before the key existed (F2).
+        if (op.face === null) delete b[TYPE_COVER_FACE_KEY]; else b[TYPE_COVER_FACE_KEY] = op.face;
+        break;
     }
   });
   if (errors.length) return { ok: false, errors };
@@ -517,6 +532,7 @@ export function describeRuleOp(op, before) {
       .filter((row) => isObj(op.edges) && op.edges[row.key]).map((row) => `${row.label} · ${row.words}`).join(" · ") || "Edges";
     case "set_edge_band": return op.text === null || op.text === undefined || !String(op.text).trim()
       ? `Edge band on the ${op.edge} edge removed` : `Edge band on the ${op.edge} edge: ${String(op.text).trim()}`;
+    case "set_cover_face": return `3D cover face ${coverFaceWords(op.face)}`;
     default: return "?";
   }
 }
@@ -545,8 +561,10 @@ export function describeRuleOps(startBody, ops) {
  * take that change back out without a word: such an operation (and a
  * remove_rule of that rule) is listed instead. An add_rule whose id the new
  * start already holds is listed, and so is every later operation on that id —
- * it would act on the other side's rule. With no old start, or the same one,
- * nothing more is listed.
+ * it would act on the other side's rule. A set_cover_face is listed when the
+ * new start changed the face as well, unless it asks for the very face the new
+ * start chose (it then applies, changing nothing). With no old start, or the
+ * same one, nothing more is listed.
  */
 export function replayRuleOps(startBody, ops, oldStartBody = null) {
   let body = normaliseRuleBody(startBody);
@@ -560,6 +578,8 @@ export function replayRuleOps(startBody, ops, oldStartBody = null) {
     const was = sig(oldStartBody), now = sig(body);
     for (const [id, j] of was) if (now.has(id) && now.get(id) !== j) tainted.set(id, "changed in the newer version as well");
   }
+  // The 3D cover's face the newer start changed as well conflicts, as the Base's cover does (replayBaseOps).
+  const faceMoved = oldStartBody != null && typeCoverFace(oldStartBody) !== typeCoverFace(startBody);
   const ruleIdOf = (op) => (!isObj(op) ? null
     : op.op === "set_rule" || op.op === "add_rule" ? (isObj(op.rule) ? op.rule.id : null)
     : op.op === "remove_rule" ? op.id : null);
@@ -567,6 +587,8 @@ export function replayRuleOps(startBody, ops, oldStartBody = null) {
     const id = ruleIdOf(op);
     const block = (error) => blocked.push({ index, line: describeRuleOp(op, body), error });
     if (id != null && tainted.has(id) && (op.op === "set_rule" || op.op === "remove_rule")) { block(tainted.get(id)); return; }
+    // ...unless the operation asks for the face the body already shows: both sides said the same, nothing to settle.
+    if (faceMoved && isObj(op) && op.op === TYPE_COVER_FACE_OP && (op.face ?? null) !== typeCoverFace(body)) { block("changed in the newer version as well"); return; }
     const r = applyRuleOps(body, [op]);
     if (r.ok) { body = r.body; kept.push(index); return; }
     if (op && op.op === "add_rule" && id != null && body.rules.some((x) => x.id === id)) tainted.set(id, "the newer version has a rule of its own here");
@@ -800,7 +822,7 @@ const NOT_A_BASE_CHANGE = "Not a change the Base takes";
 /** Which key of a body a rule operation writes. */
 const RULE_OP_KEY = Object.freeze({
   add_rule: "rules", set_rule: "rules", remove_rule: "rules", reorder_rules: "rules", set_edges: "edges", set_edge_band: "edge_band",
-});
+});   // set_cover_face has no key here on purpose: the Base refuses it before this map is read.
 const stableJson = (v) => (Array.isArray(v) ? `[${v.map(stableJson).join(",")}]`
   : isObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(",")}}`
   : JSON.stringify(v ?? null));
@@ -816,6 +838,9 @@ const sameLaterAt = (list, index) => isWordOp(list[index]) && isWordOp(list[inde
 /** One operation on a whole Base body → { body } | { error }. opts.sameLater: see sameLaterAt. */
 function applyBaseOp(body, op, opts = {}) {
   const src = isObj(body) ? body : {};
+  // The 3D cover's face is a part type's (FACE contract F3): the Base says whether a cover is drawn and which
+  // face by default (style.cover_3d). First, so the rule path below never sees an operation it has no key for.
+  if (isObj(op) && (op.op === TYPE_COVER_FACE_OP || TYPE_COVER_FACE_KEY in op)) return { error: TYPE_COVER_FACE_IN_BASE_ERROR };
   if (isObj(op) && RULE_OPS.includes(op.op)) {
     const r = applyRuleOps({ rules: src.rules, edges: src.edges, edge_band: src.edge_band }, [op]);
     if (!r.ok) return { error: r.errors.map((e) => e.error).join("; ") };
@@ -959,6 +984,12 @@ function replayBaseOpsOnce(startBody, ops, oldStartBody, runs) {
   return { body, kept, blocked };
 }
 
+/** The 3D cover's face in a type's own words (FACE contract F7): the select's options without "face", null = as the Base.
+ *  Down here, not beside RULE_OPS, so the line anchors of docs/DRAWING_CONTROLS.md into the top of this file stay. */
+export const COVER_FACE_WORDS = Object.freeze({ inside: "Inside", outside: "Outside" });
+export const COVER_FACE_AS_BASE = "As the Base";
+export const coverFaceWords = (face) => COVER_FACE_WORDS[face] || COVER_FACE_AS_BASE;
+
 // ---- Two bodies compared in words, per rule (§6 Compare) --------------------
 const measureWords = (rule) => {
   const m = isObj(rule && rule.measure) ? { ...rule.measure } : {};
@@ -1022,6 +1053,8 @@ export function diffRuleBodies(from, to) {
     for (const k of BAND_EDGES) {
       if ((ba[k] || "") !== (bb[k] || "")) out.push({ text: `Edge band on the ${k} edge: ${ba[k] || "—"} → ${bb[k] || "—"}`, kind: "edges" });
     }
+    const fa = typeCoverFace(A), fb = typeCoverFace(B);
+    if (fa !== fb) out.push({ text: `3D cover face ${coverFaceWords(fa)} → ${coverFaceWords(fb)}`, kind: "cover" });
     return out;
   } catch {
     return [];
@@ -1085,7 +1118,8 @@ export function diffLegacyRows(fromBody, toBody) {
  *  engine does (compose_rules): a Base rule the type does not replace reads
  *  from "base"; a type rule with a Base rule's id stands in its place and
  *  overrides it; the type's other rules follow.
- *  → { rules: [{ name, takes, measured, specifics, id, from, overrides }], edges, edge_band: [{ edge, text }] }. */
+ *  → { rules: [{ name, takes, measured, specifics, id, from, overrides }], edges, edge_band: [{ edge, text }],
+ *      cover_face: "inside" | "outside" | null }. cover_face is the type's own key (null = as the Base). */
 export function describeRuleBody(body, baseBody) {
   const own = normaliseRuleBody(body);
   const baseRules = (isObj(baseBody) && Array.isArray(baseBody.rules) ? baseBody.rules : []).filter(isObj);
@@ -1100,7 +1134,7 @@ export function describeRuleBody(body, baseBody) {
   }
   for (const r of own.rules) if (isObj(r) && !replaced.has(r.id)) rules.push(row(r, "type", false));
   const eb = own.edge_band || {};
-  return { rules, edges: describeEdges(own.edges), edge_band: BAND_EDGES.filter((k) => eb[k]).map((k) => ({ edge: k, text: eb[k] })) };
+  return { rules, edges: describeEdges(own.edges), edge_band: BAND_EDGES.filter((k) => eb[k]).map((k) => ({ edge: k, text: eb[k] })), cover_face: typeCoverFace(own) };
 }
 
 // ---- The Effect column of the preview (§5.1) -------------------------------

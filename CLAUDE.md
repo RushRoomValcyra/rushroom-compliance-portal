@@ -112,6 +112,10 @@ Replace everywhere (0080, no new table): one Save is ONE database function, bom_
         condition and In-the-box kept; planner mappings get a new revision; history on every part touched
 Keys-only replace (0081, no new table): bom_replace_component() also takes zero links when
         mappings are chosen, so merging an assembly nothing holds moves only its keys
+Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
+        with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
+        them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
+        (listStorefrontKeys); its trigger strips them from new order lines
 Custom fields (PROP-040): custom_spec_fields
 Standard costs (Order Operations 0077): standard_cost_versions
         (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
@@ -126,6 +130,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=506 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=506, template-rules-core.mjs ?v=506; standard-costs.js ?v=491)
+Frontend cache version: ?v=507 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=506, template-rules-core.mjs ?v=506; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

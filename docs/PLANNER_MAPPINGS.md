@@ -68,6 +68,46 @@ Actions on `portal-api`:
 All actions require a Rushroom session. `organization_id` is derived only from
 the signed session and `planner_mappings` is tenant-scoped through `makeTdb`.
 
+## Storefront-only keys (migration 0082)
+
+Decided by Matte 2026-12-03. Some keys exist only for the storefront: the 3D
+view, a price rule, a choice that builds nothing (`interior:wardrobe_empty`).
+Each key in `planner_catalog_entries` is in one of three states:
+
+- **mapped**: an active `planner_mappings` row points it at a BOM node;
+- **storefront only**: `storefront_only` is set, with a reason, by whom and when.
+  It builds nothing and never reaches an order line, a BOM, a pick list or a cost;
+- **not reviewed**: neither. The BOM Mapping Check lists it under No mapping.
+
+Never mapped and storefront only at once: a trigger on each table refuses it
+(`planner_key_storefront_only`, `planner_key_mapped`). In the BOM Mapping Check,
+**Storefront only…** on a No mapping row asks for the reason and marks the key
+(`setStorefrontOnly`); the marked keys are listed apart, each with **Include
+again**. A gap tagged **in orders** has been seen by Order Operations in an
+order line or a website cart. `storefront_only_at` and `_by_name` record the
+latest decision, including Include again.
+
+The resolver leaves storefront-only keys out before resolving, so they are
+neither a BOM line nor a gap; a request with nothing else answers 422.
+
+Order Operations (its item 0083, moved here 2026-12-03) keeps the trigger that
+strips storefront-only keys from an order line before the line is stored, fed
+by its copy of the marks. Two service actions, with the resolver's key and seed
+organization:
+
+`reportStorefrontKeys`, `{ "action": "reportStorefrontKeys", "contract_version": 1, "keys": [...] }`,
+at most 2,000 keys, each `{ source_type, source_key, first_seen_at, last_seen_at, mark }`.
+A key the catalog lacks is added (label = the key); first and last seen in
+orders only widen. `mark` (`{ reason, by_name, at }` or null) carries a mark
+Order Operations made before 0082. It is adopted once, only for a key nobody
+has decided here and that has no active mapping; afterwards it is ignored.
+Answers `{ contract_version: 1, received, added, adopted }`.
+
+`listStorefrontKeys`, `{ "action": "listStorefrontKeys", "contract_version": 1 }`,
+answers every catalog key: `{ source_type, source_key, state, reason,
+changed_by_name, changed_at }`, `state` being `mapped`, `storefront_only` or
+`not_reviewed`.
+
 ## Operations → PIM resolver contract (Stage 1)
 
 `resolvePlannerBom` is a dedicated service-to-service `portal-api` action for a

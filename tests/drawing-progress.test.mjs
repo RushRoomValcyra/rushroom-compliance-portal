@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v506 on both shells (api.js 434); the spec core 506, the rules core 506; CLAUDE.md at 506", () => {
+test("cache v507 on both shells (api.js 434); the spec core 506, the rules core 506; CLAUDE.md at 506", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -141,7 +141,9 @@ test("cache v506 on both shells (api.js 434); the spec core 506, the rules core 
     //      numbered sheets; app.js changed, styles and viewer move with it.
     // 506: the 3D cover's face per part type (FACE F7): a type sandbox gets the "3D cover face" select, the saved type its row;
     //      app.js changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "506", `${f}: ${a}`);
+    // 507: storefront-only keys (Gateway migration 0082): the BOM Mapping Check marks a key and lists the marked ones;
+    //      app.js changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "507", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -175,7 +177,7 @@ test("cache v506 on both shells (api.js 434); the spec core 506, the rules core 
   // 501: Replace everywhere (Gateway migration 0080).
   // 505: the 3D cover (moved by the build agent, as the COVER3D contract's portal piece 6 asks).
   // 506: the 3D cover's face per part type (moved by the build agent, as the FACE contract F10 asks).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=506 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=506, template-rules-core\.mjs \?v=506/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=507 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=506, template-rules-core\.mjs \?v=506/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

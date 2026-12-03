@@ -1757,3 +1757,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/functions/_shared/drawing-spec-core.mjs`, `supabase/functions/_shared/template-rules-core.mjs`, `supabase/functions/_shared/render-job-core.mjs` (a comment), `supabase/functions/portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/DRAWING_TEMPLATES.md`, `docs/DRAWING_CONTROLS.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `tests/cover3d-type-face.test.mjs` (new), and tests in `tests/drawing-templates-phase6-page.test.mjs`, `tests/drawing-templates-phase6-api.test.mjs`, `tests/drawing-templates-phase2-api.test.mjs`, `tests/cover3d-house-style.test.mjs`, `tests/drawing-progress.test.mjs`; the engine (`fusion_scripts/drawset.py`, proofs) in its own repository, as `engine-face.patch` on 3773707.
 
 ---
+
+## 2026-12-03 — Storefront-only keys are decided here, next to the planner mappings (0082)
+
+**Decision (ziirvass, 2026-12-03, decision card "Flytta beslutet till Gateway"):** Whether a storefront key builds something is one decision made in the Gateway. A key is mapped, storefront only (with a reason) or not reviewed; never mapped and storefront only at once. Order Operations, which held the mark since its item 0083 (2026-12-02), reports the keys it sees here and copies the marks back; its database trigger still strips storefront-only keys from an order line before the line is stored.
+
+**Why:** There were two registers of the same keys. The Gateway's BOM Mapping Check did not see Order Operations' mark and listed storefront-only keys as gaps; Order Operations did not see the mappings, so a mapped key could be marked and its BOM line would disappear without a word. The Gateway already mints the keys (PLANNER-KEY-FLOW D1) and owns the mappings. Same pattern as the supplier register (0076): the Gateway owns it, Order Operations keeps a copy.
+
+**Consequences:** Columns on `planner_catalog_entries`, no new table. The resolver leaves storefront-only keys out, so older order lines and a copy a few minutes old still resolve right. A key marked here is stripped from new order lines only after Order Operations' next copy. Order Operations' four marks on staging (`wardrobe_empty`, `Wardrobe_empty`, `drill_holes`, `Drill_holes`) arrive with its first report and are adopted once. Ship order: `supabase db push` (0082), deploy portal-api, merge this, then merge Order Operations' side and push its migration. Order Operations' open nightly key check (its PR 173) is overtaken: the BOM Mapping Check now lists keys seen in orders.
+
+**Files changed:** `supabase/migrations/0082_storefront_only_keys.sql`, `supabase/functions/_shared/storefront-only-core.mjs`, `supabase/functions/portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/storefront-only-keys.test.mjs` (new), pins in `tests/drawing-progress.test.mjs`, `tests/planner-resolver.test.mjs`, `tests/storefront-keys.test.mjs`.
+
+---

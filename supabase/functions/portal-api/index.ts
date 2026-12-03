@@ -34,6 +34,7 @@ import { resolvePlannerGraph } from "../_shared/planner-resolver-core.mjs";
 import { bomEntryUnitCosts, componentsBelow, COST_CURRENCIES, latestRates } from "../_shared/bom-entry-costs-core.mjs";
 import { ARTICLE_LOOKUP_MAX_LENGTH, exactIlikePattern, matchArticle, normaliseArticleNumber } from "../_shared/article-lookup-core.mjs";
 import { supplierArticles } from "../_shared/supplier-articles-core.mjs";
+import { STOREFRONT_KEYS_CONTRACT_VERSION, STOREFRONT_REASON_MAX, parseStorefrontReport, storefrontKeyForOperations, withoutStorefrontOnly } from "../_shared/storefront-only-core.mjs";
 import { orderingAddressMissing, supplierForOperations, supplierForTypedName, supplierPatch, typedSupplierNames } from "../_shared/supplier-register-core.mjs";
 import { articleOf, canBeEligibleType, expandAssemblyInputs, preAssemblyEligibility } from "../_shared/assembly-inputs-core.mjs";
 import { sidePanelRole } from "../_shared/side-panel-role-core.mjs";
@@ -4573,6 +4574,15 @@ Deno.serve(async (req) => {
     }
 
     const resolverTdb = makeTdb(RUSHROOM_ORG_ID);
+    // Storefront-only keys (0082) build nothing: they are left out before
+    // resolving, so they are neither a BOM line nor a gap. Order Operations
+    // strips them from new order lines too; this covers older lines and a
+    // copy of the marks that is a few minutes old.
+    const onlyRes = await resolverTdb("planner_catalog_entries").select("source_type, source_key").eq("storefront_only", true);
+    if (onlyRes.error) return json({ error: "PIM resolver data is unavailable" }, 502);
+    const { kept: buildable } = withoutStorefrontOnly(requirements, onlyRes.data || []);
+    if (!buildable.length) return json({ error: "Every requirement is a storefront-only key; there is nothing to resolve" }, 422);
+    requirements.splice(0, requirements.length, ...buildable);
     const [mappingRes, componentRes, edgeRes] = await Promise.all([
       resolverTdb("planner_mappings").select("id, source_type, source_key, target_component_id, quantity_rule, fixed_quantity, mapping_revision").eq("is_active", true),
       resolverTdb("bom_components").select("id, part_number, name, type, unit_of_measure, lifecycle_status, is_stocked"),
@@ -4706,6 +4716,37 @@ Deno.serve(async (req) => {
       .order("name");
     if (error) return json({ error: "PIM supplier register is unavailable" }, 502);
     return json({ contract_version: 1, suppliers: (data || []).map(supplierForOperations) });
+  }
+
+  // --- Operations → PIM storefront keys (service authentication only) -----
+  // Storefront-only keys (0082, decided by Matte 2026-12-03). Order
+  // Operations reports every key it sees in an order line or cart, so the
+  // BOM Mapping Check knows them, and copies each key's state back: its
+  // trigger strips storefront-only keys from an order line before it is
+  // stored. The marks are made here, on Product BOM → Planner mappings.
+  if (action === "reportStorefrontKeys" || action === "listStorefrontKeys") {
+    const refusal = operationsServiceRefusal(req, "Storefront keys are not configured");
+    if (refusal) return refusal;
+    const allowedKeys = new Set(action === "reportStorefrontKeys" ? ["action", "contract_version", "keys"] : ["action", "contract_version"]);
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) return json({ error: `${action} accepts only ${[...allowedKeys].filter((k) => k !== "action").join(" and ")}` }, 400);
+    if (body.contract_version !== STOREFRONT_KEYS_CONTRACT_VERSION) return json({ error: `contract_version ${STOREFRONT_KEYS_CONTRACT_VERSION} is required` }, 400);
+    const keyTdb = makeTdb(RUSHROOM_ORG_ID);
+    if (action === "reportStorefrontKeys") {
+      const parsed = parseStorefrontReport(body, { sourceTypes: PLANNER_SOURCE_TYPES, keyValid: plannerKeyValid });
+      if (parsed.error) return json({ error: parsed.error }, 400);
+      if (!parsed.items.length) return json({ contract_version: STOREFRONT_KEYS_CONTRACT_VERSION, received: 0, added: 0, adopted: 0 });
+      const { data, error } = await db.rpc("planner_catalog_report_seen", { p_org: RUSHROOM_ORG_ID, p_items: parsed.items });
+      if (error) return json({ error: "PIM storefront keys could not be saved" }, 502);
+      const row = Array.isArray(data) ? data[0] : data;
+      return json({ contract_version: STOREFRONT_KEYS_CONTRACT_VERSION, received: parsed.items.length, added: Number(row?.added ?? 0), adopted: Number(row?.adopted ?? 0) });
+    }
+    const [catalogRes, mappedRes] = await Promise.all([
+      keyTdb("planner_catalog_entries").select("source_type, source_key, storefront_only, storefront_only_reason, storefront_only_by_name, storefront_only_at").order("source_type").order("source_key"),
+      keyTdb("planner_mappings").select("source_type, source_key").eq("is_active", true),
+    ]);
+    if (catalogRes.error || mappedRes.error) return json({ error: "PIM storefront keys are unavailable" }, 502);
+    const mapped = new Set((mappedRes.data || []).map((m: any) => `${m.source_type}:${m.source_key}`));
+    return json({ contract_version: STOREFRONT_KEYS_CONTRACT_VERSION, keys: (catalogRes.data || []).map((row: any) => storefrontKeyForOperations(row, mapped)) });
   }
 
   // --- Operations → PIM pre-assemblies (service authentication only) ------
@@ -7084,10 +7125,55 @@ Deno.serve(async (req) => {
   if (action === "listPlannerCatalog") {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const { data, error } = await tdb("planner_catalog_entries")
-      .select("id, source_type, source_key, label, created_at, updated_at")
+      .select("id, source_type, source_key, label, created_at, updated_at, storefront_only, storefront_only_reason, storefront_only_by_name, storefront_only_at, first_seen_in_orders_at, last_seen_in_orders_at")
       .order("source_type").order("source_key");
     if (error) return json({ error: error.message }, 400);
     return json({ catalog: data || [], count: (data || []).length });
+  }
+
+  // Mark a key storefront only, with the reason, or include it again (0082).
+  // A mapped key cannot be marked: deactivate its mapping first. The key is
+  // added to the catalog if it is not there yet (a storefront key no cart or
+  // order has shown).
+  if (action === "setStorefrontOnly") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const sourceType = String(body.source_type ?? "");
+    const sourceKey = plannerSourceKey(body.source_key);
+    const storefrontOnly = body.storefront_only === true;
+    const reason = String(body.reason ?? "").trim();
+    if (!PLANNER_SOURCE_TYPES.includes(sourceType) || !plannerKeyValid(sourceKey)) return json({ error: "A valid source_type and source_key are required" }, 400);
+    if (typeof body.storefront_only !== "boolean") return json({ error: "storefront_only must be true or false" }, 400);
+    if (storefrontOnly && (!reason || reason.length > STOREFRONT_REASON_MAX)) return json({ error: `Say why the key is storefront only (1 to ${STOREFRONT_REASON_MAX} characters)` }, 400);
+    if (storefrontOnly) {
+      const { data: active, error: activeErr } = await tdb("planner_mappings")
+        .select("target_component_id").eq("source_type", sourceType).eq("source_key", sourceKey).eq("is_active", true).maybeSingle();
+      if (activeErr) return json({ error: activeErr.message }, 400);
+      if (active) {
+        const holder = await plannerTarget(active.target_component_id);
+        return json({ error: `This key is mapped to ${holder ? `"${holder.name}"` : "a component"}. Deactivate the mapping first if the key builds nothing.` }, 409);
+      }
+    }
+    const now = new Date().toISOString();
+    const { data: who } = session.uid ? await db.from("users").select("name").eq("id", session.uid).maybeSingle() : { data: null };
+    const mark = {
+      storefront_only: storefrontOnly, storefront_only_reason: storefrontOnly ? reason : null,
+      storefront_only_by: session.uid ?? null, storefront_only_by_name: (who as any)?.name || session.email || null,
+      storefront_only_at: now, updated_at: now, updated_by: session.uid ?? null,
+    };
+    const columns = "source_type, source_key, label, storefront_only, storefront_only_reason, storefront_only_by_name, storefront_only_at";
+    // Update first, so a label set on import is kept; insert a key the catalog does not have.
+    let { data, error } = await tdb("planner_catalog_entries").update(mark)
+      .eq("source_type", sourceType).eq("source_key", sourceKey).select(columns).maybeSingle();
+    if (!error && !data) {
+      ({ data, error } = await tdb("planner_catalog_entries")
+        .insert({ source_type: sourceType, source_key: sourceKey, label: sourceKey, created_by: session.uid ?? null, ...mark })
+        .select(columns).maybeSingle());
+    }
+    if (error) {
+      if (/planner_key_mapped/.test(error.message)) return json({ error: "This key has an active mapping. Deactivate the mapping first if the key builds nothing." }, 409);
+      return json({ error: error.message }, 400);
+    }
+    return json({ ok: true, entry: data });
   }
 
   if (action === "importPlannerCatalog") {
@@ -7242,6 +7328,7 @@ Deno.serve(async (req) => {
       // An edit is append-only. If the new revision cannot be written, restore
       // the prior resolver entry so a transient DB failure never creates a gap.
       if (prior) await tdb("planner_mappings").update({ is_active: true, superseded_at: null }).eq("id", prior.id);
+      if (/planner_key_storefront_only/.test(error.message)) return json({ error: "This key is marked storefront only. Include it again in the BOM Mapping Check before mapping it." }, 409);
       if (/planner_mappings_one_active_source/i.test(error.message)) return json({ error: "An active mapping already exists for this source key. Edit or deactivate it first." }, 409);
       if (/planner_mappings_revision_unique/i.test(error.message)) return json({ error: "A mapping at this revision already exists for this source key. Re-run the BOM gap check to see the current state." }, 409);
       return json({ error: error.message }, 400);
@@ -7343,7 +7430,7 @@ Deno.serve(async (req) => {
   if (action === "checkPlannerBomGaps") {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const [{ data: catalogRows, error: catalogErr }, { data: mappingRows, error: mappingErr }, storefront] = await Promise.all([
-      tdb("planner_catalog_entries").select("source_type, source_key, label").order("source_type").order("source_key"),
+      tdb("planner_catalog_entries").select("source_type, source_key, label, storefront_only, storefront_only_reason, storefront_only_by_name, storefront_only_at, last_seen_in_orders_at").order("source_type").order("source_key"),
       tdb("planner_mappings").select("source_type, source_key, target_component_id, mapping_revision, release_label").eq("is_active", true),
       fetchStorefrontKeys(),
     ]);
@@ -7353,8 +7440,14 @@ Deno.serve(async (req) => {
     // storefront can emit, so a key no cart has shown yet is still caught.
     const storefrontIds = new Set(storefront.keys.map((k) => `${k.source_type}:${k.source_key}`));
     const catalogIds = new Set((catalogRows || []).map((r: any) => `${r.source_type}:${r.source_key}`));
+    // Storefront-only keys (0082) build nothing, so they are no gap: they are
+    // listed apart, each with its reason, and can be included again.
+    const storefrontOnly = (catalogRows || []).filter((r: any) => r.storefront_only).map((r: any) => ({
+      source_type: r.source_type, source_key: r.source_key, reason: r.storefront_only_reason,
+      by_name: r.storefront_only_by_name, at: r.storefront_only_at, in_orders: !!r.last_seen_in_orders_at,
+    }));
     const catalog: any[] = [
-      ...(catalogRows || []).map((r: any) => ({ ...r, in_catalog: true, in_storefront: storefrontIds.has(`${r.source_type}:${r.source_key}`) })),
+      ...(catalogRows || []).filter((r: any) => !r.storefront_only).map((r: any) => ({ ...r, in_catalog: true, in_storefront: storefrontIds.has(`${r.source_type}:${r.source_key}`), in_orders: !!r.last_seen_in_orders_at })),
       ...storefront.keys
         .filter((k) => !catalogIds.has(`${k.source_type}:${k.source_key}`))
         .map((k) => ({ ...k, label: k.source_key, in_catalog: false, in_storefront: true })),
@@ -7374,7 +7467,7 @@ Deno.serve(async (req) => {
       const key = `${entry.source_type}:${entry.source_key}`;
       const mapping = mappingIdx[key];
       if (!mapping) {
-        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, status: "no_mapping" });
+        gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, in_orders: entry.in_orders === true, status: "no_mapping" });
         continue;
       }
       const comp = compMap[mapping.target_component_id];
@@ -7398,6 +7491,7 @@ Deno.serve(async (req) => {
       gaps, ok_count: okCount, total: catalog.length,
       storefront: { ok: storefront.ok, url: STOREFRONT_KEYS_URL, count: storefront.keys.length, core_version: storefront.core_version, error: storefront.error },
       not_emitted: notEmitted,
+      storefront_only: storefrontOnly,
     });
   }
 
@@ -7414,6 +7508,7 @@ Deno.serve(async (req) => {
     if (conflict) return json({ error: "An active mapping already exists for this key. Deactivate it first." }, 409);
     const { error } = await tdb("planner_mappings")
       .update({ is_active: true, deactivated_at: null, deactivated_by: null }).eq("id", mappingId);
+    if (error && /planner_key_storefront_only/.test(error.message)) return json({ error: "This key is marked storefront only. Include it again in the BOM Mapping Check before activating its mapping." }, 409);
     if (error) return json({ error: error.message }, 400);
     return json({ ok: true });
   }

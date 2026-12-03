@@ -37,7 +37,7 @@ test("an unreachable storefront list never fails the check", () => {
 
 test("the modal says which lists it checked, and warns when the storefront list is missing", () => {
   assert.ok(/Couldn't fetch the storefront's key list/.test(app));
-  assert.ok(/"storefront only"/.test(app), "keys no cart has shown are not marked");
+  assert.ok(/"not in a cart yet"/.test(app), "keys no cart has shown are not marked");
 });
 
 test("storefront-only gaps get AI suggestions too", () => {

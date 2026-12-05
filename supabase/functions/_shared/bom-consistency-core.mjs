@@ -8,7 +8,7 @@
 //
 // One file for portal-api, the browser (window.PortalBomConsistency) and the tests.
 
-import { suggestRename } from "./replace-part-core.mjs";
+import { findLoose, suggestRename, suggestRenameLoose } from "./replace-part-core.mjs";
 
 export { suggestRename };
 
@@ -174,7 +174,88 @@ export function identicalAssemblies(edges, components, keyCounts = {}) {
  */
 export function renameCascade(ancestors, oldName, newName) {
   return (ancestors || [])
-    .map((a) => ({ ...a, suggested_name: suggestRename(a.name, oldName, newName) }))
+    .map((a) => ({ ...a, suggested_name: suggestRenameLoose(a.name, [oldName], newName) }))
     .filter((a) => a.suggested_name)
     .sort((a, b) => (a.depth || 0) - (b.depth || 0) || a.name.localeCompare(b.name));
+}
+
+// ============================================================================
+// Retired parts and names that no longer say what an assembly holds (Matte, 2026-12-05;
+// docs/BOM_CONSISTENCY.md §4 and §7).
+// ============================================================================
+
+const RETIRED = new Set(["inactive", "replaced"]);
+export const isRetired = (c) => !!c && RETIRED.has(c.lifecycle_status);
+
+/**
+ * Two kinds of link that should not be open:
+ * - `in_live`: an active assembly still holds a retired part. Replace it, or reactivate the part.
+ * - `retired_holding`: a retired part still holds open links. Since 0083 retiring closes them;
+ *   older data, or a status set outside the trigger, can still have some. Fix: Close links.
+ */
+export function retiredLinks(edges, components) {
+  const info = (id) => ({ id, name: components[id]?.name ?? id, part_number: components[id]?.part_number ?? null,
+                          lifecycle_status: components[id]?.lifecycle_status ?? null });
+  const inLive = new Map();
+  const holding = new Map();
+  for (const e of edges || []) {
+    const p = components[e.parent_id];
+    const c = components[e.child_id];
+    if (isRetired(p)) {
+      if (!holding.has(e.parent_id)) holding.set(e.parent_id, { ...info(e.parent_id), edge_ids: [] });
+      holding.get(e.parent_id).edge_ids.push(e.id);
+    } else if (isRetired(c)) {
+      if (!inLive.has(e.child_id)) inLive.set(e.child_id, { part: info(e.child_id), assemblies: [] });
+      inLive.get(e.child_id).assemblies.push(info(e.parent_id));
+    }
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  return {
+    in_live: [...inLive.values()].map((x) => ({ ...x, assemblies: x.assemblies.sort(byName) }))
+      .sort((a, b) => byName(a.part, b.part)),
+    retired_holding: [...holding.values()].sort(byName),
+  };
+}
+
+/** Only assemblies named like this are expected to carry a part's name. */
+export const NAMED_PREFIX = /^prepared\b/i;
+
+/**
+ * Prepared assemblies whose name mentions none of the parts they hold, under any name those
+ * parts have had. When the name carries an earlier name of one of them, the suggestion swaps
+ * in the part's name now (the ending, such as " - Gold Knob Handle", stays).
+ *
+ * @param {Array} edges active
+ * @param {Record<string,object>} components
+ * @param {Record<string,string[]>} [pastNames] earlier names per component id
+ */
+export function nameMismatches(edges, components, pastNames = {}) {
+  const kids = new Map();
+  for (const e of edges || []) {
+    if (!kids.has(e.parent_id)) kids.set(e.parent_id, []);
+    kids.get(e.parent_id).push(e.child_id);
+  }
+  const out = [];
+  for (const [pid, children] of kids) {
+    const p = components[pid];
+    if (!p || isRetired(p) || !NAMED_PREFIX.test(p.name || "")) continue;
+    const mentioned = children.some((cid) => {
+      const n = components[cid]?.name;
+      return n && (p.name.includes(n) || findLoose(p.name, n));
+    });
+    if (mentioned) continue;
+    let suggested = null;
+    let because = null;
+    for (const cid of children) {
+      const now = components[cid]?.name;
+      const s = now ? suggestRenameLoose(p.name, pastNames[cid] || [], now) : null;
+      if (s) { suggested = s; because = { id: cid, name: now, part_number: components[cid]?.part_number ?? null }; break; }
+    }
+    out.push({
+      id: pid, name: p.name, part_number: p.part_number ?? null,
+      holds: [...new Set(children)].map((cid) => components[cid]?.name ?? cid).sort(),
+      suggested_name: suggested, renamed_part: because,
+    });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }

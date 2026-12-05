@@ -11,7 +11,8 @@
 import { json } from "../../_shared/http.ts";
 import { db } from "../../_shared/env.ts";
 import { bomRuleError } from "./bom-structure.ts";
-import { costDelta, planReplacement, plannedCost, validateReplaceRequest } from "../../_shared/replace-part-core.mjs";
+import { costDelta, planReplacement, plannedCost, replaceFallout, validateReplaceRequest } from "../../_shared/replace-part-core.mjs";
+import { loadActiveBom } from "./bom-consistency.ts";
 
 export const REPLACE_ACTIONS = new Set(["previewReplaceComponent", "replaceComponentEverywhere"]);
 
@@ -70,8 +71,13 @@ async function buildPlan(tdb: Ctx["tdb"], oldId: string, newId: string | null) {
     }
   }
 
-  const plan = planReplacement({ oldPart, newPart, edges: edges || [], parents, newDescendants, parentsHoldingNew: holding });
-  return { oldPart, newPart, plan };
+  // Every name the old part has had, so assemblies named before a rename are still found.
+  const { data: hist, error: hErr } = await tdb("bom_component_history").select("name").eq("component_id", oldId);
+  if (hErr) throw new Error(hErr.message);
+  const oldNames = [...new Set((hist || []).map((h: any) => h.name).filter((n: any) => n && n !== oldPart.name))];
+
+  const plan = planReplacement({ oldPart, newPart, edges: edges || [], parents, newDescendants, parentsHoldingNew: holding, oldNames });
+  return { oldPart, newPart, plan, parentIds, oldNames };
 }
 
 export async function handleReplaceAction(action: string, body: any, ctx: Ctx): Promise<Response> {
@@ -84,7 +90,7 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
   try {
     const built: any = await buildPlan(tdb, oldId, newId);
     if (built.error) return json({ error: built.error }, built.status);
-    const { oldPart, newPart, plan } = built;
+    const { oldPart, newPart, plan, parentIds, oldNames } = built;
 
     if (action === "previewReplaceComponent") {
       const { data: maps, error: me } = await tdb("planner_mappings")
@@ -99,8 +105,17 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       const oldCost = plannedCost((costRows || []).filter((r: any) => r.component_id === oldId));
       const newCost = newPart ? plannedCost((costRows || []).filter((r: any) => r.component_id === newPart.id)) : null;
 
+      // B and E (docs/BOM_CONSISTENCY.md §5-§6): siblings left out, and assemblies the swap
+      // would turn into copies of another.
+      const bom = await loadActiveBom(tdb);
+      const fallout = replaceFallout({
+        oldId, newId: newPart?.id ?? null, edges: bom.edges, components: bom.components, parentIds,
+      });
+
       return json({
         part: oldPart,
+        old_names: oldNames,
+        fallout,
         replacement: newPart,
         rows: plan.rows.map((r: any) => ({ ...r, cost_delta: newPart ? costDelta(r.quantity, oldCost, newCost) : null })),
         warnings: plan.warnings,

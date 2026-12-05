@@ -66,15 +66,83 @@ impact panel in the same dialog shows what it reaches.
 A Prepared assembly usually sits in nothing: only keys point at it. Replace everywhere used to
 refuse with no links chosen. Since migration 0081 it accepts keys alone.
 
+## 4. Retired parts (2026-12-05)
+
+Matte, 2026-12-05: "it is still assemblies with the old door, but with other handles inside."
+Seven assemblies set to *replaced* or *inactive* still held the door through open links, so
+where-used listed them, Replace everywhere offered them, and nothing said they were retired.
+Their 24 links were closed by hand the same day (kept in history).
+
+- **Retiring closes the links the part holds** (migration 0083, a trigger on
+  `bom_components.lifecycle_status`), whatever sets the status: Properties, Replace everywhere
+  with *retire the old part*, a script. The closed rows get `closed_reason = 'retired'`.
+  Properties says so before Save.
+- **Reactivating reopens them**: active or flagged again opens the set the latest retirement
+  closed, as new rows, and marks the old ones `restored`. A link someone added again by hand
+  meanwhile is not doubled. A link that breaks a structure rule or makes a loop stops the
+  status change with the rule's message.
+- Links that **hold** a retired part are not touched: an active assembly holding a retired part
+  is a BOM check finding (*Retired parts still in active assemblies*, with Replace everywhere).
+- The BOM check also lists *retired assemblies that still hold links* (older data), with one
+  button that closes them (`closeRetiredLinks`, retired parts only).
+- Replace everywhere refuses a row whose assembly is retired.
+
+## 5. Finding every holder, whatever its name
+
+Replace everywhere always found holders by structure (the links to the part), never by name.
+What went wrong was the **names**: the rename suggestion only matched the part's current name,
+exactly. Now (`findLoose`, `suggestRenameLoose` in `_shared/replace-part-core.mjs`):
+
+- Case, spacing, punctuation (`/` or `-`), word order and bare numbers like `388` do not
+  matter. Every other word of the part's name must be there, next to each other.
+- The part's **earlier names** count (from `bom_component_history`), so an assembly named
+  before the part was renamed still gets a suggestion.
+- The ending stays: `Prepared Door S Left-Right / L Middle 388 - White - Black Knob Handle`
+  becomes `Prepared S Left-Right / L Middle Door - White - Black Knob Handle`. A segment that
+  repeats the one before it is dropped (`… - White - White`).
+- A row whose name mentions the part under none of its names says so: it was found by what it
+  holds, and its name will not follow the swap.
+- The rename cascade after a Properties save (§1) uses the same loose match.
+
+**Handle families.** The holders are grouped into families: the same contents, the old part
+aside, but for at most one link swapped, added or taken away (the same door with another
+handle, or none). When only some of a family are ticked, the dialog names the ones left out:
+splitting a family is how the 388 / 389 doors came about.
+
+## 6. A swap that makes a copy
+
+On 2026-12-02 Replace turned six assemblies into exact copies of existing ones and offered to
+rename them. Now the preview computes each holder's contents after the swap
+(`replaceFallout`). If they equal another active assembly's, or another chosen holder's, the
+row says so and offers no rename, and the proof (§7) has **Merge into …** for each, which opens
+Replace everywhere with the twin chosen and *retire* ticked (§3).
+
+## 7. Proof after a replace, and names against contents
+
+- **Proof.** Replace everywhere ends on a summary instead of closing: the old part is in N
+  active links (named), N storefront keys still reach it, N open order lines in Order
+  Operations hold it (press Resolve again on them), and the copies to merge. Read from
+  `previewBomImpact` after the save, so it is what the database says, not what was asked.
+- **Names against contents.** The BOM check lists active *Prepared* assemblies whose name
+  mentions none of the parts they hold, under any name those parts have had. When the name
+  carries an earlier name of one of them, **Rename** puts in the part's name now. Otherwise
+  rename it in its Properties. Only names starting with *Prepared* are checked: other
+  assemblies are not named after their parts. On 2026-12-05 the check found two: *Prepared
+  Wide Left/Right Door - White* (holds the M Left/Right door) and *Prepared Mid Panel - White*
+  (holds the Shared (Middle) Side Panel).
+
+**Not done:** names are not *built* from the contents (a door × handle × fittings matrix that
+generates assemblies, names and keys). That is the next step if names keep drifting.
+
 ## End to end
 
-| | rename cascade | key finding | merge |
-|---|---|---|---|
-| storefront keys | unchanged | shown, fixed by editing the mapping | moved to the keeper, new revision each |
-| Order Ops order lines | unchanged | open orders that resolved through the wrong key still hold the wrong part: press Resolve again on the order | open orders keep their resolution until resolved again |
-| BOM resolver | reads names only for display | resolves the corrected key after the fix | resolves the keeper |
-| picking | names on pick lists follow after the next resolve | as resolver | as resolver |
-| costing | unchanged | the corrected part's cost after the next resolve | the keeper's cost; identical contents, so the same rolled-up cost |
+| | rename cascade | key finding | merge | retiring a part (0083) |
+|---|---|---|---|---|
+| storefront keys | unchanged | shown, fixed by editing the mapping | moved to the keeper, new revision each | unchanged: a key on a retired part is shown in the impact panel before Save, and in the BOM Mapping Check |
+| Order Ops order lines | unchanged | open orders that resolved through the wrong key still hold the wrong part: press Resolve again on the order | open orders keep their resolution until resolved again | open orders keep their resolution; a new resolve of a key on the retired assembly finds no parts below it |
+| BOM resolver | reads names only for display | resolves the corrected key after the fix | resolves the keeper | walks only open links, so the retired part's contents drop out |
+| picking | names on pick lists follow after the next resolve | as resolver | as resolver | as resolver |
+| costing | unchanged | the corrected part's cost after the next resolve | the keeper's cost; identical contents, so the same rolled-up cost | the retired assembly rolls up to nothing; nothing active holds it (else a BOM check finding) |
 
 ## Not done
 

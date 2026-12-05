@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v509 on both shells (api.js 434); the spec core 508, the rules core 508; CLAUDE.md at 509", () => {
+test("cache v510 on both shells (api.js 434); the spec core 510, the rules core 508; CLAUDE.md at 510", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -146,7 +146,8 @@ test("cache v509 on both shells (api.js 434); the spec core 508, the rules core 
     // 508: a part type's recipe: a type sandbox gets the "Recipe" select, the saved type its row; app.js changed,
     //      styles and viewer move with it.
     // 509: replace guardrails (docs/BOM_CONSISTENCY.md §4-§7): app.js changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "509", `${f}: ${a}`);
+    // 510: the third recipe, back_panel_fixed ("Fixed back panel"): app.js's comment changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "510", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -161,7 +162,8 @@ test("cache v509 on both shells (api.js 434); the spec core 508, the rules core 
   // 505: the 3D cover (HOUSE_COVER_*, effectiveHouseCover, its words) in the spec core; the rules core moves too (set_house_style cover_3d).
   // 506: the type's cover face (TYPE_COVER_FACE_*, typeCoverFace, effectiveCover) in the spec core; the rules core moves too (set_cover_face).
   // 508: a part type's recipe (TYPE_RECIPE_*, typeRecipe) in the spec core; the rules core moves too (set_recipe).
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=508/);
+  // 510: the third recipe (TYPE_RECIPE_CHOICES, TYPE_RECIPE_WORDS) in the spec core; the rules core stays 508.
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=510/);
   // 498: step 9's probeCounts and probeLine (the Ask card's counts before Add) in the rules core; the spec core stays 497.
   assert.match(read("index.html"), /template-rules-core\.mjs\?v=508/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
@@ -181,8 +183,8 @@ test("cache v509 on both shells (api.js 434); the spec core 508, the rules core 
   // 501: Replace everywhere (Gateway migration 0080).
   // 505: the 3D cover (moved by the build agent, as the COVER3D contract's portal piece 6 asks).
   // 506: the 3D cover's face per part type (moved by the build agent, as the FACE contract F10 asks).
-  // 508: a part type's recipe. 509: replace guardrails.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=509 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=508, template-rules-core\.mjs \?v=508/);
+  // 508: a part type's recipe. 509: replace guardrails. 510: the third recipe, back_panel_fixed.
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=510 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=503; drawing-spec-core\.mjs \?v=510, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

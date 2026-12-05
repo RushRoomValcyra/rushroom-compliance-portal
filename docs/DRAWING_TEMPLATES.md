@@ -1766,7 +1766,7 @@ scripts follow. So a part type may now name a family recipe: the engine then dra
 checks every printed number against it, stamps and releases. A rule for all parts goes in the kit once; a family
 rule goes in the recipe.
 
-- **The key.** ONE key in a PART TYPE's body: `recipe`, the name of a recipe (`plinth`, `back_panel_removable`).
+- **The key.** ONE key in a PART TYPE's body: `recipe`, the name of a recipe (`plinth`, `back_panel_removable`, `back_panel_fixed`).
   Absent = the type's rules draw, exactly as before, and every type version saved before the key keeps its sha
   (the key is omitted when unset; tests/type-recipe.test.mjs proves it on the seed fixture).
 - **Where it is set.** A type sandbox, one row under "3D cover face": Recipe · None / Plinth / Removable back
@@ -1775,7 +1775,7 @@ rule goes in the recipe.
 - **Refused by name** in the Base and in a drawing's patch, in the engine's words:
   `recipe: lives in a part type, not the Base`, `recipe: lives in a part type, not a drawing's patch`,
   `recipe must be text`. A name the portal does not have is refused as
-  `recipe: no recipe named "<name>" (the portal has: plinth, back_panel_removable)`.
+  `recipe: no recipe named "<name>" (the portal has: plinth, back_panel_removable, back_panel_fixed)`.
 - **What the type still decides.** The engine finds the part's faces before the recipe runs, so the type's Edges
   still matter: a plinth type needs its inside face told by the Ø20 class (Edges, inside: opens class 20), or the
   render stops with "cannot tell the inside face". Edge band texts are the type's too. The type's rules are not

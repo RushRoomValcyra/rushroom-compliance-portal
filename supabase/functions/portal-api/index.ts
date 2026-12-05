@@ -38,6 +38,7 @@ import { STOREFRONT_KEYS_CONTRACT_VERSION, STOREFRONT_REASON_MAX, parseStorefron
 import { orderingAddressMissing, supplierForOperations, supplierForTypedName, supplierPatch, typedSupplierNames } from "../_shared/supplier-register-core.mjs";
 import { articleOf, canBeEligibleType, expandAssemblyInputs, preAssemblyEligibility } from "../_shared/assembly-inputs-core.mjs";
 import { sidePanelRole } from "../_shared/side-panel-role-core.mjs";
+import { BOM_CHANGES_PAGE, bomChangesAnswer, parseBomChangesRequest } from "../_shared/bom-change-log-core.mjs";
 import {
   approvedLine, checkLine, handLine, issueWhy, layoutGate, releaseFile, releaseFinishGuard, releasePlan, stampFacts, stampFactsChanged,
   whyChain,
@@ -4747,6 +4748,36 @@ Deno.serve(async (req) => {
     if (catalogRes.error || mappedRes.error) return json({ error: "PIM storefront keys are unavailable" }, 502);
     const mapped = new Set((mappedRes.data || []).map((m: any) => `${m.source_type}:${m.source_key}`));
     return json({ contract_version: STOREFRONT_KEYS_CONTRACT_VERSION, keys: (catalogRes.data || []).map((row: any) => storefrontKeyForOperations(row, mapped)) });
+  }
+
+  // --- Operations → the BOM change log (service authentication only) -------
+  // Migration 0084: one row per change that can alter an order's BOM. Order
+  // Operations asks for what came after the last id it saw, and flags the open
+  // lines that hold a changed part (or an assembly above it) or a changed key.
+  // after_id null answers no rows and the id to start from, so a first run does
+  // not flag every order for the whole history.
+  if (action === "listBomChanges") {
+    const refusal = operationsServiceRefusal(req, "The BOM change log is not configured");
+    if (refusal) return refusal;
+    const parsed = parseBomChangesRequest(body);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const logTdb = makeTdb(RUSHROOM_ORG_ID);
+    if (parsed.afterId === null) {
+      const { data, error } = await logTdb("bom_change_log").select("id").order("id", { ascending: false }).limit(1);
+      if (error) return json({ error: "The BOM change log is unavailable" }, 502);
+      return json(bomChangesAnswer([], [], Number(data?.[0]?.id ?? 0)));
+    }
+    const { data: rows, error } = await logTdb("bom_change_log")
+      .select("id, changed_at, kind, component_id, source_type, source_key")
+      .gt("id", parsed.afterId).order("id").limit(BOM_CHANGES_PAGE);
+    if (error) return json({ error: "The BOM change log is unavailable" }, 502);
+    let edges: any[] = [];
+    if ((rows || []).some((r: any) => r.component_id)) {
+      const edgeRes = await logTdb("bom_edges").select("id, parent_id, child_id").is("effective_to", null).eq("is_reference", false);
+      if (edgeRes.error) return json({ error: "PIM BOM data is unavailable" }, 502);
+      edges = edgeRes.data || [];
+    }
+    return json(bomChangesAnswer(rows || [], edges, parsed.afterId));
   }
 
   // --- Operations → PIM pre-assemblies (service authentication only) ------

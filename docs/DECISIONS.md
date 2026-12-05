@@ -1781,3 +1781,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/functions/_shared/drawing-spec-core.mjs`, `supabase/functions/_shared/template-rules-core.mjs`, `supabase/functions/portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `tools/drawing-worker/worker.py` (`RENDER_FILES`), `CLAUDE.md`, `docs/DRAWING_TEMPLATES.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `tests/type-recipe.test.mjs` (new), pins in `tests/drawing-progress.test.mjs`, `tests/cover3d-type-face.test.mjs`, `tests/drawing-templates-phase2-api.test.mjs`, `tests/drawing-templates-phase6-page.test.mjs`. Engine: fusion_scripts branch `engine/recipe-plinth`.
 
 ---
+
+## 2026-12-05 — Order Operations learns about BOM changes from a log the database writes (0084)
+
+**Context:** Matte's coverage audit found six BOM edits with no impact preview, and that an order line kept its resolved BOM forever: nothing told Order Operations the Gateway had changed.
+
+**Decision:** A change log written only by AFTER triggers, read by Order Operations with a cursor through the existing service key. Each row carries the changed part's ancestors, so Order Operations can match lines that hold an assembly above it. Order Operations flags and re-resolves the open lines; a released line is flagged, never re-resolved by itself. Every BOM and key edit in the browser goes through `confirmBomChange` or `confirmKeyChange`, which show the impact panel first.
+
+**Consequences:** No edit path can skip the log, including SQL run by hand. Order Operations sees a change within about five minutes; a Gateway that is down does not stop its sweep. The first read sets the cursor to now, so changes made before the deploy flag nothing. Low stock for retired parts is still not checked: Order Operations gets no lifecycle data.
+
+**Files changed:** `supabase/migrations/0084_bom_change_log.sql`, `_shared/bom-change-log-core.mjs` (new), `_shared/bom-impact-core.mjs`, `_shared/bom-consistency-core.mjs`, `_shared/tenant.ts`, `portal-api/index.ts`, `portal-api/handlers/bom-impact.ts`, `portal-api/handlers/bom-consistency.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/BOM_IMPACT.md`, `docs/BOM_CONSISTENCY.md`, `docs/DRAWING_CONTROLS.md` (line anchors), tests.
+
+---

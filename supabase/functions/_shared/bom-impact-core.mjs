@@ -110,6 +110,18 @@ export function keysReaching(partId, ancestors, mappings, components) {
  *   "delete"  — the part goes, with all its links and the keys that point at it
  *   "inactive"— the part is set inactive (or replaced); nothing in the BOM moves
  *
+ * The kinds below are previewed on the ASSEMBLY whose contents change (Matte,
+ * 2026-12-05: "cover every scenario"), so every key that reaches the assembly is
+ * touched the same way, and so is every open line that holds it or one above it:
+ *   "add"     — a part is linked into the assembly (also the new parent of a move)
+ *   "quantity"— one link's quantity changes; change.from, change.to
+ *   "stage"   — one link's fitting stage changes (hub / site); change.from, change.to
+ *   "stocked" — the assembly becomes a stocked pre-assembly (change.to true) or stops being one
+ *
+ * And one kind is previewed on a storefront key itself:
+ *   "mapping" — a key's mapping is created, changes target, or is switched off or on;
+ *               change.action: "create" | "retarget" | "off" | "on"
+ *
  * @returns {"changes"|"partly"|"stays"|"moves"|"loses"|"fewer"|"removed"|"still_resolves"|"unaffected"}
  */
 export function keyOutcome(key, change) {
@@ -134,10 +146,25 @@ export function keyOutcome(key, change) {
       return key.direct ? "removed" : "loses";
     case "inactive":
       return "still_resolves";
+    case "add":
+      return "gains";
+    case "quantity":
+      return "quantity";
+    case "stage":
+      return "stage";
+    case "stocked":
+      return change.to ? "picked_whole" : "picked_loose";
+    case "mapping":
+      return MAPPING_OUTCOME[change.action] || "unaffected";
     default:
       return "unaffected";
   }
 }
+
+const MAPPING_OUTCOME = { create: "starts_resolving", retarget: "new_target", off: "stops_resolving", on: "starts_resolving" };
+
+/** Change kinds previewed on the assembly whose contents change: every key and line above it is touched. */
+export const ASSEMBLY_KINDS = new Set(["add", "quantity", "stage", "stocked"]);
 
 /** One plain sentence per outcome, for the panel. */
 export const OUTCOME_TEXT = {
@@ -149,11 +176,19 @@ export const OUTCOME_TEXT = {
   fewer: "has fewer of the part",
   removed: "is deleted, so the key stops resolving",
   still_resolves: "still resolves to this part",
+  gains: "gets the new part",
+  quantity: "gets a different quantity",
+  stage: "is fitted at another stage (hub or site)",
+  picked_whole: "is picked as one pre-assembly instead of loose parts",
+  picked_loose: "is picked as loose parts instead of one pre-assembly",
+  starts_resolving: "starts resolving to this target",
+  new_target: "resolves to a new target",
+  stops_resolving: "stops resolving: orders with it wait for a mapping",
   unaffected: "unchanged",
 };
 
 /** Outcomes that leave the storefront with something to fix. */
-export const OUTCOME_WARN = new Set(["stays", "partly", "removed", "still_resolves", "loses"]);
+export const OUTCOME_WARN = new Set(["stays", "partly", "removed", "still_resolves", "loses", "stops_resolving"]);
 
 /**
  * Which open order lines hold what the change touches.
@@ -167,10 +202,12 @@ export const OUTCOME_WARN = new Set(["stays", "partly", "removed", "still_resolv
 export function ordersTouched(lines, partId, ancestors, change) {
   const edges = change.edges instanceof Set ? change.edges : new Set(change.edges || []);
   const reaches = (id) => {
-    if (id === partId) return change.kind !== "unlink"; // the part by itself: an unlink does not touch it
+    // The part by itself: an unlink does not touch it. A stocked toggle does:
+    // the line holds the pre-assembly whole, or the parts below it.
+    if (id === partId) return change.kind !== "unlink";
     const a = ancestors.get(id);
     if (!a) return false;
-    if (change.kind === "delete" || change.kind === "inactive") return true;
+    if (change.kind === "delete" || change.kind === "inactive" || ASSEMBLY_KINDS.has(change.kind)) return true;
     return [...a.via].some((e) => edges.has(e));
   };
   return (lines || []).filter((line) => (line.components || []).some((c) => reaches(c.pim_component_id)));

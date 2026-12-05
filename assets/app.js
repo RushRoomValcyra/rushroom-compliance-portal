@@ -5298,6 +5298,12 @@
               settled = true;
               if (v === own) { show(); return; }
               input.disabled = true;
+              const ok = await confirmBomChange(token, role, {
+                title: "Change quantity", confirmLabel: "Change quantity",
+                message: `${n.name} in ${parentNode.name}: ${own} → ${v}`,
+                componentId: parentNode.id, change: { kind: "quantity", from: own, to: v },
+              });
+              if (!ok) { settled = false; input.disabled = false; show(); return; }
               try { await API.post(token, "setEdgeQuantity", { edge_id: edgeId, quantity: v }); onRefresh(); }
               catch (ex) { settled = false; input.disabled = false; alert(`Failed: ${ex.message}`); show(); }
             };
@@ -5349,6 +5355,13 @@
               const next = sel.value || null;
               if (next === (current ?? null)) { show(current); return; }
               sel.disabled = true;
+              const label = (id) => (FITTING_STAGES.find((x) => x.id === id) || {}).label || "nothing (as is)";
+              const ok = await confirmBomChange(token, role, {
+                title: "Change where it is fitted", confirmLabel: "Change",
+                message: `${n.name} in ${parentNode.name}: ${label(current)} → ${label(next)}`,
+                componentId: parentNode.id, change: { kind: "stage", from: current ?? null, to: next },
+              });
+              if (!ok) { settled = false; sel.disabled = false; show(current); return; }
               try { await API.post(token, "setEdgeFittingStage", { edge_id: edgeId, fitting_stage: next }); onRefresh(); }
               catch (ex) { settled = false; sel.disabled = false; alert(`Failed: ${ex.message}`); show(current); }
             };
@@ -6137,7 +6150,21 @@
     }
     searchInput.oninput = () => buildList(searchInput.value);
 
+    // A move takes the part out of one assembly and into another: both show their impact (docs/BOM_IMPACT.md).
+    const moveConfirmed = (newParentId) => {
+      const dest = (targets.find((c) => c.id === newParentId) || {}).name || "the new assembly";
+      return confirmBomChange(token, null, {
+        title: "Move", confirmLabel: "Move here",
+        message: `Move ${node.name}${currentParent ? ` from ${currentParent.name}` : ""} to ${dest}?`,
+        panels: [
+          { componentId: node.id, change: { kind: "unlink", edges: [edgeId] }, title: `Leaves ${currentParent ? currentParent.name : "its assembly"}` },
+          { componentId: newParentId, change: { kind: "add" }, title: `Goes into ${dest}` },
+        ],
+      });
+    };
+
     const move = async (newParentId, asReference) => {
+      if (!(await moveConfirmed(newParentId))) return;
       submitBtn.disabled = true; submitBtn.textContent = "Moving…"; errEl.textContent = "";
       try {
         await API.post(token, "moveComponentToParent", {
@@ -6179,6 +6206,7 @@
       }
       // Out of a box into an assembly, it becomes a real child.
       if (isRef && target && !(target.takes || {}).box) return move(target.id, false);
+      if (!(await moveConfirmed(selectedId))) return;
       submitBtn.disabled = true; submitBtn.textContent = "Moving…"; errEl.textContent = "";
       try {
         await API.post(token, "moveComponentToParent", { edge_id: edgeId, new_parent_id: selectedId });
@@ -6670,12 +6698,9 @@
     if (o.status === "ok") {
       const touched = core.ordersTouched(o.lines, impact.part.id, ancestors, change);
       const orderNumbers = [...new Set(touched.map((l) => l.order_number))];
-      const after = {
-        replace: "They keep the BOM they already resolved; the new part is used when it is resolved again.",
-        unlink: "They keep the BOM they already resolved; it changes only when it is resolved again.",
-        delete: "They keep the BOM they already resolved. A key whose mapping is deleted stops resolving for any order resolved later.",
-        inactive: "Nothing in their BOM changes: an inactive part still resolves.",
-      }[change.kind] || "";
+      const after = change.kind === "inactive"
+        ? "Nothing in their BOM changes: an inactive part still resolves."
+        : ORDERS_AFTER;
       ordersBlock = [
         el("div", { style: "font-size:0.8125rem;font-weight:600;margin-top:0.6rem" },
           touched.length
@@ -6830,6 +6855,108 @@
       }
     });
   }
+
+  // Any other BOM edit (Matte 2026-12-05: "every scenario"): add a part, a link's
+  // quantity or fitting stage, a move, the pre-assembly toggle. Previewed on the
+  // ASSEMBLY whose contents change, so every key and open order line above it
+  // shows (bom-impact-core.mjs ASSEMBLY_KINDS). Resolves true to save.
+  // Suppliers (role other than rushroom) save as before, without the panel.
+  async function confirmBomChange(token, role, { title, message, componentId, change, confirmLabel = "Save", panels = null }) {
+    if (role && role !== "rushroom") return true;
+    const list = panels || [{ componentId, change }];
+    // Callers that do not know the role: a supplier is refused the preview, and saves as before.
+    const first = await loadBomImpact(token, list[0].componentId).catch((ex) => ({ error: ex.message }));
+    if (!role && first && first.error && /not authori[sz]ed/i.test(first.error)) return true;
+    return new Promise((resolve) => {
+      const box = el("div", {});
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+      const slots = list.map(() => el("div", {}, bomImpactPanel(null)));
+      setChildren(box,
+        el("p", { style: "margin:0 0 0.5rem;font-size:0.875rem" }, message),
+        ...slots,
+        el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem;margin-top:1rem" }, [
+          el("button", { class: "btn btn-sm", type: "button", onclick: () => finish(false) }, "Cancel"),
+          el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => finish(true) }, confirmLabel),
+        ]),
+      );
+      const closeModal = openModal(title, box);
+      const watch = new MutationObserver(() => { if (!box.isConnected) { watch.disconnect(); if (!done) { done = true; resolve(false); } } });
+      watch.observe(document.body, { childList: true });
+      list.forEach((p, i) => {
+        (i === 0 ? Promise.resolve(first) : loadBomImpact(token, p.componentId))
+          .then((imp) => setChildren(slots[i], bomImpactPanel(imp, p.change, { title: p.title })))
+          .catch((ex) => setChildren(slots[i], bomImpactPanel({ error: ex.message }, p.change, { title: p.title })));
+      });
+    });
+  }
+
+  // A storefront key's mapping is created, changes target, is switched off or on,
+  // or the key is marked storefront only: the open order lines whose
+  // configuration holds the key (previewKeyImpact). Resolves true to save.
+  // action "save" is decided from the key's current mapping: create, or retarget.
+  function confirmKeyChange(token, { source_type, source_key, action, targetName = null, confirmLabel = "Save" }) {
+    const core = window.PortalBomImpact;
+    const headlineFor = (a) => a === "storefront_only"
+      ? "is left out of the BOM: orders with it get no parts for it"
+      : a === "storefront_back"
+      ? "needs a mapping again: orders with it wait for one"
+      : `${core ? core.OUTCOME_TEXT[core.keyOutcome({}, { kind: "mapping", action: a })] : ""}${targetName ? `: ${targetName}` : ""}`;
+    return new Promise((resolve) => {
+      const box = el("div", {});
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+      const slot = el("div", { class: "loading", style: "font-size:0.8125rem;margin-top:0.6rem" }, "Checking open orders…");
+      const headline = el("p", { style: "margin:0.3rem 0 0;font-size:0.875rem;font-weight:600" }, "");
+      const paintHeadline = (a) => {
+        headline.textContent = headlineFor(a);
+        headline.style.color = ["off", "storefront_only", "storefront_back"].includes(a) ? "#b45309" : "#2fa564";
+      };
+      if (action !== "save") paintHeadline(action);
+      setChildren(box,
+        el("div", { style: "font-family:monospace;font-size:0.75rem" }, `${source_type}: ${source_key}`),
+        headline,
+        slot,
+        el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem;margin-top:1rem" }, [
+          el("button", { class: "btn btn-sm", type: "button", onclick: () => finish(false) }, "Cancel"),
+          el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => finish(true) }, confirmLabel),
+        ]),
+      );
+      const closeModal = openModal("Impact, end to end", box);
+      const watch = new MutationObserver(() => { if (!box.isConnected) { watch.disconnect(); if (!done) { done = true; resolve(false); } } });
+      watch.observe(document.body, { childList: true });
+      API.post(token, "previewKeyImpact", { source_type, source_key })
+        .then((r) => {
+          if (action === "save") paintHeadline(r.current && r.current.is_active ? "retarget" : "create");
+          if (r.current && r.current.is_active && r.current.target_name) {
+            headline.after(el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, `Today: ${r.current.target_name}`));
+          }
+          const o = r.orders || {};
+          if (o.status !== "ok") {
+            setChildren(slot, el("div", { style: "color:#b45309" }, o.status === "not_connected" ? "Open orders: not checked, Order Operations is not connected yet." : `Open orders: could not be checked (${o.error || "no answer"}).`));
+            return;
+          }
+          const lines = o.lines || [];
+          const numbers = [...new Set(lines.map((l) => l.order_number))];
+          slot.className = "";
+          setChildren(slot,
+            el("div", { style: "font-size:0.8125rem;font-weight:600" }, lines.length
+              ? `Open orders: ${lines.length} line${lines.length === 1 ? "" : "s"} in ${numbers.length} order${numbers.length === 1 ? "" : "s"} hold${lines.length === 1 ? "s" : ""} the key`
+              : `Open orders: none of ${o.open_lines} open line${o.open_lines === 1 ? "" : "s"} hold the key`),
+            lines.length ? el("div", { style: "max-height:20vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px;margin-top:0.25rem" },
+              lines.map((l) => el("div", { style: "padding:0.3rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem;display:flex;gap:0.5rem" }, [
+                l.order_url ? el("a", { href: l.order_url, target: "_blank", rel: "noopener", style: "font-weight:600" }, l.order_number) : el("strong", {}, l.order_number),
+                el("span", { style: "color:var(--muted,#8b93a1);font-size:0.75rem" }, String(l.order_stage || "").replace(/_/g, " ")),
+              ]))) : null,
+            lines.length ? el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin-top:0.2rem" }, ORDERS_AFTER) : null,
+          );
+        })
+        .catch((ex) => { slot.className = ""; setChildren(slot, el("div", { style: "color:#e05454" }, `Impact could not be checked: ${ex.message}`)); });
+    });
+  }
+
+  // What Order Operations does with a touched line (its item 0089).
+  const ORDERS_AFTER = "Lines not yet released resolve again on their own within minutes, and wait for it before release. Released lines are flagged for a person.";
 
   function replaceEverywhereModal(comp, token, opts = {}) {
     const box = el("div", {});
@@ -7521,6 +7648,17 @@
         if (refused) return stop(`${parentNode.name}: ${refused}`);
 
         submitBtn.disabled = true;
+        // What the new link does end to end, before anything is written (docs/BOM_IMPACT.md).
+        // A brand-new part is in no order yet, but the assembly it goes into may be.
+        if (!createdNew) {
+          const names = mode === "new" ? newName.value.trim() : batch.map((b) => b.name).filter(Boolean).join(", ");
+          const ok = await confirmBomChange(token, null, {
+            title: "Add to assembly", confirmLabel: "Add",
+            message: `Add ${names || "the part"} to ${parentNode.name}?`,
+            componentId: parentNode.id, change: { kind: "add" },
+          });
+          if (!ok) { submitBtn.disabled = false; return; }
+        }
         const cond = Object.keys(conditionMap).length > 0 ? { ...conditionMap } : null;
         const added = [];
         try {
@@ -8175,6 +8313,12 @@
         hub.length ? `Automatic: ${hub.join(", ")} fitted at Hub.` : "Order Operations lists it under Pre-assemblies.");
       box.onchange = async () => {
         box.disabled = true;
+        const ok = await confirmBomChange(token, null, {
+          title: box.checked ? "Build ahead of orders" : "Stop building ahead of orders", confirmLabel: "Save",
+          message: box.checked ? "Orders pick it as one pre-assembly instead of its parts." : "Orders pick its parts instead of one pre-assembly.",
+          componentId, change: { kind: "stocked", to: box.checked },
+        });
+        if (!ok) { box.checked = !box.checked; box.disabled = false; return; }
         try {
           await API.post(token, "setAssemblyStocked", { component_id: componentId, is_stocked: box.checked });
           note.textContent = box.checked ? "Saved. Order Operations lists it under Pre-assemblies." : "Saved. No longer built ahead of orders.";
@@ -9569,7 +9713,7 @@
           const rows = keys.map((k) => {
             const removeBtn = el("button", { class: "btn btn-sm", type: "button", style: "flex-shrink:0" }, "Remove");
             removeBtn.onclick = async () => {
-              if (!confirm(`Remove planner key ${k.source_type}:${k.source_key} from this component?`)) return;
+              if (!(await confirmKeyChange(token, { source_type: k.source_type, source_key: k.source_key, action: "off", confirmLabel: "Remove" }))) return;
               removeBtn.disabled = true; setKeysStatus("");
               try {
                 await API.post(token, "deactivatePlannerMapping", { mapping_id: k.id });
@@ -9632,6 +9776,7 @@
               setAddFormErr("Enter a fixed quantity > 0."); return;
             }
             saveKeyBtn.disabled = true; setAddFormErr("");
+            if (!(await confirmKeyChange(token, { source_type: typeSel.value, source_key: sourceKey, action: "save", confirmLabel: "Assign" }))) { saveKeyBtn.disabled = false; return; }
             try {
               await API.post(token, "savePlannerMapping", {
                 source_type: typeSel.value, source_key: sourceKey,
@@ -11102,7 +11247,13 @@
 
       save.onclick = async () => {
         message.textContent = "";
+        if (!targetId || !key.value.trim()) { message.textContent = "Choose a key and a target."; return; }
         save.disabled = true; save.textContent = "Saving…";
+        const ok = await confirmKeyChange(token, {
+          source_type: type.value, source_key: key.value.trim(), action: "save",
+          targetName: chosen ? chosen.name : null, confirmLabel: editing ? "Save new revision" : "Create mapping",
+        });
+        if (!ok) { save.disabled = false; save.textContent = editing ? "Save new revision" : "Create mapping"; return; }
         try {
           await API.post(token, "savePlannerMapping", {
             mapping_id: mapping?.id, source_type: type.value, source_key: key.value.trim(), target_component_id: targetId,
@@ -11121,7 +11272,7 @@
     }
 
     async function deactivate(mapping) {
-      if (!confirm(`Deactivate mapping ${mapping.source_type}:${mapping.source_key}? It will no longer be returned to a future resolver.`)) return;
+      if (!(await confirmKeyChange(token, { source_type: mapping.source_type, source_key: mapping.source_key, action: "off", confirmLabel: "Deactivate" }))) return;
       try { await API.post(token, "deactivatePlannerMapping", { mapping_id: mapping.id }); await reload(); }
       catch (ex) { alert(ex.message); }
     }
@@ -11143,6 +11294,10 @@
           el("button", {
             class: "btn btn-primary btn-sm", type: "button", onclick: async () => {
               closeM();
+              if (!(await confirmKeyChange(token, {
+                source_type: mapping.source_type, source_key: mapping.source_key, action: "on",
+                targetName: mapping.target ? mapping.target.name : null, confirmLabel: "Activate",
+              }))) return;
               try { await API.post(token, "activatePlannerMapping", { mapping_id: mapping.id }); await reload(); }
               catch (ex) { alert(ex.message); }
             },
@@ -11900,6 +12055,7 @@
           reason = (prompt(`Mark ${g.source_type} “${g.source_key}” storefront only?\n\nIt will never reach an order line, a BOM, a pick list or a cost. Say why:`, "") || "").trim();
           if (!reason) return false;
         }
+        if (!(await confirmKeyChange(tok, { source_type: g.source_type, source_key: g.source_key, action: on ? "storefront_only" : "storefront_back", confirmLabel: on ? "Mark storefront only" : "Unmark" }))) return false;
         if (btn) btn.disabled = true;
         try {
           const r = await API.post(tok, "setStorefrontOnly", { source_type: g.source_type, source_key: g.source_key, storefront_only: on, reason });
@@ -12253,7 +12409,9 @@
       const inLive = (r.retired && r.retired.in_live) || [];
       const holding = (r.retired && r.retired.retired_holding) || [];
       const names = r.name_mismatches || [];
-      const total = findings.length + groups.length + inLive.length + holding.length + names.length;
+      const retiredKeys = r.retired_targets || [];
+      const conditional = r.conditional_links || [];
+      const total = findings.length + groups.length + inLive.length + holding.length + names.length + retiredKeys.length + conditional.length;
       const parts = [];
       const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
       parts.push(el("p", { style: `margin:0 0 0.5rem;font-size:0.8125rem;color:${total ? "#b45309" : "#15803d"}` },
@@ -12264,6 +12422,8 @@
               inLive.length && plural(inLive.length, "retired part", "retired parts") + " still in active assemblies",
               holding.length && plural(holding.length, "retired assembly", "retired assemblies") + " still holding links",
               names.length && plural(names.length, "name", "names") + " that miss what the assembly holds",
+              retiredKeys.length && plural(retiredKeys.length, "key points", "keys point") + " at a retired part",
+              conditional.length && plural(conditional.length, "link has", "links have") + " a condition the resolver ignores",
             ].filter(Boolean).join(", ")}.`
           : `${r.checked_keys} keys checked. Every key holds what its family holds, no two active assemblies are identical, no retired part is in use, and every Prepared assembly's name says what it holds.`));
       const box = (rows) => el("div", { style: "border:1px solid var(--border,#e2e8f0);border-radius:6px" }, rows);
@@ -12294,6 +12454,26 @@
             fix,
           ]),
         ]));
+      }
+      // §8: active keys that resolve to a retired part.
+      if (retiredKeys.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Keys that point at a retired part"));
+        parts.push(box(retiredKeys.map((k) => el("div", { style: rowStyle }, [
+          el("div", { style: "display:flex;gap:0.5rem;align-items:center" }, [
+            el("span", { style: "flex:1" }, [el("code", {}, k.source_key), " → ", el("strong", {}, k.target.name), ` (${k.target.lifecycle_status})`]),
+            el("button", { class: "btn btn-sm", type: "button",
+              onclick: () => replaceEverywhereModal(k.target, token, { onDone: async () => { await reload(); await runConsistency(); } }) }, "Replace everywhere…"),
+          ]),
+          el("div", { class: "muted", style: "font-size:0.75rem" }, "New orders with this key get the retired part. Point the key at the part that replaced it."),
+        ]))));
+      }
+      // §9: conditions on links. The resolver does not read them.
+      if (conditional.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Links with a condition"));
+        parts.push(box(conditional.map((c) => el("div", { style: rowStyle }, [
+          el("div", {}, [el("strong", {}, c.parent), " → ", c.child]),
+          el("div", { class: "muted", style: "font-size:0.75rem" }, `Condition ${JSON.stringify(c.condition)}. Orders get this link whatever the condition says.`),
+        ]))));
       }
       // §7: names that say something else than the contents.
       if (names.length) {

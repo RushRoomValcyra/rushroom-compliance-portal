@@ -81,6 +81,9 @@ export const TENANT_TABLES = new Set([
   // Drawing Templates phase 2 (migration 0071): the sandbox of a type's rules,
   // the holes marked on parts, and the STEP feature cache the catch reads.
   "drawing_template_changes", "drawing_template_marks", "cad_feature_cache",
+  // Every change that can alter an order BOM (migration 0084, docs/BOM_IMPACT.md):
+  // Order Operations reads it per org with listBomChanges to flag open lines.
+  "bom_change_log",
 ]);
 export function makeTdb(orgId: string) {
   const stamp = (rows: any) => Array.isArray(rows)

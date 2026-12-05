@@ -148,3 +148,38 @@ test("the 580 mm keys of 2026-12-03: half on the middle door is enough to flag t
   assert.equal(out.length, 6);
   assert.ok(out.every((f) => f.expected[0].id === "mid"));
 });
+
+test("§8: an active key on a retired part is listed, one on an active part is not", async () => {
+  const { retiredTargets } = await import("../supabase/functions/_shared/bom-consistency-core.mjs");
+  const comps = {
+    old: { id: "old", name: "M Wire Basket - Grey", lifecycle_status: "inactive" },
+    neu: { id: "neu", name: "M Wire Basket - Dark Grey", lifecycle_status: "active" },
+  };
+  const r = retiredTargets([
+    { id: "m1", source_type: "part", source_key: "wire_basket_m_color_dark_grey", target_component_id: "old" },
+    { id: "m2", source_type: "part", source_key: "wire_basket_l_color_dark_grey", target_component_id: "neu" },
+  ], comps);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].source_key, "wire_basket_m_color_dark_grey");
+  assert.equal(r[0].target.lifecycle_status, "inactive");
+});
+
+test("§9: a link with a condition is listed; null and {} are no condition", async () => {
+  const { conditionalLinks } = await import("../supabase/functions/_shared/bom-consistency-core.mjs");
+  const comps = { a: { name: "A" }, b: { name: "B" } };
+  const r = conditionalLinks([
+    { id: "e1", parent_id: "a", child_id: "b", variant_condition: { handle: "knob" } },
+    { id: "e2", parent_id: "a", child_id: "b", variant_condition: null },
+    { id: "e3", parent_id: "a", child_id: "b", variant_condition: {} },
+  ], comps);
+  assert.deepEqual(r.map((x) => x.edge_id), ["e1"]);
+});
+
+test("the BOM check returns and shows both", () => {
+  const h = readFileSync(new URL("../supabase/functions/portal-api/handlers/bom-consistency.ts", import.meta.url), "utf8");
+  assert.match(h, /retired_targets: retiredTargets\(mappings, components\)/);
+  assert.match(h, /conditional_links: conditionalLinks\(edges, components\)/);
+  const app = readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
+  assert.match(app, /Keys that point at a retired part/);
+  assert.match(app, /Links with a condition/);
+});

@@ -78,7 +78,7 @@ import {
   promoteTemplate, stripPromoted, TEMPLATE_KEYS, describeTemplateBody, describeHouseStyle, diffTemplateBodies,
   liveHead, chainTail, onVersionId, headVersionId, pendingVersionId, countOnVersions,
   describeDiffHead, describeDiffRows, diffTouchedKeys, ownSettingsCount,
-  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts, effectiveCover, typeCoverFace,
+  viewContext, contextRefusal, inertInPatch, inertOp, OVERLAP_WORDS, needsRenderFacts, effectiveCover, typeCoverFace, typeRecipe,
 } from "../_shared/drawing-spec-core.mjs";
 import {
   ASK_LIMITS, ASK_ERRORS, ASK_SENTENCES, TURN_FIELDS, threadKey, turnState, deadTurnIds, newestAnswered, pendingTurn,
@@ -13244,6 +13244,7 @@ Deno.serve(async (req) => {
           proof: cov ? coverageWords(cov) : null, proof_warn: !!cov && Number(cov.previewed) < Number(cov.rows),
           // How many rules the version holds: the Restore modal's fact (the body itself is not answered).
           rules: Array.isArray(v.body?.rules) ? v.body.rules.length : 0,
+          recipe: typeRecipe(v.body),   // the family recipe a type version draws with (null = its rules)
           // The face a type version says for its 3D cover (null = as the Base): History's Restore modal names it.
           cover_face: typeCoverFace(v.body),
           current: v.id === top,
@@ -13305,10 +13306,11 @@ Deno.serve(async (req) => {
     let edges: any = describeEdges(DEFAULT_EDGES);
     let edge_band: any[] = [];
     let cover_face: string | null = null;   // the type's own 3D cover face; null = as the Base
+    let recipe: string | null = null;       // the family recipe that draws the type's parts; null = its rules
     if (typeCurrent) {
       const pinnedBase = typeCurrent.base_version_id === base.version?.id ? base.version : await loadSpecVersion(tdb, typeCurrent.base_version_id);
       const described: any = describeRuleBody(typeCurrent.body, pinnedBase?.body ?? {});
-      rules = described.rules; edges = described.edges; edge_band = described.edge_band; cover_face = described.cover_face ?? null;
+      rules = described.rules; edges = described.edges; edge_band = described.edge_band; cover_face = described.cover_face ?? null; recipe = described.recipe ?? null;
       const emails = await userEmails([typeCurrent.author_user_id]);
       part_type.version = {
         id: typeCurrent.id, version: typeCurrent.version, base_version: pinnedBase?.version ?? null, saved_at: typeCurrent.created_at,
@@ -13317,7 +13319,7 @@ Deno.serve(async (req) => {
         behind: !!base.version && typeCurrent.base_version_id !== base.version.id,
       };
     }
-    return json({ level: "type", base: base.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band, cover_face });
+    return json({ level: "type", base: base.row, part_type, lines, history, parts, drawings, sandboxes, edges, rules, edge_band, cover_face, recipe });
   }
 
   // --- one template item and its job (the page polls this every 3 s) --------

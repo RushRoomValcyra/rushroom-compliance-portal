@@ -451,7 +451,7 @@ export function validateOp(raw) {
   if (!isObj(raw)) return { reason: "op must be an object" };
   const name = raw.op;
   if (typeof name !== "string" || !OPS.includes(name)) {
-    return { reason: coverFaceInPatchWhy(raw) || `unknown op ${JSON.stringify(name === undefined ? null : name)}; the vocabulary is ${OPS.join(", ")}` };
+    return { reason: coverFaceInPatchWhy(raw) || recipeInPatchWhy(raw) || `unknown op ${JSON.stringify(name === undefined ? null : name)}; the vocabulary is ${OPS.join(", ")}` };
   }
   const def = SPEC_VOCAB[name];
   // Portal facts first, so the refusal says why rather than "unknown key".
@@ -1706,6 +1706,44 @@ export function effectiveCover(styleObj, typeBody) {
   return typeCoverFace(typeBody) || base;
 }
 
+// A part type's recipe (docs/DRAWING_TEMPLATES.md "Recipe"): ONE key in a PART TYPE's body, recipe, the name of
+// a family recipe the engine holds (recipes/<name>.py). Present, the engine draws the part with that recipe
+// instead of the type's rules; absent, nothing changes and every type version saved before it keeps its sha.
+// The Base body and a drawing's patch refuse it by name. The first three refusals are the engine's words
+// verbatim (drawset.py); the fourth is the portal's own list, since the engine only names what it holds.
+// A new family = its name here and its words below, after the engine has the recipe.
+export const TYPE_RECIPE_KEY = "recipe";
+export const TYPE_RECIPE_CHOICES = Object.freeze(["plinth", "back_panel_removable"]);
+export const TYPE_RECIPE_WORDS = Object.freeze({ plinth: "Plinth", back_panel_removable: "Removable back panel" });
+export const TYPE_RECIPE_NONE = "None";
+export const TYPE_RECIPE_IN_BASE_ERROR = "recipe: lives in a part type, not the Base";
+export const TYPE_RECIPE_IN_PATCH_ERROR = "recipe: lives in a part type, not a drawing's patch";
+export const TYPE_RECIPE_TEXT_ERROR = "recipe must be text";
+export const typeRecipeUnknownError = (v) => `recipe: no recipe named ${JSON.stringify(v)} (the portal has: ${TYPE_RECIPE_CHOICES.join(", ")})`;
+/** The type sandbox's operation: { op: "set_recipe", recipe: "<name>" | null }; null = no recipe (the type's rules draw). */
+export const TYPE_RECIPE_OP = "set_recipe";
+
+/** A drawing's patch never takes a recipe: the type's operation, or the key on an op the vocabulary does not know,
+ *  is refused by name rather than as an unknown op. Read by validateOp, beside coverFaceInPatchWhy. */
+function recipeInPatchWhy(raw) {
+  return isObj(raw) && (raw.op === TYPE_RECIPE_OP || TYPE_RECIPE_KEY in raw) ? TYPE_RECIPE_IN_PATCH_ERROR : null;
+}
+
+/** typeRecipeError(v) → null | why not: not text first (the engine's words), then not a recipe the portal has. */
+export function typeRecipeError(v) {
+  if (typeof v !== "string") return TYPE_RECIPE_TEXT_ERROR;
+  return TYPE_RECIPE_CHOICES.includes(v) ? null : typeRecipeUnknownError(v);
+}
+
+/** typeRecipe(typeBody) → "<name>" | null (unset, or anything the portal would refuse). */
+export function typeRecipe(typeBody) {
+  const v = isObj(typeBody) ? typeBody[TYPE_RECIPE_KEY] : undefined;
+  return TYPE_RECIPE_CHOICES.includes(v) ? v : null;
+}
+
+/** typeRecipeWords(name) → "Plinth" | … | "None". */
+export const typeRecipeWords = (name) => TYPE_RECIPE_WORDS[name] || TYPE_RECIPE_NONE;
+
 // The House style words (WORDS + LEGEND contract §1): a closed list of four printed
 // words the Base may rename, and nothing more. They live in style.words, apart from
 // the five numbers: HOUSE_STYLE_KEYS, DEFAULTS and BOUNDS stay numeric, and so does
@@ -1878,7 +1916,7 @@ export function diffHouseStyle(fromStyle, toStyle) {
 
 /** The keys of a rule body (a type's, and the Base's own rules): worded per rule by
  *  diffRuleBodies in template-rules-core.mjs, so diffTemplateBodies skips them. */
-const RULE_BODY_KEYS = Object.freeze(["rules", "edges", "edge_band", "off", "cover_3d_face"]);
+const RULE_BODY_KEYS = Object.freeze(["rules", "edges", "edge_band", "off", "cover_3d_face", "recipe"]);
 
 /** "+a -b" → "+a / −b" (U+2212 minus); anything else as written. */
 function tolWords(raw) {

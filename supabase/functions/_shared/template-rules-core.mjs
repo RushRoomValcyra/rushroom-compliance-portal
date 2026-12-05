@@ -14,7 +14,7 @@
 import {
   parseTolerance, promoteTemplate, diffTemplateBodies, diffDimensionLists, describeRowKind, describeAt, atEquals, POS_SWAP,
   HOUSE_STYLE_KEYS, HOUSE_STYLE_DEFAULTS, validateHouseStyle, canonicalHouseStyle, effectiveHouseStyle,
-  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords, HOUSE_COVER_KEY, effectiveHouseCover, TYPE_COVER_FACE_KEY, TYPE_COVER_FACE_OP, TYPE_COVER_FACE_IN_BASE_ERROR, typeCoverFace, typeCoverFaceError,
+  HOUSE_WORD_KEYS, HOUSE_WORD_DEFAULTS, effectiveHouseWords, HOUSE_COVER_KEY, effectiveHouseCover, TYPE_COVER_FACE_KEY, TYPE_COVER_FACE_OP, TYPE_COVER_FACE_IN_BASE_ERROR, typeCoverFace, typeCoverFaceError, TYPE_RECIPE_KEY, TYPE_RECIPE_OP, TYPE_RECIPE_IN_BASE_ERROR, typeRecipe, typeRecipeError, typeRecipeWords,
 } from "./drawing-spec-core.mjs";
 
 // ---------------------------------------------------------------------------
@@ -56,7 +56,7 @@ const HOLE_ONLY_MEASURE = ["across", "up", "cc", "callout", "relation"];
 /** A relation to another group (§3.3, today's CTQ) is a difference in ONE named direction, never a distance in the plane. */
 export const RELATION_DIRS = Object.freeze(["up", "across"]);
 export const RELATION_LABEL = "CTQ";
-export const RULE_OPS = Object.freeze(["add_rule", "set_rule", "remove_rule", "reorder_rules", "set_edges", "set_edge_band", "set_cover_face"]);
+export const RULE_OPS = Object.freeze(["add_rule", "set_rule", "remove_rule", "reorder_rules", "set_edges", "set_edge_band", "set_cover_face", "set_recipe"]);
 export const RULE_ID = /^r_[a-z0-9]{6,24}$/;
 export const NAME_MAX = 60;
 export const TEXT_MAX = 400;
@@ -422,6 +422,9 @@ export function normaliseRuleBody(body) {
   // undo keep it; absent stays absent, so a body without it keeps its keys and its sha.
   const face = typeCoverFace(b);
   if (face) out[TYPE_COVER_FACE_KEY] = face;
+  // The type's recipe: carried when it is one the portal has; absent stays absent (the same sha as before the key).
+  const recipe = typeRecipe(b);
+  if (recipe) out[TYPE_RECIPE_KEY] = recipe;
   return out;
 }
 
@@ -460,6 +463,13 @@ export function checkRuleOp(op) {
       const why = op.face === null ? null : typeCoverFaceError(op.face);
       if (why) e.push(why);
       if (extra(["face"]).length) e.push(`set_cover_face: unknown keys ${extra(["face"]).join(", ")}`);
+      break;
+    }
+    case "set_recipe": {
+      // The family recipe that draws the type's parts; null = none (the key leaves the body, the rules draw).
+      const why = op.recipe === null ? null : typeRecipeError(op.recipe);
+      if (why) e.push(why);
+      if (extra(["recipe"]).length) e.push(`set_recipe: unknown keys ${extra(["recipe"]).join(", ")}`);
       break;
     }
   }
@@ -511,6 +521,9 @@ export function applyRuleOps(body, ops) {
         // Unset = no key: the body is then exactly what it was before the key existed (F2).
         if (op.face === null) delete b[TYPE_COVER_FACE_KEY]; else b[TYPE_COVER_FACE_KEY] = op.face;
         break;
+      case "set_recipe":
+        if (op.recipe === null) delete b[TYPE_RECIPE_KEY]; else b[TYPE_RECIPE_KEY] = op.recipe;
+        break;
     }
   });
   if (errors.length) return { ok: false, errors };
@@ -533,6 +546,7 @@ export function describeRuleOp(op, before) {
     case "set_edge_band": return op.text === null || op.text === undefined || !String(op.text).trim()
       ? `Edge band on the ${op.edge} edge removed` : `Edge band on the ${op.edge} edge: ${String(op.text).trim()}`;
     case "set_cover_face": return `3D cover face ${coverFaceWords(op.face)}`;
+    case "set_recipe": return `Recipe ${typeRecipeWords(op.recipe)}`;
     default: return "?";
   }
 }
@@ -580,6 +594,7 @@ export function replayRuleOps(startBody, ops, oldStartBody = null) {
   }
   // The 3D cover's face the newer start changed as well conflicts, as the Base's cover does (replayBaseOps).
   const faceMoved = oldStartBody != null && typeCoverFace(oldStartBody) !== typeCoverFace(startBody);
+  const recipeMoved = oldStartBody != null && typeRecipe(oldStartBody) !== typeRecipe(startBody);   // the recipe, the same way
   const ruleIdOf = (op) => (!isObj(op) ? null
     : op.op === "set_rule" || op.op === "add_rule" ? (isObj(op.rule) ? op.rule.id : null)
     : op.op === "remove_rule" ? op.id : null);
@@ -589,6 +604,7 @@ export function replayRuleOps(startBody, ops, oldStartBody = null) {
     if (id != null && tainted.has(id) && (op.op === "set_rule" || op.op === "remove_rule")) { block(tainted.get(id)); return; }
     // ...unless the operation asks for the face the body already shows: both sides said the same, nothing to settle.
     if (faceMoved && isObj(op) && op.op === TYPE_COVER_FACE_OP && (op.face ?? null) !== typeCoverFace(body)) { block("changed in the newer version as well"); return; }
+    if (recipeMoved && isObj(op) && op.op === TYPE_RECIPE_OP && (op.recipe ?? null) !== typeRecipe(body)) { block("changed in the newer version as well"); return; }
     const r = applyRuleOps(body, [op]);
     if (r.ok) { body = r.body; kept.push(index); return; }
     if (op && op.op === "add_rule" && id != null && body.rules.some((x) => x.id === id)) tainted.set(id, "the newer version has a rule of its own here");
@@ -841,6 +857,7 @@ function applyBaseOp(body, op, opts = {}) {
   // The 3D cover's face is a part type's (FACE contract F3): the Base says whether a cover is drawn and which
   // face by default (style.cover_3d). First, so the rule path below never sees an operation it has no key for.
   if (isObj(op) && (op.op === TYPE_COVER_FACE_OP || TYPE_COVER_FACE_KEY in op)) return { error: TYPE_COVER_FACE_IN_BASE_ERROR };
+  if (isObj(op) && (op.op === TYPE_RECIPE_OP || TYPE_RECIPE_KEY in op)) return { error: TYPE_RECIPE_IN_BASE_ERROR };   // a recipe is a part type's too
   if (isObj(op) && RULE_OPS.includes(op.op)) {
     const r = applyRuleOps({ rules: src.rules, edges: src.edges, edge_band: src.edge_band }, [op]);
     if (!r.ok) return { error: r.errors.map((e) => e.error).join("; ") };
@@ -1055,6 +1072,8 @@ export function diffRuleBodies(from, to) {
     }
     const fa = typeCoverFace(A), fb = typeCoverFace(B);
     if (fa !== fb) out.push({ text: `3D cover face ${coverFaceWords(fa)} → ${coverFaceWords(fb)}`, kind: "cover" });
+    const ra = typeRecipe(A), rb = typeRecipe(B);
+    if (ra !== rb) out.push({ text: `Recipe ${typeRecipeWords(ra)} → ${typeRecipeWords(rb)}`, kind: "recipe" });
     return out;
   } catch {
     return [];
@@ -1119,7 +1138,8 @@ export function diffLegacyRows(fromBody, toBody) {
  *  from "base"; a type rule with a Base rule's id stands in its place and
  *  overrides it; the type's other rules follow.
  *  → { rules: [{ name, takes, measured, specifics, id, from, overrides }], edges, edge_band: [{ edge, text }],
- *      cover_face: "inside" | "outside" | null }. cover_face is the type's own key (null = as the Base). */
+ *      cover_face: "inside" | "outside" | null, recipe: "<name>" | null }. cover_face is the type's own key
+ *      (null = as the Base); recipe is the family recipe that draws the type's parts (null = the rules draw). */
 export function describeRuleBody(body, baseBody) {
   const own = normaliseRuleBody(body);
   const baseRules = (isObj(baseBody) && Array.isArray(baseBody.rules) ? baseBody.rules : []).filter(isObj);
@@ -1134,7 +1154,7 @@ export function describeRuleBody(body, baseBody) {
   }
   for (const r of own.rules) if (isObj(r) && !replaced.has(r.id)) rules.push(row(r, "type", false));
   const eb = own.edge_band || {};
-  return { rules, edges: describeEdges(own.edges), edge_band: BAND_EDGES.filter((k) => eb[k]).map((k) => ({ edge: k, text: eb[k] })), cover_face: typeCoverFace(own) };
+  return { rules, edges: describeEdges(own.edges), edge_band: BAND_EDGES.filter((k) => eb[k]).map((k) => ({ edge: k, text: eb[k] })), cover_face: typeCoverFace(own), recipe: typeRecipe(own) };
 }
 
 // ---- The Effect column of the preview (§5.1) -------------------------------

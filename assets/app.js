@@ -16006,6 +16006,8 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       // The face the type's 3D cover shows, when the type says one (FACE F7); nothing when it follows the Base.
       const SC = specCore();
       const face = SC && SC.TYPE_COVER_FACE_CHOICES && SC.TYPE_COVER_FACE_CHOICES.includes(page.cover_face) ? SC.HOUSE_COVER_WORDS[page.cover_face] : null;
+      // The family recipe that draws the type's parts, when the type names one; nothing when its rules draw.
+      const recipe = SC && SC.TYPE_RECIPE_CHOICES && SC.TYPE_RECIPE_CHOICES.includes(page.recipe) ? SC.TYPE_RECIPE_WORDS[page.recipe] : null;
       // Phase 6: a saved type answers its rules in words, composed on its Base (a rule the Base holds reads "from Base").
       const words = (r) => (typeof r.takes === "string" ? r : RC ? RC.describeRule(r) : { name: r.name || "Rule", takes: "", measured: "" });
       target.append(
@@ -16013,6 +16015,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         dtplEdgesRows(lines, null, null),
         ...(bands.length ? [el("dl", { class: "drawing-meta dtpl-lines" }, bands.flatMap((b) => [el("dt", {}, `Edge band, ${b.edge} edge`), el("dd", {}, b.text || "—")]))] : []),
         ...(face ? [el("dl", { class: "drawing-meta dtpl-lines" }, [el("dt", {}, "3D cover face"), el("dd", {}, face)])] : []),
+        ...(recipe ? [el("dl", { class: "drawing-meta dtpl-lines" }, [el("dt", {}, "Recipe"), el("dd", {}, recipe)])] : []),
         el("h4", { class: "drawing-rail-h" }, `Rules (${rules.length})`),
         rules.length ? el("div", { class: "dtpl-rules" }, rules.map((r, i) => dtplRuleRow(words(r), i + 1, null, { id: r.id || null, selected: !!r.id && dtplState.focusRule === r.id, actions: r.from === "base" ? [el("span", { class: "muted t-sm" }, "from Base")] : [] })))
           : el("div", { class: "muted t-sm" }, "No rules."),
@@ -16377,6 +16380,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         dtplEdgesRows(lines, reads, () => dtplSbEdgesForm(S, edgeSlot)),
         edgeSlot,
         ...(!S.isBase ? dtplSbTypeCover(S) : []),
+        ...(!S.isBase ? dtplSbTypeRecipe(S) : []),
         el("h4", { class: "drawing-rail-h" }, `Rules (${rules.length})`),
       );
       const refPart = S.parts.find((c) => c.is_reference) || {};
@@ -18501,6 +18505,24 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       return [el("div", { class: "dr-row dtpl-style" }, [dtplField("3D cover face", face), set])];
     }
 
+    // ---- A type sandbox: the family recipe that draws its parts ("Recipe") ----
+    // One row, as the 3D cover face row above it: Recipe · None / Plinth / Removable back panel, one Set.
+    // "None" is sent as null (the key leaves the type body and the type's rules draw).
+    function dtplSbTypeRecipe(S) {
+      const SC = specCore();
+      if (!SC || !SC.typeRecipe) return [];
+      const now = SC.typeRecipe(S.sb.body || {}) || "";
+      const recipe = dtplSelect("Recipe", [["", SC.TYPE_RECIPE_NONE], ...SC.TYPE_RECIPE_CHOICES.map((v) => [v, SC.TYPE_RECIPE_WORDS[v]])], now);
+      const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
+      const sync = () => { set.disabled = recipe.value === now; };
+      set.onclick = () => {
+        if (set.disabled) return;
+        dtplSbApply(S, [{ op: SC.TYPE_RECIPE_OP, recipe: recipe.value || null }], { btn: set });
+      };
+      recipe.addEventListener("change", sync);
+      return [el("div", { class: "dr-row dtpl-style" }, [dtplField("Recipe", recipe), set])];
+    }
+
     // The House style words (WORDS + LEGEND §4.3), under the same heading: one box per
     // word in id order, labelled with the default word itself, one Set. An empty box or
     // the default goes back to the default (null); the engine draws the legend.
@@ -18573,6 +18595,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
           el("dt", {}, "To"), el("dd", {}, to),
           el("dt", {}, "Rules"), el("dd", {}, r.rules != null ? String(r.rules) : "—"),
           ...(r.cover_face ? [el("dt", {}, "3D cover face"), el("dd", {}, SC.HOUSE_COVER_WORDS[r.cover_face] || r.cover_face)] : []),
+          ...(r.recipe ? [el("dt", {}, "Recipe"), el("dd", {}, (SC.TYPE_RECIPE_WORDS && SC.TYPE_RECIPE_WORDS[r.recipe]) || r.recipe)] : []),
         ]),
         err,
         el("div", { style: "display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:1rem" }, [el("span", { style: "flex:1" }), cancel, go]),

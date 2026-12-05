@@ -215,7 +215,7 @@ test("static: the pump writes the effective cover of each side; the type page an
 
 test("page, static: one select in a TYPE sandbox, the neighbour's row, no confirm, no words of explanation", () => {
   const app = read("assets/app.js");
-  assert.match(app, /edgeSlot,\n\s*\.\.\.\(!S\.isBase \? dtplSbTypeCover\(S\) : \[\]\),\n\s*el\("h4", \{ class: "drawing-rail-h" \}, `Rules \(\$\{rules\.length\}\)`\),/, "a type sandbox only, between the edges and the rules");
+  assert.match(app, /edgeSlot,\n\s*\.\.\.\(!S\.isBase \? dtplSbTypeCover\(S\) : \[\]\),\n\s*\.\.\.\(!S\.isBase \? dtplSbTypeRecipe\(S\) : \[\]\),\n\s*el\("h4", \{ class: "drawing-rail-h" \}, `Rules \(\$\{rules\.length\}\)`\),/, "a type sandbox only, between the edges and the rules (the Recipe row follows it since v508)");
   const at = app.indexOf("function dtplSbTypeCover(S)");
   const fn = app.slice(at, app.indexOf("\n    }\n", at));
   assert.match(fn, /dtplSelect\("3D cover face", \[\["", "As the Base"\], \.\.\.SC\.TYPE_COVER_FACE_CHOICES\.map\(\(v\) => \[v, SC\.HOUSE_COVER_WORDS\[v\]\]\)\], now\)/);

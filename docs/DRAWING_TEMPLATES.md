@@ -1759,6 +1759,39 @@ are the next one.
 `specs/flat_panel.yaml`, and every `flat_panel` proof case then moves its PNG shas (dl unchanged).
 Re-pinning them after such a Save is the owner's decision, never a build agent's.
 
+**Recipe** (owner, 2026-12-05: "Yes, start the portal wiring"; v508). The Rev G drawings were made by one short
+script per family of parts, and a count found that the one general template follows only 17 of the 163 rules those
+scripts follow. So a part type may now name a family recipe: the engine then draws every part of that type with
+`recipes/<name>.py` on the shared kit (`recipe_kit.py`) instead of the type's rules. The core still reads the STEP,
+checks every printed number against it, stamps and releases. A rule for all parts goes in the kit once; a family
+rule goes in the recipe.
+
+- **The key.** ONE key in a PART TYPE's body: `recipe`, the name of a recipe (`plinth`, `back_panel_removable`).
+  Absent = the type's rules draw, exactly as before, and every type version saved before the key keeps its sha
+  (the key is omitted when unset; tests/type-recipe.test.mjs proves it on the seed fixture).
+- **Where it is set.** A type sandbox, one row under "3D cover face": Recipe · None / Plinth / Removable back
+  panel · Set. It is a change like any other: the Change line reads "Recipe Plinth", the preview draws the parts
+  with it, one Save makes the type version. The saved type and History's Restore modal show the recipe.
+- **Refused by name** in the Base and in a drawing's patch, in the engine's words:
+  `recipe: lives in a part type, not the Base`, `recipe: lives in a part type, not a drawing's patch`,
+  `recipe must be text`. A name the portal does not have is refused as
+  `recipe: no recipe named "<name>" (the portal has: plinth, back_panel_removable)`.
+- **What the type still decides.** The engine finds the part's faces before the recipe runs, so the type's Edges
+  still matter: a plinth type needs its inside face told by the Ø20 class (Edges, inside: opens class 20), or the
+  render stops with "cannot tell the inside face". Edge band texts are the type's too. The type's rules are not
+  used while a recipe is set.
+- **A part the recipe does not fit is refused, not drawn wrong** (exit 4, no file, the recipe's own words): a
+  fixed back panel on the removable back panel recipe, a board with a cut corner, BB Universal Plinth on the
+  plinth recipe.
+- **A new family.** The engine's recipe first (with its proofs), then its name in `TYPE_RECIPE_CHOICES` and its
+  words in `TYPE_RECIPE_WORDS` (`_shared/drawing-spec-core.mjs`). The test file checks that every recipe the
+  portal offers exists in the engine on this machine.
+- **Not built.** The Ask does not know recipes. A tolerance of a type's own (the plinth's Ø5 depth `+0.3 -0`) has
+  no place in a type body yet, so the Base's value prints. The preview's Effect column words a recipe change as
+  the sheets differing, not per dimension.
+- **The worker** counts `recipe_kit.py` and `recipes/` among the files whose edit marks the engine version
+  `-dirty` (`RENDER_FILES`).
+
 ## 6 History, compare, Restore
 
 Per rule set, copying `openHistory()`: Version · Base · Origin · By · Saved · Request · Proof ·

@@ -1769,3 +1769,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/migrations/0082_storefront_only_keys.sql`, `supabase/functions/_shared/storefront-only-core.mjs`, `supabase/functions/portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/storefront-only-keys.test.mjs` (new), pins in `tests/drawing-progress.test.mjs`, `tests/planner-resolver.test.mjs`, `tests/storefront-keys.test.mjs`.
 
 ---
+
+## 2026-12-05 — A family recipe per part type draws its parts; the one general template is no longer the only way
+
+**Decision (ziirvass, 2026-12-04 "Yes, plinths first", "Yes, back panels"; 2026-12-05 "Yes, start the portal wiring"):** A part type may carry `recipe: "<name>"`. The engine then draws the type's parts with `recipes/<name>.py` on a shared kit instead of the type's rules. Three layers: the core (reads the STEP, verifies every number, stamps, releases), the kit (the shared drawing moves, the only way a recipe prints a figure), the recipe (which sheets and views exist and what is dimensioned, per family).
+
+**Why:** The Rev G drawings were made family by family, each new rule applied from the start on the next family. A count found the general template fully follows 17 of the 163 rules the Rev G scripts follow, so its drawings lost the look the owner had arrived at. Plinths and removable back panels were ported as a trial and match Rev G in content.
+
+**Consequences:** Off by default: a type without the key renders byte for byte as before and no proof pin moved. A recipe refuses a part it does not fit by name rather than drawing it wrong. The checks stop mistakes, not a recipe written to cheat on purpose (it runs in the engine's own process). Each further family is a recipe of its own. The Ask does not know recipes; a type has no tolerances of its own yet.
+
+**Files changed:** `supabase/functions/_shared/drawing-spec-core.mjs`, `supabase/functions/_shared/template-rules-core.mjs`, `supabase/functions/portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `tools/drawing-worker/worker.py` (`RENDER_FILES`), `CLAUDE.md`, `docs/DRAWING_TEMPLATES.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `tests/type-recipe.test.mjs` (new), pins in `tests/drawing-progress.test.mjs`, `tests/cover3d-type-face.test.mjs`, `tests/drawing-templates-phase2-api.test.mjs`, `tests/drawing-templates-phase6-page.test.mjs`. Engine: fusion_scripts branch `engine/recipe-plinth`.
+
+---

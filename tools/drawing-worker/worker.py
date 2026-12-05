@@ -582,7 +582,7 @@ def build_temp_spec(spec: dict, step_path: str, title_block: dict, cad_sha256: s
 # the engine files every render runs: drawset.py imports door_dwg.py (the drawing primitives), house_style.py
 # (the Base's House style, which sets door_dwg's and drawset's globals) and title_form.py (the title block's
 # cells), so an edit to any draws differently; drawstamp.py writes the release facts onto the drawn PDF
-RENDER_FILES = ("drawset.py", "door_dwg.py", "house_style.py", "specs", "title_form.py", "drawstamp.py")
+RENDER_FILES = ("drawset.py", "door_dwg.py", "house_style.py", "specs", "title_form.py", "drawstamp.py", "recipe_kit.py", "recipes")
 
 
 def drawset_version(cfg: dict, also: tuple = ()) -> str:

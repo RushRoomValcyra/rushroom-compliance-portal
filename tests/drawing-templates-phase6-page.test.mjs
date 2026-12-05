@@ -896,7 +896,7 @@ test("the page, run: a type sandbox's '3D cover face' — one row, Set, the Chan
   const set = () => find(row(), "button", "Set")[0];
   // One row, the label outside the box, no other words; a type sandbox has no House style row. The Recipe row follows it (v508).
   assert.equal(styleRows().length, 2);
-  assert.equal(text(styleRows()[1]), "Recipe None Plinth Removable back panel Set");
+  assert.equal(text(styleRows()[1]), "Recipe None Plinth Removable back panel Fixed back panel Set");
   assert.equal(text(row()), "3D cover face As the Base Inside face Outside face Set");
   assert.equal(face().value, "");
   assert.equal(set().disabled, true, "off until the choice moves");

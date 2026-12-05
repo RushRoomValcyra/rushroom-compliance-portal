@@ -7,14 +7,16 @@
 //                        names carry the old name, with the new name in its place.
 // applyRenames         — renames the chosen assemblies (the update trigger writes
 //                        each one's history row).
+// closeRetiredLinks    — closes the open links of the chosen retired parts (what
+//                        the 0083 trigger does on retiring, for older data).
 //
 // The decisions live in _shared/bom-consistency-core.mjs so the tests can run them.
 // Rushroom role only: supplier.html loads the same app.js.
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
-import { identicalAssemblies, keyOutliers, renameCascade } from "../../_shared/bom-consistency-core.mjs";
+import { identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks } from "../../_shared/bom-consistency-core.mjs";
 
-export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames"]);
+export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks"]);
 
 type Tdb = (table: string) => any;
 type Ctx = { role: string; tdb: Tdb; uid: string | null };
@@ -47,6 +49,18 @@ export async function loadActiveBom(tdb: Tdb) {
   return { edges, components, mappings };
 }
 
+/** Every earlier name of every part, from its history rows. */
+async function pastNames(tdb: Tdb, components: Record<string, any>) {
+  const rows = await readAll(() => tdb("bom_component_history").select("component_id, name").order("id"));
+  const out: Record<string, string[]> = {};
+  for (const r of rows) {
+    const now = components[r.component_id]?.name;
+    if (!r.name || !now || r.name === now) continue;
+    (out[r.component_id] ??= []).includes(r.name) || out[r.component_id].push(r.name);
+  }
+  return out;
+}
+
 /** Key findings for the whole organisation; the impact panel filters them to its keys. */
 export async function keyFindings(tdb: Tdb) {
   const { edges, components, mappings } = await loadActiveBom(tdb);
@@ -60,10 +74,14 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const { edges, components, mappings } = await loadActiveBom(ctx.tdb);
       const keyCounts: Record<string, number> = {};
       for (const m of mappings) keyCounts[m.target_component_id] = (keyCounts[m.target_component_id] || 0) + 1;
+      const past = await pastNames(ctx.tdb, components);
       return json({
         checked_keys: mappings.length,
         key_findings: keyOutliers(mappings, edges, components),
         identical: identicalAssemblies(edges, components, keyCounts),
+        // docs/BOM_CONSISTENCY.md §4 and §7
+        retired: retiredLinks(edges, components),
+        name_mismatches: nameMismatches(edges, components, past),
       });
     }
 
@@ -79,6 +97,23 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
         lifecycle_status: components[id]?.lifecycle_status ?? null, depth: a.depth,
       }));
       return json({ candidates: renameCascade(list, oldName, newName) });
+    }
+
+    if (action === "closeRetiredLinks") {
+      const ids = Array.isArray(body?.component_ids) ? [...new Set(body.component_ids.map(String))] : [];
+      if (!ids.length) return json({ error: "Choose at least one retired part." }, 400);
+      if (ids.length > 200) return json({ error: "At most 200 parts at a time." }, 400);
+      // Only parts that really are retired: an active assembly's links are never closed here.
+      const { data: parts, error: pe } = await ctx.tdb("bom_components").select("id")
+        .in("id", ids).in("lifecycle_status", ["inactive", "replaced"]);
+      if (pe) return json({ error: pe.message }, 400);
+      const retired = (parts || []).map((p: any) => p.id);
+      if (!retired.length) return json({ ok: true, closed: 0 });
+      const today = new Date().toISOString().slice(0, 10);
+      const { data, error } = await ctx.tdb("bom_edges").update({ effective_to: today, closed_reason: "retired" })
+        .in("parent_id", retired).is("effective_to", null).select("id");
+      if (error) return json({ error: error.message }, 400);
+      return json({ ok: true, closed: (data || []).length });
     }
 
     // applyRenames

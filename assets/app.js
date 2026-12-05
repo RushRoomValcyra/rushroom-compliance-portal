@@ -6891,6 +6891,7 @@
     function paint() {
       const p = state.preview;
       const rep = state.replacement;
+      const copyOf = new Map(((p.fallout && p.fallout.becomes_identical) || []).map((b) => [b.parent.id, b.identical_to]));
       pickBtn.textContent = rep ? "Change…" : "Choose the replacement…";
       if (!p.rows.length && !(rep && (p.planner_mappings || []).length)) {
         setChildren(body, el("p", { class: "muted", style: "margin:0;font-size:0.875rem" },
@@ -6933,7 +6934,20 @@
           ].filter(Boolean)),
         ];
         if (r.blocked) lines.push(el("div", { style: "font-size:0.75rem;color:#e05454;margin:0.15rem 0 0 1.6rem" }, r.blocked));
-        if (rep && !r.blocked && r.suggested_name && state.edges.has(r.edge_id)) {
+        // A (docs/BOM_CONSISTENCY.md §5): found by what it holds, not by its name.
+        if (!r.blocked && r.name_mentions_part === false) {
+          lines.push(el("div", { style: "font-size:0.75rem;color:#b45309;margin:0.15rem 0 0 1.6rem" },
+            "Its name does not mention this part under any name the part has had. Found by what it holds; check the name after the swap."));
+        }
+        // E (§6): after the swap it holds exactly what another assembly holds.
+        const twin = rep && !r.blocked ? copyOf.get(r.parent_id) : null;
+        if (twin && state.edges.has(r.edge_id)) {
+          lines.push(el("div", { style: "font-size:0.75rem;color:#b45309;margin:0.15rem 0 0 1.6rem" }, [
+            "After the swap it holds exactly what ",
+            ...twin.flatMap((t, i) => [i ? ", " : "", el("strong", {}, t.name)]),
+            " holds. Do not rename it: merge it there afterwards (offered when the replace is done).",
+          ]));
+        } else if (rep && !r.blocked && r.suggested_name && state.edges.has(r.edge_id)) {
           const rn = el("input", {
             type: "checkbox",
             onchange: (e) => { if (e.target.checked) state.renames[r.parent_id] = r.suggested_name; else delete state.renames[r.parent_id]; },
@@ -6945,6 +6959,18 @@
         }
         return el("div", { style: `padding:0.35rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem;${r.blocked ? "opacity:0.75" : ""}` }, lines);
       };
+
+      // B (§5): a handle family only partly ticked is how the 388 / 389 doors came about.
+      const split = rep ? ((p.fallout && p.fallout.families) || []).map((f) => {
+        const ticked = f.members.filter((m) => p.rows.some((r) => r.parent_id === m.id && state.edges.has(r.edge_id)));
+        return ticked.length && ticked.length < f.members.length ? { f, ticked } : null;
+      }).filter(Boolean) : [];
+      const familyNote = split.map(({ f, ticked }) => el("div", { style: "font-size:0.8125rem;color:#b45309;margin-bottom:0.25rem" }, [
+        `⚠ ${ticked.length} of ${f.members.length} assemblies in one family are ticked (the same contents but for one part, such as the handle). `,
+        "Left out: ",
+        ...f.members.filter((m) => !ticked.includes(m)).flatMap((m, i) => [i ? ", " : "", el("strong", {}, m.name)]),
+        ". They would keep the old part.",
+      ]));
 
       const maps = p.planner_mappings || [];
       const costs = p.costs || {};
@@ -6959,6 +6985,7 @@
           el("span", { class: "muted", style: "font-family:monospace;font-size:0.75rem;margin-left:0.4rem" }, rep.part_number || ""),
         ]) : el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" }, "Choose the replacement to see which assemblies can take it."),
         ...(p.warnings || []).map((w) => el("div", { style: "font-size:0.8125rem;color:#b45309;margin-bottom:0.25rem" }, `⚠ ${w}`)),
+        ...familyNote,
         el("label", { style: "display:flex;gap:0.4rem;align-items:center;font-size:0.8125rem;font-weight:600;margin:0.4rem 0 0.25rem;cursor:pointer" }, [
           tickAll, `Used in ${p.rows.length} link${p.rows.length === 1 ? "" : "s"}${rep ? ` · ${p.replaceable} can be replaced` : ""}`,
         ]),
@@ -7002,8 +7029,13 @@
           renames: Object.entries(state.renames).map(([id, name]) => ({ id, name })),
           deactivate_old: state.deactivate,
         });
-        close();
-        if (opts.onDone) await opts.onDone(r);
+        // D (§7): the proof. Where the old part is now, and copies to merge.
+        const copies = ((state.preview.fallout && state.preview.fallout.becomes_identical) || [])
+          .filter((b) => state.preview.rows.some((row) => row.parent_id === b.parent.id && state.edges.has(row.edge_id)));
+        replaceProof(token, comp, state.replacement, r, copies, box, async () => {
+          close();
+          if (opts.onDone) await opts.onDone(r);
+        });
       } catch (ex) {
         err.textContent = ex.message;
         paintGo();
@@ -7022,6 +7054,46 @@
       ]),
     );
     load();
+  }
+
+  // After Replace everywhere: what is left of the old part, end to end (docs/BOM_CONSISTENCY.md §7).
+  async function replaceProof(token, oldPart, newPart, result, copies, box, done) {
+    const line = (ok, text) => el("li", { style: `margin:0.2rem 0;color:${ok ? "inherit" : "#b45309"}` }, `${ok ? "✓" : "⚠"} ${text}`);
+    const list = el("ul", { style: "list-style:none;padding:0;margin:0.4rem 0;font-size:0.8125rem" },
+      el("li", { class: "loading" }, "Checking what is left of the old part…"));
+    const closeBtn = el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => done() }, "Done");
+    setChildren(box,
+      el("p", { style: "margin:0 0 0.4rem;font-size:0.875rem" },
+        `Replaced in ${result.replaced} link${result.replaced === 1 ? "" : "s"}, ${result.mappings_moved} key${result.mappings_moved === 1 ? "" : "s"} moved, ${result.renamed} renamed${result.deactivated ? `, “${oldPart.name}” set inactive` : ""}.`),
+      list,
+      copies.length ? el("div", { style: "margin-top:0.6rem" }, [
+        el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Now identical to another assembly: merge them"),
+        ...copies.map((c) => el("div", { style: "display:flex;gap:0.5rem;align-items:center;font-size:0.8125rem;margin-top:0.25rem" }, [
+          el("span", { style: "flex:1" }, [el("strong", {}, c.parent.name), " = ", c.identical_to.map((t) => t.name).join(", ")]),
+          el("button", {
+            class: "btn btn-sm", type: "button",
+            onclick: () => replaceEverywhereModal(c.parent, token, { replacement: c.identical_to[0], deactivate: true, onDone: () => replaceProof(token, oldPart, newPart, result, copies.filter((x) => x !== c), box, done) }),
+          }, `Merge into ${c.identical_to[0].part_number || c.identical_to[0].name}…`),
+        ])),
+      ]) : null,
+      el("div", { style: "display:flex;justify-content:flex-end;margin-top:0.6rem" }, closeBtn),
+    );
+    try {
+      const imp = await API.post(token, "previewBomImpact", { component_id: oldPart.id });
+      const live = (imp.first_level_edges || []).length;
+      const keys = (imp.keys || []).length;
+      const o = imp.orders || {};
+      setChildren(list,
+        line(!live, live ? `“${oldPart.name}” is still in ${live} active link${live === 1 ? "" : "s"}: ${[...new Set(imp.first_level_edges.map((e) => e.parent_name))].join(", ")}.` : `“${oldPart.name}” is in no active assembly.`),
+        line(!keys, keys ? `${keys} storefront key${keys === 1 ? "" : "s"} still reach it.` : "No storefront key reaches it."),
+        o.status === "ok"
+          ? line(!o.open_lines, o.open_lines ? `${o.open_lines} open order line${o.open_lines === 1 ? "" : "s"} in Order Operations still hold it: press Resolve again on those orders.` : "No open order in Order Operations holds it.")
+          : line(false, "Open orders in Order Operations could not be checked."),
+        line(!copies.length, copies.length ? `${copies.length} assembl${copies.length === 1 ? "y is" : "ies are"} now a copy of another (below).` : "No assembly became a copy of another."),
+      );
+    } catch (ex) {
+      setChildren(list, el("li", { class: "error" }, ex.message));
+    }
   }
 
   // --- Add-child modal: link existing OR create new and link ---------------
@@ -9305,7 +9377,10 @@
         statusSel.addEventListener("change", () => {
           const leaving = ["inactive", "replaced"].includes(statusSel.value) && !["inactive", "replaced"].includes(currentStatus);
           if (!leaving || role !== "rushroom") { lifecycleImpact.replaceChildren(); return; }
-          const paintImpact = () => setChildren(lifecycleImpact, bomImpactPanel(lifecycleImpactData, { kind: "inactive" }, { title: `Impact of setting it ${statusSel.value}` }));
+          // Migration 0083: retiring closes the links this part holds (docs/BOM_CONSISTENCY.md §4).
+          const closes = el("p", { class: "muted", style: "margin:0.3rem 0 0;font-size:0.75rem" },
+            `Saving closes the links this part holds, so it no longer shows as using them. They stay in the history, and setting it active again opens them again.`);
+          const paintImpact = () => setChildren(lifecycleImpact, closes, bomImpactPanel(lifecycleImpactData, { kind: "inactive" }, { title: `Impact of setting it ${statusSel.value}` }));
           paintImpact();
           if (lifecycleImpactData) return;
           loadBomImpact(token, componentId)
@@ -12175,11 +12250,68 @@
       catch (ex) { setChildren(consistencyBody, el("div", { class: "error" }, ex.message)); return; }
       const findings = r.key_findings || [];
       const groups = r.identical || [];
+      const inLive = (r.retired && r.retired.in_live) || [];
+      const holding = (r.retired && r.retired.retired_holding) || [];
+      const names = r.name_mismatches || [];
+      const total = findings.length + groups.length + inLive.length + holding.length + names.length;
       const parts = [];
-      parts.push(el("p", { style: `margin:0 0 0.5rem;font-size:0.8125rem;color:${findings.length || groups.length ? "#b45309" : "#15803d"}` },
-        findings.length || groups.length
-          ? `${r.checked_keys} keys checked: ${findings.length} key${findings.length === 1 ? "" : "s"} to look at, ${groups.length} set${groups.length === 1 ? "" : "s"} of identical assemblies.`
-          : `${r.checked_keys} keys checked. Every key holds what its family holds, and no two active assemblies are identical.`));
+      const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+      parts.push(el("p", { style: `margin:0 0 0.5rem;font-size:0.8125rem;color:${total ? "#b45309" : "#15803d"}` },
+        total
+          ? `${r.checked_keys} keys checked: ${[
+              findings.length && plural(findings.length, "key", "keys") + " to look at",
+              groups.length && plural(groups.length, "set", "sets") + " of identical assemblies",
+              inLive.length && plural(inLive.length, "retired part", "retired parts") + " still in active assemblies",
+              holding.length && plural(holding.length, "retired assembly", "retired assemblies") + " still holding links",
+              names.length && plural(names.length, "name", "names") + " that miss what the assembly holds",
+            ].filter(Boolean).join(", ")}.`
+          : `${r.checked_keys} keys checked. Every key holds what its family holds, no two active assemblies are identical, no retired part is in use, and every Prepared assembly's name says what it holds.`));
+      const box = (rows) => el("div", { style: "border:1px solid var(--border,#e2e8f0);border-radius:6px" }, rows);
+      const rowStyle = "padding:0.4rem 0.6rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem";
+      // docs/BOM_CONSISTENCY.md §4: retired parts.
+      if (inLive.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Retired parts still in active assemblies"));
+        parts.push(box(inLive.map((x) => el("div", { style: rowStyle }, [
+          el("div", { style: "display:flex;gap:0.5rem;align-items:center" }, [
+            el("span", { style: "flex:1" }, [el("strong", {}, x.part.name), ` (${x.part.lifecycle_status})`]),
+            el("button", { class: "btn btn-sm", type: "button",
+              onclick: () => replaceEverywhereModal(x.part, token, { onDone: async () => { await reload(); await runConsistency(); } }) }, "Replace everywhere…"),
+          ]),
+          el("div", { class: "muted", style: "font-size:0.75rem" }, `In ${x.assemblies.map((a) => a.name).join(", ")}. Replace it, or set it active again.`),
+        ]))));
+      }
+      if (holding.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Retired assemblies that still hold links"));
+        const fix = el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+          fix.disabled = true; fix.textContent = "Closing…";
+          try { await API.post(token, "closeRetiredLinks", { component_ids: holding.map((h) => h.id) }); await runConsistency(); }
+          catch (ex) { fix.disabled = false; fix.textContent = ex.message; }
+        } }, `Close their ${holding.reduce((n, h) => n + h.edge_ids.length, 0)} links`);
+        parts.push(box([
+          ...holding.map((h) => el("div", { style: rowStyle }, [el("strong", {}, h.name), el("span", { class: "muted" }, ` · ${h.lifecycle_status} · ${plural(h.edge_ids.length, "open link", "open links")}`)])),
+          el("div", { style: "padding:0.4rem 0.6rem;display:flex;gap:0.5rem;align-items:center;font-size:0.75rem" }, [
+            el("span", { class: "muted", style: "flex:1" }, "They show up in where-used and Replace as if they were in use. The links stay in the history, and setting the assembly active again reopens them."),
+            fix,
+          ]),
+        ]));
+      }
+      // §7: names that say something else than the contents.
+      if (names.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Prepared assemblies whose name misses what they hold"));
+        parts.push(box(names.map((n) => el("div", { style: rowStyle }, [
+          el("div", { style: "display:flex;gap:0.5rem;align-items:center" }, [
+            el("span", { style: "flex:1" }, n.suggested_name ? [el("strong", {}, n.name), " → ", el("strong", {}, n.suggested_name)] : el("strong", {}, n.name)),
+            n.suggested_name ? el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
+              e.target.disabled = true;
+              try { await API.post(token, "applyRenames", { renames: [{ id: n.id, name: n.suggested_name }] }); await reload(); await runConsistency(); }
+              catch (ex) { e.target.disabled = false; e.target.textContent = ex.message; }
+            } }, "Rename") : null,
+          ].filter(Boolean)),
+          el("div", { class: "muted", style: "font-size:0.75rem" }, n.renamed_part
+            ? `It carries an earlier name of “${n.renamed_part.name}”.`
+            : `Holds: ${n.holds.join("; ")}. Rename it in its Properties if the name is wrong.`),
+        ]))));
+      }
       if (findings.length) {
         parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Keys that miss what their family holds"));
         parts.push(el("div", { style: "border:1px solid var(--border,#e2e8f0);border-radius:6px" }, findings.map((f) =>

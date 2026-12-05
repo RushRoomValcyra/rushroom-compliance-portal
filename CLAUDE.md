@@ -47,6 +47,13 @@ Bump cache:            increment ?v=N on every asset tag in index.html (and supp
   on Planner mappings lists keys that miss what their family holds and identical active
   assemblies, with Merge (Replace everywhere, keys alone allowed since 0081). The impact panel
   shows the same key findings. docs/BOM_CONSISTENCY.md; tests/bom-consistency.test.mjs.
+- A replace must not miss or leave anything behind (Matte, 2026-12-05): holders are found by
+  what they hold, names matched loosely and under the part's earlier names; a handle family
+  only partly ticked is flagged; a row that would become a copy of another assembly offers
+  Merge instead of a rename; the dialog ends with a proof (old part in N links, N keys, N open
+  order lines). Retiring a part closes the links it holds (0083 trigger; reactivating reopens
+  them). The BOM check lists retired parts still in use and Prepared names that miss their
+  contents. docs/BOM_CONSISTENCY.md §4-§7; tests/replace-guardrails.test.mjs.
 
 ## How to end a reply — always
 Every reply that changes code or docs ends with a **Next steps** block: numbered commands
@@ -112,6 +119,9 @@ Replace everywhere (0080, no new table): one Save is ONE database function, bom_
         condition and In-the-box kept; planner mappings get a new revision; history on every part touched
 Keys-only replace (0081, no new table): bom_replace_component() also takes zero links when
         mappings are chosen, so merging an assembly nothing holds moves only its keys
+Retire closes links (0083, no new table): bom_edges.closed_reason (retired / restored). Setting a
+        part inactive or replaced closes the links it holds (trigger on bom_components); setting it
+        active or flagged again reopens the latest closed set as new rows. Links that hold it are not touched
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
@@ -135,6 +145,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=509 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=509, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=510 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=510, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

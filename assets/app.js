@@ -10390,153 +10390,64 @@
       const variantMemberships = variantMembershipsR?.memberships || [];
       const variantGroupContainer = el("div", {});
 
+      // Read only since the Variants page, phase A (Matte 2026-12-06): this card
+      // wrote a free-text variant value the resolver never reads. A part's
+      // attributes and families come from the register (0085) and are shown
+      // here as they are; the Variants page under Product BOM shows the whole model.
       async function renderVariantGroups() {
-        // Refetch so the section refreshes after mutations without reopening the panel
-        let memberships = variantMemberships;
+        let memberships = variantMemberships, self = variantMembershipsR?.component || null;
         try {
           const fresh = await API.post(token, "listComponentVariants", { component_id: componentId });
           memberships = fresh.memberships || [];
+          self = fresh.component || self;
         } catch { /* use stale */ }
-
-        if (!memberships.length) {
-          // Not in any group — show assign UI
-          let allGroups = [];
-          try { allGroups = (await API.post(token, "listVariantGroups", {})).groups || []; } catch { /**/ }
-          const VA_COMMON = ["Color", "Finish", "Size", "Material", "Pattern"];
-          const modeNew = el("div", {});
-          const modeJoin = el("div", { style: "display:none" });
-
-          // Create-new-group flow
-          const newGrpName  = el("input",  { class: "up-text", type: "text", placeholder: "Group name, e.g. Left Side Panel", style: "flex:1;min-width:120px" });
-          const newGrpAttr  = el("input",  { class: "up-text", type: "text", placeholder: "Attribute (Color, Finish…)", style: "width:130px", value: "Color" });
-          const newGrpVal   = el("input",  { class: "up-text", type: "text", placeholder: "Value for this component, e.g. Arctic White", style: "flex:1;min-width:140px" });
-          const newGrpErr   = el("span",   { style: "color:#e05454;font-size:0.75rem;display:block;min-height:1em" }, "");
-          const newGrpBtn   = el("button", { class: "btn btn-sm btn-primary", type: "button", onclick: async () => {
-            if (!newGrpName.value.trim() || !newGrpVal.value.trim()) { newGrpErr.textContent = "Group name and variant value are required."; return; }
-            newGrpBtn.disabled = true; newGrpErr.textContent = "";
-            try {
-              const r = await API.post(token, "createVariantGroup", { name: newGrpName.value.trim(), variant_attribute: newGrpAttr.value.trim() || "Color" });
-              await API.post(token, "addVariantMember", { group_id: r.id, component_id: componentId, variant_value: newGrpVal.value.trim() });
-              renderVariantGroups();
-            } catch (ex) { newGrpErr.textContent = ex.message; newGrpBtn.disabled = false; }
-          } }, "Create & assign");
-          // The attribute chips are rendered once, in the flex row below. An
-          // earlier loose forEach append rendered a second, unwrapped copy.
-          modeNew.append(
-            el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.4rem;margin-top:0.3rem" }, VA_COMMON.map((a) =>
-              el("button", { type: "button", style: "font-size:0.75rem;padding:1px 8px;border:1px solid var(--border,#e2e8f0);border-radius:10px;cursor:pointer;background:none", onclick: () => { newGrpAttr.value = a; } }, a)
-            )),
-            el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.3rem" }, [newGrpName, newGrpAttr]),
-            el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.3rem" }, [newGrpVal]),
-            newGrpErr,
-            newGrpBtn,
-          );
-
-          // Join-existing-group flow
-          const joinSel = el("select", { class: "up-text", style: "flex:1;font-size:0.8125rem" },
-            allGroups.length
-              ? allGroups.map((g) => el("option", { value: g.id }, `${g.name} (${g.variant_attribute})`))
-              : [el("option", {}, "No groups yet")]
-          );
-          const joinVal  = el("input",  { class: "up-text", type: "text", placeholder: "Value for this component, e.g. Arctic White", style: "flex:1;min-width:140px" });
-          const joinErr  = el("span",   { style: "color:#e05454;font-size:0.75rem;display:block;min-height:1em" }, "");
-          const joinBtn  = el("button", { class: "btn btn-sm btn-primary", type: "button", onclick: async () => {
-            if (!allGroups.length || !joinVal.value.trim()) { joinErr.textContent = "Select a group and enter a variant value."; return; }
-            joinBtn.disabled = true; joinErr.textContent = "";
-            try {
-              await API.post(token, "addVariantMember", { group_id: joinSel.value, component_id: componentId, variant_value: joinVal.value.trim() });
-              renderVariantGroups();
-            } catch (ex) { joinErr.textContent = ex.message; joinBtn.disabled = false; }
-          } }, "Join group");
-          modeJoin.append(
-            el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.3rem" }, [joinSel, joinVal]),
-            joinErr,
-            joinBtn,
-          );
-
-          const tabNew  = el("button", { type: "button", style: "font-size:0.75rem;padding:2px 8px;border-radius:4px;border:1px solid var(--border,#e2e8f0);cursor:pointer;font-weight:600", onclick: () => { modeNew.style.display=""; modeJoin.style.display="none"; tabNew.style.fontWeight="700"; tabJoin.style.fontWeight="400"; } }, "New group");
-          const tabJoin = el("button", { type: "button", style: "font-size:0.75rem;padding:2px 8px;border-radius:4px;border:1px solid var(--border,#e2e8f0);cursor:pointer", onclick: () => { modeJoin.style.display=""; modeNew.style.display="none"; tabJoin.style.fontWeight="700"; tabNew.style.fontWeight="400"; } }, "Join existing");
-
-          variantGroupContainer.replaceChildren(
-            el("div", { style: "margin-bottom:1rem;border:1px solid var(--border,#e2e8f0);border-radius:6px;padding:0.75rem" }, [
-              el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem" }, [
-                el("label", { style: "font-size:0.8125rem;font-weight:600;color:var(--muted,#8b93a1)" }, "Variant Group"),
-              ]),
-              el("div", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1);margin-bottom:0.5rem" }, "Not assigned to a variant group."),
-              el("div", { style: "display:flex;gap:0.4rem;margin-bottom:0.6rem" }, [tabNew, tabJoin]),
-              modeNew, modeJoin,
+        const chipRow = (attrs) => el("span", { style: "display:inline-flex;flex-wrap:wrap;gap:0.25rem" },
+          Object.entries(attrs || {}).map(([k, v]) => el("span", { class: "var-chip", title: k }, `${k.replace(/_/g, " ")}: ${v}`)));
+        const rows = [];
+        rows.push(el("div", { style: "margin-bottom:0.5rem;font-size:0.8125rem" }, [
+          el("span", { style: "font-weight:600;margin-right:0.4rem" }, "Attributes"),
+          self && Object.keys(self.attributes || {}).length ? chipRow(self.attributes) : el("span", { class: "muted" }, "none"),
+        ]));
+        if (self?.variant_of) rows.push(el("div", { style: "margin-bottom:0.5rem;font-size:0.8125rem" }, [
+          el("span", { style: "font-weight:600;margin-right:0.4rem" }, "Stocked variant of"),
+          el("button", { type: "button", style: "background:none;border:none;padding:0;color:#2fa564;cursor:pointer;font-weight:600;text-decoration:underline;font-size:0.8125rem",
+            onclick: () => openComponentDetail(self.variant_of.id, token, panel, self.variant_of, role) }, `${self.variant_of.name} (${self.variant_of.part_number})`),
+        ]));
+        for (const { group, siblings } of memberships) {
+          const attrs = Array.isArray(group.attributes) ? group.attributes : [];
+          rows.push(el("div", { style: "margin-bottom:0.6rem;border:1px solid var(--border,#e2e8f0);border-radius:6px;padding:0.6rem 0.75rem" }, [
+            el("div", { style: "margin-bottom:0.35rem" }, [
+              el("span", { style: "font-size:0.8125rem;font-weight:600" }, group.name),
+              el("span", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin-left:0.4rem" }, `· varies by ${attrs.length ? attrs.join(", ") : group.variant_attribute}`),
             ]),
-          );
-          return;
+            el("div", { style: "display:flex;flex-direction:column;gap:0.25rem" }, siblings.map((sib) => {
+              const isSelf = sib.id === componentId;
+              const shown = Object.fromEntries(attrs.map((k) => [k, (sib.attributes || {})[k] ?? "—"]));
+              return el("div", { style: `display:flex;gap:0.5rem;align-items:center;font-size:0.75rem;${isSelf ? "font-weight:700" : ""}` }, [
+                isSelf ? el("span", {}, `${sib.part_number} (this part)`)
+                  : el("button", { type: "button", style: "background:none;border:none;padding:0;color:#2fa564;cursor:pointer;font-size:0.75rem;text-decoration:underline", onclick: () => openComponentDetail(sib.id, token, panel, sib, role) }, sib.part_number),
+                chipRow(shown),
+              ]);
+            })),
+          ]));
         }
-
-        // In one or more groups — render each
-        const cards = memberships.map((mem) => {
-          const { group, my_variant_value, siblings } = mem;
-          const chips = siblings.map((s) => {
-            const isSelf = s.id === componentId;
-            const chip = el("button", { type: "button", style: `display:inline-flex;align-items:center;gap:0.25rem;padding:3px 10px;border-radius:12px;border:1.5px solid ${isSelf ? "#2fa564" : "var(--border,#e2e8f0)"};font-size:0.75rem;cursor:${isSelf?"default":"pointer"};font-weight:${isSelf?"700":"400"};background:${isSelf?"#2fa56412":"none"}` }, [
-              el("span", {}, s.variant_value),
-            ]);
-            if (!isSelf) chip.onclick = () => openComponentDetail(s.id, token, panel, s, role);
-            return chip;
-          });
-
-          const addValInp = el("input", { class: "up-text", type: "text", placeholder: `Add another ${group.variant_attribute} value…`, style: "flex:1;font-size:0.8125rem;min-width:160px" });
-          const addCompSel = el("select", { class: "up-text", style: "flex:1;font-size:0.8125rem" });
-          // Populate with components not already in this group
-          (async () => {
-            try {
-              const all = (await API.post(token, "listComponents", {})).components || [];
-              const inGroup = new Set(siblings.map((s) => s.id));
-              all.filter((c) => !inGroup.has(c.id)).forEach((c) => {
-                addCompSel.append(el("option", { value: c.id }, `${c.name}  (${c.part_number})`));
-              });
-            } catch { /**/ }
-          })();
-          const addErr = el("span", { style: "color:#e05454;font-size:0.75rem;min-height:1em;display:block" }, "");
-          const addBtn = el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
-            if (!addValInp.value.trim()) { addErr.textContent = "Enter a variant value."; return; }
-            addBtn.disabled = true; addErr.textContent = "";
-            try {
-              await API.post(token, "addVariantMember", { group_id: group.id, component_id: addCompSel.value, variant_value: addValInp.value.trim() });
-              renderVariantGroups();
-            } catch (ex) { addErr.textContent = ex.message; addBtn.disabled = false; }
-          } }, "+ Add sibling");
-          const removeBtn = role === "rushroom" ? el("button", { class: "btn btn-sm", type: "button", style: "font-size:0.75rem;color:#e05454;border-color:#e0545440", onclick: async () => {
-            if (!confirm(`Remove this component from group "${group.name}"?`)) return;
-            try { await API.post(token, "removeVariantMember", { group_id: group.id, component_id: componentId }); renderVariantGroups(); }
-            catch (ex) { alert(ex.message); }
-          } }, "Remove from group") : null;
-
-          return el("div", { style: "margin-bottom:0.75rem;border:1px solid var(--border,#e2e8f0);border-radius:6px;padding:0.75rem" }, [
-            el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem" }, [
-              el("div", {}, [
-                el("span", { style: "font-size:0.8125rem;font-weight:600" }, group.name),
-                el("span", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin-left:0.4rem" }, `· varies by ${group.variant_attribute}`),
-              ]),
-              removeBtn,
-            ].filter(Boolean)),
-            el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem;margin-bottom:0.5rem" }, chips),
-            role === "rushroom" ? el("div", { style: "display:flex;flex-wrap:wrap;gap:0.35rem;margin-top:0.4rem;align-items:center" }, [addCompSel, addValInp, addBtn]) : null,
-            addErr,
-          ].filter(Boolean));
-        });
-        variantGroupContainer.replaceChildren(...cards);
+        if (!memberships.length) rows.push(el("div", { class: "muted", style: "font-size:0.8125rem" }, "Not in a family."));
+        rows.push(el("div", { class: "muted", style: "font-size:0.75rem" }, "Read only. See Product BOM → Variants for every family and its coverage."));
+        variantGroupContainer.replaceChildren(...rows);
       }
       renderVariantGroups();
       const variantGroupSection = el("div", { style: "margin-bottom:0.5rem" }, [
-        el("label", { style: "font-size:0.8125rem;font-weight:600;color:var(--muted,#8b93a1);display:block;margin-bottom:0.25rem" }, "Variant Group"),
+        el("label", { style: "font-size:0.8125rem;font-weight:600;color:var(--muted,#8b93a1);display:block;margin-bottom:0.25rem" }, "Variants"),
         variantGroupContainer,
       ]);
 
       tabPanels["overview"]   = el("div", { style: "display:none" }, [
         ...(sourceCallout      ? [sourceCallout]      : []),
+        variantGroupSection,
         ...(propertiesSection  ? [propertiesSection]  : []),
         ...(plannerKeysSection ? [plannerKeysSection] : []),
       ]);
       tabPanels["relations"]  = el("div", { style: "display:none" }, [
-        variantGroupSection,
         ...(configSection     ? [configSection]     : []),
         productFamiliesSection,
         usedInSection,
@@ -12985,6 +12896,117 @@
     return wrap;
   }
 
+  // The Variants page, phase A: read only (docs/PLANNER_MAPPINGS.md "Variants
+  // page"; design https://claude.ai/artifact/N6jcSxhjBgE336YVwuEDVj, decided by
+  // Matte 2026-12-06). Shows the register, each family's coverage and the
+  // generic assemblies with their stocked variants. Nothing here writes: values,
+  // families and attributes are still changed by a migration until phase B.
+  async function variantsView(token) {
+    const wrap = el("div", { class: "variants-page" });
+    wrap.append(el("div", { class: "loading" }, "Loading the variant model…"));
+    let model;
+    try { model = await API.post(token, "listVariantModel", {}); }
+    catch (ex) { wrap.replaceChildren(el("p", { class: "error" }, ex.message)); return wrap; }
+
+    const labelOf = new Map();
+    for (const a of model.register || []) for (const v of a.values) labelOf.set(`${a.key}=${v.value}`, v.label);
+    const attrLabel = new Map((model.register || []).map((a) => [a.key, a.label]));
+    const valueText = (k, v) => labelOf.get(`${k}=${v}`) || v;
+    const chips = (attrs) => el("span", { class: "var-chips" }, Object.entries(attrs || {}).map(([k, v]) =>
+      el("span", { class: "var-chip", title: attrLabel.get(k) || k }, valueText(k, v))));
+    const part = (c) => el("span", {}, [el("strong", {}, c.part_number || "—"), el("span", { class: "muted" }, ` ${c.name}`)]);
+
+    const t = model.totals || {};
+    const summary = el("p", { class: "muted", style: "margin:0 0 0.75rem" },
+      `${t.attributes} attributes · ${t.families} families with ${t.members} articles · ${t.parts_with_attributes} parts carry attributes` +
+      (t.needed ? ` · ${t.needed} combinations a live key needs but no article covers` : " · every combination a live key needs has an article") +
+      (model.storefront_ok === false ? " (storefront keys could not be read; saved keys only)" : ""));
+
+    // --- Attributes: the register -------------------------------------------
+    function attributesTab() {
+      return el("div", {}, (model.register || []).map((a) => el("section", { class: "var-card" }, [
+        el("h3", {}, [a.label, el("span", { class: "muted", style: "font-weight:400;margin-left:0.5rem" }, `${a.key} · ${a.kind}`)]),
+        el("table", { class: "data-table" }, [
+          el("thead", {}, el("tr", {}, [el("th", {}, "Value"), el("th", {}, "Label"), el("th", {}, "Parts"), el("th", {}, "")])),
+          el("tbody", {}, a.values.map((v) => el("tr", { class: v.retired ? "var-retired" : "" }, [
+            el("td", {}, el("code", {}, v.value)), el("td", {}, v.label), el("td", {}, String(v.parts || 0)),
+            el("td", {}, v.retired ? "Retired" : ""),
+          ]))),
+        ]),
+      ])));
+    }
+
+    // --- Coverage: one grid per family ---------------------------------------
+    function grid(f) {
+      const [rowAttr, colAttr] = f.attributes;
+      const rowVals = [...new Set(f.cells.map((c) => c.values[rowAttr]))];
+      const colVals = colAttr ? [...new Set(f.cells.map((c) => c.values[colAttr]))] : [null];
+      const find = (r, c) => f.cells.find((x) => x.values[rowAttr] === r && (!colAttr || x.values[colAttr] === c));
+      const cellEl = (cell) => {
+        if (!cell) return el("td", {}, "");
+        if (cell.state === "member") return el("td", { class: "var-cell var-member", title: cell.member.name }, cell.member.part_number);
+        if (cell.state === "needed") return el("td", { class: "var-cell var-needed", title: cell.keys.join("\n") },
+          `No article · ${cell.key_count} key${cell.key_count === 1 ? "" : "s"} wait`);
+        return el("td", { class: "var-cell var-open" }, "—");
+      };
+      return el("table", { class: "data-table var-grid" }, [
+        el("thead", {}, el("tr", {}, [el("th", {}, colAttr ? `${attrLabel.get(rowAttr) || rowAttr} \\ ${attrLabel.get(colAttr) || colAttr}` : (attrLabel.get(rowAttr) || rowAttr)),
+          ...colVals.map((c) => el("th", {}, c == null ? "Article" : valueText(colAttr, c)))])),
+        el("tbody", {}, rowVals.map((r) => el("tr", {}, [el("th", {}, valueText(rowAttr, r)), ...colVals.map((c) => cellEl(find(r, c)))]))),
+      ]);
+    }
+    function coverageTab() {
+      const legend = el("p", { class: "muted", style: "margin:0 0 0.75rem;font-size:0.8125rem" }, [
+        el("span", { class: "var-cell var-member var-legend" }, "RR-…"), " the article an order gets   ",
+        el("span", { class: "var-cell var-needed var-legend" }, "No article"), " a live key waits for it   ",
+        el("span", { class: "var-cell var-open var-legend" }, "—"), " nobody asks for it yet",
+      ]);
+      const families = [...(model.families || [])].sort((a, b) => b.needed_count - a.needed_count || a.name.localeCompare(b.name));
+      return el("div", {}, [legend, ...families.map((f) => el("section", { class: "var-card" }, [
+        el("h3", {}, [f.name, f.needed_count ? el("span", { class: "var-badge-needed" }, `${f.needed_count} missing`) : null].filter(Boolean)),
+        f.attributes.length > 2 ? el("p", { class: "muted" }, "This family varies by more than two attributes; see Families for its members.") : grid(f),
+      ]))]);
+    }
+
+    // --- Families: members, holders, generics ---------------------------------
+    function familiesTab() {
+      const fams = (model.families || []).map((f) => el("section", { class: "var-card" }, [
+        el("h3", {}, [f.name, el("span", { class: "muted", style: "font-weight:400;margin-left:0.5rem" }, `varies by ${f.attributes.map((k) => attrLabel.get(k) || k).join(", ")}`)]),
+        el("div", { class: "var-cols" }, [
+          el("div", {}, [el("h4", {}, `Members (${f.member_count})`), el("ul", { class: "var-list" }, f.members.map((m) => el("li", { class: m.retired ? "var-retired" : "" }, [
+            part(m), " ", chips(m.attributes),
+            m.missing.length ? el("span", { class: "var-badge-needed" }, `no ${m.missing.join(", ")}`) : null,
+            m.retired ? el("span", { class: "muted" }, " (retired)") : null,
+          ].filter(Boolean))))]),
+          el("div", {}, [el("h4", {}, `Held by (${f.holders.length})`), f.holders.length
+            ? el("ul", { class: "var-list" }, f.holders.map((h) => el("li", {}, part(h))))
+            : el("p", { class: "muted" }, "No assembly links this family yet.")]),
+        ]),
+      ]));
+      const gens = (model.generics || []).length ? el("section", { class: "var-card" }, [
+        el("h3", {}, "Generic assemblies and their stocked variants"),
+        el("p", { class: "muted", style: "margin-top:0" }, "A generic is never stocked or picked. Each variant is a pre-assembly with its own article number; Order Operations stocks and places it."),
+        ...(model.generics || []).map((g) => el("div", { style: "margin-bottom:0.75rem" }, [
+          el("div", {}, part(g)),
+          el("ul", { class: "var-list" }, g.variants.map((v) => el("li", { class: v.retired ? "var-retired" : "" }, [part(v), " ", chips(v.attributes)]))),
+        ])),
+      ]) : null;
+      return el("div", {}, [...fams, gens].filter(Boolean));
+    }
+
+    wrap.replaceChildren(
+      el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" },
+        "Read only. New colours, attributes and families are added by Claude in a migration until editing arrives here."),
+      summary,
+      subTabs("variants", [
+        { id: "coverage", label: "Coverage", icon: "grid", build: coverageTab },
+        { id: "families", label: "Families", icon: "layers", build: familiesTab },
+        { id: "attributes", label: "Attributes", icon: "tag", build: attributesTab },
+      ]),
+    );
+    return wrap;
+  }
+
   async function renderProduct(role, mount) {
     const token = API.getToken();
     const tabs = [
@@ -12996,6 +13018,8 @@
     // that reads it. The id stays "planner-mappings" — it is the persisted
     // sub-tab key, and renaming it would drop everyone back to BOM Tree.
     if (role === "rushroom") tabs.splice(1, 0, { id: "planner-mappings", label: "VALCYRA Studio BOM Link", icon: "link", build: () => { const m = el("div", {}); plannerMappingsView(token).then((v) => m.replaceChildren(v)); return m; } });
+    // Next to the Studio link (Matte 2026-12-06): the colours and families the keys resolve through.
+    if (role === "rushroom") tabs.splice(2, 0, { id: "variants", label: "Variants", icon: "layers", build: () => { const m = el("div", {}); variantsView(token).then((v) => m.replaceChildren(v)); return m; } });
     if (role === "rushroom") tabs.push({ id: "ai-bom-scan", label: "AI BOM Review", icon: "sparkles", build: () => bomAnomalyScanView(token) });
     mount.replaceChildren(subTabs("product", tabs));
   }

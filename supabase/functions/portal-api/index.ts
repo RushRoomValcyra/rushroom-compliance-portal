@@ -91,7 +91,7 @@ import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-compone
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
-import { missingVariants } from "./handlers/variant-coverage.ts";
+import { loadVariantModel, missingVariants } from "./handlers/variant-coverage.ts";
 import { mappingLookup, plainEdges } from "../_shared/variant-core.mjs";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
@@ -15023,6 +15023,34 @@ Deno.serve(async (req) => {
     return json({ ok: true });
   }
 
+  // The Variants page, phase A (read only; docs/PLANNER_MAPPINGS.md "Variants
+  // page", decided by Matte 2026-12-06). Coverage marks a gap red when a key the
+  // storefront emits, or a cart has shown, blocks on it (missing_variant).
+  if (action === "listVariantModel") {
+    if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
+    const [{ data: catalogRows, error: catalogErr }, { data: mappingRows, error: mappingErr }, storefront] = await Promise.all([
+      tdb("planner_catalog_entries").select("source_type, source_key, storefront_only"),
+      tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id").eq("is_active", true),
+      fetchStorefrontKeys(),
+    ]);
+    if (catalogErr) return json({ error: catalogErr.message }, 400);
+    if (mappingErr) return json({ error: mappingErr.message }, 400);
+    const only = new Set((catalogRows || []).filter((r: any) => r.storefront_only).map((r: any) => `${r.source_type}:${r.source_key}`));
+    const seen = new Map<string, { source_type: string; source_key: string }>();
+    for (const k of [...(catalogRows || []), ...storefront.keys]) {
+      const id = `${k.source_type}:${k.source_key}`;
+      if (!only.has(id)) seen.set(id, { source_type: k.source_type, source_key: k.source_key });
+    }
+    const covers = mappingLookup(mappingRows || []);
+    const keys = [...seen.values()].filter((k) => covers(k.source_type, k.source_key)?.match === "base");
+    try {
+      const model = await loadVariantModel(tdb, keys);
+      return json({ ...model, keys_checked: keys.length, storefront_ok: storefront.ok });
+    } catch (ex) {
+      return json({ error: ex instanceof Error ? ex.message : String(ex) }, 400);
+    }
+  }
+
   if (action === "listComponentVariants") {
     if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
     const { component_id } = body;
@@ -15031,11 +15059,19 @@ Deno.serve(async (req) => {
     const { data: myMemberships, error: me } = await tdb("component_variant_members")
       .select("group_id, variant_value").eq("component_id", component_id);
     if (me) return json({ error: me.message }, 400);
-    if (!myMemberships || myMemberships.length === 0) return json({ memberships: [] });
+    // The part's own attributes and generic (0085), for the read-only Variants card.
+    const { data: selfRow } = await tdb("bom_components").select("id, part_number, name, attributes, variant_of_id").eq("id", component_id).maybeSingle();
+    let variantOf = null;
+    if (selfRow?.variant_of_id) {
+      const { data: g } = await tdb("bom_components").select("id, part_number, name").eq("id", selfRow.variant_of_id).maybeSingle();
+      variantOf = g || null;
+    }
+    const component = selfRow ? { id: selfRow.id, attributes: selfRow.attributes || {}, variant_of: variantOf } : null;
+    if (!myMemberships || myMemberships.length === 0) return json({ memberships: [], component });
     const groupIds = myMemberships.map((m: any) => m.group_id);
     // Fetch group metadata
     const { data: groups } = await tdb("component_variant_groups")
-      .select("id, name, variant_attribute").in("id", groupIds);
+      .select("id, name, variant_attribute, attributes").in("id", groupIds);
     const groupMap: Record<string, any> = {};
     (groups || []).forEach((g: any) => { groupMap[g.id] = g; });
     // Fetch all siblings for each group
@@ -15044,7 +15080,7 @@ Deno.serve(async (req) => {
       .in("group_id", groupIds).order("sort_order");
     const siblingIds = [...new Set((allMembers || []).map((m: any) => m.component_id))];
     const { data: siblingComps } = await tdb("bom_components")
-      .select("id, part_number, name, lifecycle_status").in("id", siblingIds);
+      .select("id, part_number, name, lifecycle_status, attributes").in("id", siblingIds);
     const compMap: Record<string, any> = {};
     (siblingComps || []).forEach((c: any) => { compMap[c.id] = c; });
     const memberships = myMemberships.map((mm: any) => ({
@@ -15055,7 +15091,7 @@ Deno.serve(async (req) => {
         .map((m: any) => ({ ...compMap[m.component_id], variant_value: m.variant_value, sort_order: m.sort_order }))
         .filter((m: any) => m.id),
     }));
-    return json({ memberships });
+    return json({ memberships, component });
   }
 
   // ==========================================================================

@@ -1766,16 +1766,16 @@ scripts follow. So a part type may now name a family recipe: the engine then dra
 checks every printed number against it, stamps and releases. A rule for all parts goes in the kit once; a family
 rule goes in the recipe.
 
-- **The key.** ONE key in a PART TYPE's body: `recipe`, the name of a recipe (`plinth`, `back_panel_removable`, `back_panel_fixed`, `loose_shelf_top_panel`, `fixed_led_shelf`).
+- **The key.** ONE key in a PART TYPE's body: `recipe`, the name of a recipe (`plinth`, `back_panel_removable`, `back_panel_fixed`, `loose_shelf_top_panel`, `fixed_led_shelf`, `bottom_panel`).
   Absent = the type's rules draw, exactly as before, and every type version saved before the key keeps its sha
   (the key is omitted when unset; tests/type-recipe.test.mjs proves it on the seed fixture).
 - **Where it is set.** A type sandbox, one row under "3D cover face": Recipe · None / Plinth / Removable back
-  panel / Fixed back panel / Loose shelf / top panel / Fixed / LED shelf · Set. It is a change like any other: the Change line reads "Recipe Plinth", the preview draws the parts
+  panel / Fixed back panel / Loose shelf / top panel / Fixed / LED shelf / Bottom panel · Set. It is a change like any other: the Change line reads "Recipe Plinth", the preview draws the parts
   with it, one Save makes the type version. The saved type and History's Restore modal show the recipe.
 - **Refused by name** in the Base and in a drawing's patch, in the engine's words:
   `recipe: lives in a part type, not the Base`, `recipe: lives in a part type, not a drawing's patch`,
   `recipe must be text`. A name the portal does not have is refused as
-  `recipe: no recipe named "<name>" (the portal has: plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf)`.
+  `recipe: no recipe named "<name>" (the portal has: plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel)`.
 - **What the type still decides.** The engine finds the part's faces before the recipe runs, so the type's Edges
   still matter: a plinth type needs its inside face told by the Ø20 class (Edges, inside: opens class 20), or the
   render stops with "cannot tell the inside face". Edge band texts are the type's too. The type's rules are not

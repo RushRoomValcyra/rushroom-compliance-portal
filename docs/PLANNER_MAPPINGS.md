@@ -364,6 +364,46 @@ a stocked variant nested inside another dry walk is not substituted.
 Code: `_shared/variant-core.mjs` (key parser, slot rules, codes),
 `_shared/planner-resolver-core.mjs`. Tests: `tests/variant-model.test.mjs`.
 
+### Phase 2: White onto families (2026-12-06, migration 0086)
+
+0086 moves the White doors and drawer sets onto the model. Order Operations
+must ask for contract v4 before it runs: v1-v3 ignore base mappings, and on
+the new data v3 leaves 76 keys unresolved.
+
+- **Names:** "Grey" becomes "Silver" where it is a handle or grip colour, and
+  "Dark Grey" for the wire baskets. Light Grey back panels keep their name.
+- **Flat doors:** one "… Flat Door - White" per door width. Knob and bar door
+  assemblies hold the flat door; only the cutout handle goes into a cutout door.
+- **Families:** the door panel per width (panel_colour, door_type), the door
+  handle (handle_type, handle_colour), the L and M drawer front (panel_colour)
+  and the drawer grip (grip_colour).
+- **Generics:** one assembly per door width and drawer size, holding family
+  links. A generic is never pre-assembly eligible.
+- **Stocked variants:** the White assemblies become variants of their generic
+  (`variant_of_id` + attributes), so every order line keeps the article numbers
+  it had.
+- **Mappings:** 14 base mappings (12 door bases, 2 drawer bases) replace 76
+  exact ones; 47 mappings are active afterwards.
+- **L silver drawer set:** it held one "L Prepared Drawer Set Excluding Front"; 0086 sets it to two, like the other sets (Matte: "we only sell them 2 and 2"). The key picks the set as one pre-assembled article, so its pick list is unchanged; the hub build and the cost count two boxes.
+- **Parity:** all 109 keys that resolved before resolve to the same pick list
+  with v4 after (v3 before against v4 after, on a copy of the live data).
+
+What changed with it in the portal:
+
+- A key is mapped when an exact mapping or a base mapping covers it
+  (`mappingLookup` in `variant-core.mjs`): the BOM Mapping Check, storefront
+  keys, Proposed actions and the AI suggestions all ask the same question.
+- The BOM Mapping Check has a new status, **No article in this colour**
+  (`missing_variant`): a base mapping covers the key, but no member of a family
+  holds its combination.
+- The BOM tree shows a family link as a FAMILY row with its members ("or").
+- The change log and the impact preview follow family links and stocked
+  variants (`plainEdges`), so a change to a member or to a White variant
+  reaches the keys above it.
+- A family link cannot be moved; remove it and add it under the other assembly.
+- Known limit: the generic's cost roll-up leaves out its family parts; they are
+  costed per order, when the member is picked.
+
 ## Operations → PIM article lookup (contract v1)
 
 Order Operations' receiving identifies each delivered article by its article number (its `docs/integrations/gateway-article-lookup.md` is the same contract seen from the caller). `lookupArticle` uses the same endpoint, key and boundary as the resolver above: `POST` to `portal-api` with `Authorization: Bearer <key>` checked against `OPERATIONS_PIM_RESOLVER_KEY`; it does not accept a browser session, and it always looks in the seed Rushroom organization.

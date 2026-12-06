@@ -17,6 +17,7 @@
 // The rules are _shared/key-proposal-core.mjs. Rushroom role only.
 import { json } from "../../_shared/http.ts";
 import { STOREFRONT_REASON_MAX } from "../../_shared/storefront-only-core.mjs";
+import { mappingLookup } from "../../_shared/variant-core.mjs";
 import {
   batchCreates, nameKey, proposalSummary, proposalFingerprint, proposeKeyActions,
 } from "../../_shared/key-proposal-core.mjs";
@@ -51,30 +52,36 @@ async function all(q: any) {
 export async function loadProposalInputs(tdb: Tdb, fetchStorefrontKeys: StorefrontFetch) {
   const [catalog, mappings, components, edges, storefront] = await Promise.all([
     all(tdb("planner_catalog_entries").select("source_type, source_key, storefront_only, last_seen_in_orders_at")),
-    all(tdb("planner_mappings").select("source_type, source_key, target_component_id").eq("is_active", true)),
+    all(tdb("planner_mappings").select("source_type, source_key, match, target_component_id").eq("is_active", true)),
     all(tdb("bom_components").select("id, name, part_number, type, lifecycle_status").limit(10_000)),
-    all(tdb("bom_edges").select(EDGE_COLUMNS).is("effective_to", null).limit(20_000)),
+    // A family link (0085) has no child_id: the copy rules walk plain links only.
+    all(tdb("bom_edges").select(EDGE_COLUMNS).is("effective_to", null).not("child_id", "is", null).limit(20_000)),
     fetchStorefrontKeys(),
   ]);
   const id = (t: string, k: string) => `${t}:${k}`;
-  const mapped = new Set(mappings.map((m: any) => id(m.source_type, m.source_key)));
+  // A key is mapped by its own mapping or (0085) by a base mapping that covers
+  // every colour and handle; a base-covered key missing an article in its
+  // colour shows in the BOM check as missing_variant, not as a proposal.
+  const covers = mappingLookup(mappings);
+  const isMapped = (t: string, k: string) => !!covers(t, k);
   const emitted = new Set(storefront.keys.map((k) => id(k.source_type, k.source_key)));
   const keys: any[] = [];
   const seen = new Set<string>();
   for (const r of catalog) {
     const i = id(r.source_type, r.source_key);
     seen.add(i);
-    if (r.storefront_only || mapped.has(i)) continue;
+    if (r.storefront_only || isMapped(r.source_type, r.source_key)) continue;
     keys.push({ source_type: r.source_type, source_key: r.source_key, last_seen_in_orders_at: r.last_seen_in_orders_at,
       in_storefront: storefront.ok ? emitted.has(i) : null });
   }
   for (const k of storefront.keys) {
     const i = id(k.source_type, k.source_key);
-    if (seen.has(i) || mapped.has(i)) continue;
+    if (seen.has(i) || isMapped(k.source_type, k.source_key)) continue;
     keys.push({ ...k, last_seen_in_orders_at: null, in_storefront: true });
   }
   keys.sort((a, b) => a.source_type.localeCompare(b.source_type) || a.source_key.localeCompare(b.source_key));
-  return { keys, mappings, components, edges, storefront };
+  // The sibling rules compare key names: only exact mappings name a whole key.
+  return { keys, mappings: mappings.filter((m: any) => (m.match ?? "exact") === "exact"), components, edges, storefront };
 }
 
 export async function listProposals(tdb: Tdb, fetchStorefrontKeys: StorefrontFetch, keep: string[] = []) {
@@ -93,10 +100,10 @@ const keepList = (raw: unknown) => Array.isArray(raw) ? raw.map(String).filter((
 
 async function insertMapping(tdb: Tdb, ctx: Ctx, sourceType: string, sourceKey: string, targetId: string, label: string) {
   const { data: active } = await tdb("planner_mappings").select("id, target_component_id")
-    .eq("source_type", sourceType).eq("source_key", sourceKey).eq("is_active", true).maybeSingle();
+    .eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact").eq("is_active", true).maybeSingle();
   if (active) return active.target_component_id === targetId ? null : "The key was mapped meanwhile";
   const { data: last } = await tdb("planner_mappings").select("mapping_revision")
-    .eq("source_type", sourceType).eq("source_key", sourceKey)
+    .eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact")
     .order("mapping_revision", { ascending: false }).limit(1).maybeSingle();
   const { error } = await tdb("planner_mappings").insert({
     source_type: sourceType, source_key: sourceKey, target_component_id: targetId,

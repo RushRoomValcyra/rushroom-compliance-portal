@@ -81,7 +81,7 @@ export async function scanBomAnomalies(body: any, ctx: Ctx): Promise<Response> {
   // 1. Fetch all BOM data.
   const [compRes, edgeRes] = await Promise.all([
     tdb("bom_components").select("id, part_number, name, type, make_or_buy, lifecycle_status, description, is_stocked"),
-    tdb("bom_edges").select("parent_id, child_id, quantity").is("effective_to", null).eq("is_reference", false),
+    tdb("bom_edges").select("parent_id, child_id, quantity").is("effective_to", null).eq("is_reference", false).not("child_id", "is", null),
   ]);
   if (compRes.error) return json({ error: compRes.error.message }, 400);
   if (edgeRes.error) return json({ error: edgeRes.error.message }, 400);

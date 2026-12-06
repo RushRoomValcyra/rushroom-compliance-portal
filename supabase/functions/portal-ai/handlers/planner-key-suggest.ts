@@ -58,7 +58,7 @@ export async function suggestPlannerKey(body: any, ctx: Ctx): Promise<Response> 
   if (ASSEMBLY_TYPES.has(comp.type)) {
     const { data: edges } = await tdb("bom_edges")
       .select("child_id, quantity")
-      .eq("parent_id", comp.id).is("effective_to", null).eq("is_reference", false)
+      .eq("parent_id", comp.id).is("effective_to", null).eq("is_reference", false).not("child_id", "is", null)
       .order("sort_order").limit(40);
     const byId = await compNames((edges || []).map((e: any) => e.child_id));
     childLines = (edges || [])
@@ -170,7 +170,7 @@ RULES:
   for (const k of candidates) {
     const { data: held } = await tdb("planner_mappings")
       .select("target_component_id")
-      .eq("source_type", sourceType).eq("source_key", k).eq("is_active", true).maybeSingle();
+      .eq("source_type", sourceType).eq("source_key", k).eq("match", "exact").eq("is_active", true).maybeSingle();
     if (!held) { key = k; existing = null; break; }
     if (k === candidates[0]) {
       const holder = (await compNames([held.target_component_id]))[held.target_component_id];

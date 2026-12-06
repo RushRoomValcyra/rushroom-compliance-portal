@@ -124,3 +124,69 @@ export function pickMember(members, familyAttributes, values) {
   const code = variantCode(values, familyAttributes);
   return members.find((m) => variantCode(m.attributes || {}, familyAttributes) === code) || null;
 }
+
+/**
+ * The active mapping that covers one storefront key, as the resolver (v4)
+ * picks it: the exact mapping when there is one, otherwise the base mapping
+ * for the key without its colour and handle tokens. Returns
+ * { mapping, match: "exact" | "base" } or null. Everything that asks "is this
+ * key mapped?" goes through here, so a key covered by a base mapping is never
+ * reported as unmapped.
+ */
+export function mappingFor(sourceType, sourceKey, mappings, { handleTypes = DEFAULT_HANDLE_TYPES } = {}) {
+  let exact = null, base = null;
+  const parsed = parseStorefrontKey(sourceKey, { handleTypes });
+  const baseKey = parsed && parsed.base !== sourceKey ? parsed.base : null;
+  for (const m of mappings || []) {
+    if (m.source_type !== sourceType) continue;
+    const match = m.match ?? "exact";
+    if (match === "exact" && m.source_key === sourceKey) exact = m;
+    else if (match === "base" && baseKey && m.source_key === baseKey) base = m;
+  }
+  if (exact) return { mapping: exact, match: "exact" };
+  if (base) return { mapping: base, match: "base" };
+  return null;
+}
+
+/** A lookup built once for many keys: (sourceType, sourceKey) → mappingFor(). */
+export function mappingLookup(mappings, opts = {}) {
+  const exact = new Map(), base = new Map();
+  for (const m of mappings || []) {
+    const id = `${m.source_type}:${m.source_key}`;
+    if ((m.match ?? "exact") === "base") base.set(id, m); else exact.set(id, m);
+  }
+  return (sourceType, sourceKey) => {
+    const e = exact.get(`${sourceType}:${sourceKey}`);
+    if (e) return { mapping: e, match: "exact" };
+    const parsed = parseStorefrontKey(sourceKey, opts);
+    if (!parsed || parsed.base === sourceKey) return null;
+    const b = base.get(`${sourceType}:${parsed.base}`);
+    return b ? { mapping: b, match: "base" } : null;
+  };
+}
+
+/**
+ * Plain parent → child links for code that walks the structure without
+ * resolving a key (impact, change log, checks): a family link becomes one link
+ * to each member, and a stocked variant hangs under its generic assembly
+ * (a key mapped to the generic takes it off the shelf). Each edge keeps its
+ * own id; a variant link gets id "variant:<variant id>" and `variant: true`,
+ * a member link keeps the family link's id and `family_group_id`.
+ *
+ * @param edges     active links, with child_id or child_group_id
+ * @param members   [{ group_id, component_id }]
+ * @param variants  [{ id, variant_of_id }] (components with variant_of_id)
+ */
+export function plainEdges(edges, members = [], variants = []) {
+  const byGroup = new Map();
+  for (const m of members || []) byGroup.set(m.group_id, [...(byGroup.get(m.group_id) || []), m.component_id]);
+  const out = [];
+  for (const e of edges || []) {
+    if (e.child_id) { out.push(e); continue; }
+    for (const child of byGroup.get(e.child_group_id) || []) out.push({ ...e, child_id: child, family_group_id: e.child_group_id });
+  }
+  for (const v of variants || []) {
+    if (v.variant_of_id) out.push({ id: `variant:${v.id}`, parent_id: v.variant_of_id, child_id: v.id, quantity: 1, fitting_stage: null, variant: true });
+  }
+  return out;
+}

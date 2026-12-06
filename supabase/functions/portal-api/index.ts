@@ -91,6 +91,8 @@ import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-compone
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
+import { missingVariants } from "./handlers/variant-coverage.ts";
+import { mappingLookup, plainEdges } from "../_shared/variant-core.mjs";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
 import { STANDARD_COST_ACTIONS, handleListStandardCosts, handleStandardCostAction } from "./handlers/standard-costs.ts";
@@ -4625,7 +4627,8 @@ Deno.serve(async (req) => {
     let preAssemblyIds = new Set<string>();
     const operationsByComponent = new Map<string, unknown[]>();
     if (contractVersion >= 2) {
-      preAssemblyIds = new Set(preAssemblyEligibility({ components: componentRes.data || [], edges: partEdges }).keys());
+      // Family links go in too: they mark a generic assembly, never built ahead.
+      preAssemblyIds = new Set(preAssemblyEligibility({ components: componentRes.data || [], edges: edgeRes.data || [] }).keys());
       const opsRes = await resolverTdb("component_routing_steps")
         .select("id, component_id, step_number, operation_type, stage, instruction_text, variant_condition, drawing_id")
         .is("family_id", null).order("component_id").order("step_number");
@@ -4773,10 +4776,12 @@ Deno.serve(async (req) => {
     }
     const [catalogRes, mappedRes] = await Promise.all([
       keyTdb("planner_catalog_entries").select("source_type, source_key, storefront_only, storefront_only_reason, storefront_only_by_name, storefront_only_at").order("source_type").order("source_key"),
-      keyTdb("planner_mappings").select("source_type, source_key").eq("is_active", true),
+      keyTdb("planner_mappings").select("source_type, source_key, match").eq("is_active", true),
     ]);
     if (catalogRes.error || mappedRes.error) return json({ error: "PIM storefront keys are unavailable" }, 502);
-    const mapped = new Set((mappedRes.data || []).map((m: any) => `${m.source_type}:${m.source_key}`));
+    // A key is mapped by its own mapping or (0085) by the base mapping that covers it.
+    const covers = mappingLookup(mappedRes.data || []);
+    const mapped = new Set((catalogRes.data || []).filter((row: any) => covers(row.source_type, row.source_key)).map((row: any) => `${row.source_type}:${row.source_key}`));
     return json({ contract_version: STOREFRONT_KEYS_CONTRACT_VERSION, keys: (catalogRes.data || []).map((row: any) => storefrontKeyForOperations(row, mapped)) });
   }
 
@@ -4803,9 +4808,16 @@ Deno.serve(async (req) => {
     if (error) return json({ error: "The BOM change log is unavailable" }, 502);
     let edges: any[] = [];
     if ((rows || []).some((r: any) => r.component_id)) {
-      const edgeRes = await logTdb("bom_edges").select("id, parent_id, child_id").is("effective_to", null).eq("is_reference", false);
-      if (edgeRes.error) return json({ error: "PIM BOM data is unavailable" }, 502);
-      edges = edgeRes.data || [];
+      // A family link (0085) reaches every member of its family, and a stocked
+      // variant sits under its generic assembly, so a change to a member or a
+      // variant flags the lines that hold the generic too.
+      const [edgeRes, memberRes, variantRes] = await Promise.all([
+        logTdb("bom_edges").select("id, parent_id, child_id, child_group_id").is("effective_to", null).eq("is_reference", false),
+        logTdb("component_variant_members").select("group_id, component_id"),
+        logTdb("bom_components").select("id, variant_of_id").not("variant_of_id", "is", null),
+      ]);
+      if (edgeRes.error || memberRes.error || variantRes.error) return json({ error: "PIM BOM data is unavailable" }, 502);
+      edges = plainEdges(edgeRes.data || [], memberRes.data || [], variantRes.data || []);
     }
     return json(bomChangesAnswer(rows || [], edges, parsed.afterId));
   }
@@ -4839,15 +4851,19 @@ Deno.serve(async (req) => {
     if (body.contract_version !== 1) return json({ error: "contract_version 1 is required" }, 400);
     const preTdb = makeTdb(RUSHROOM_ORG_ID);
     const [componentRes, edgeRes] = await Promise.all([
-      preTdb("bom_components").select("id, part_number, name, type, unit_of_measure, is_stocked, lifecycle_status"),
-      preTdb("bom_edges").select("parent_id, child_id, quantity, fitting_stage").is("effective_to", null).eq("is_reference", false),
+      preTdb("bom_components").select("id, part_number, name, type, unit_of_measure, is_stocked, lifecycle_status, variant_of_id"),
+      preTdb("bom_edges").select("parent_id, child_id, child_group_id, quantity, fitting_stage").is("effective_to", null).eq("is_reference", false),
     ]);
     if (componentRes.error || edgeRes.error) return json({ error: "PIM assembly data is unavailable" }, 502);
     const components = componentRes.data || [];
-    const edges = edgeRes.data || [];
+    // A family link (0085) marks its parent as generic, which is never built
+    // ahead; its stocked variants are, and they hold plain links only.
+    const allEdges = edgeRes.data || [];
+    const familyParents = allEdges.filter((edge: any) => edge.child_group_id).map((edge: any) => ({ parent_id: edge.parent_id, child_group_id: edge.child_group_id }));
+    const edges = allEdges.filter((edge: any) => edge.child_id);
 
     if (action === "listStockedAssemblies") {
-      const eligible = preAssemblyEligibility({ components, edges });
+      const eligible = preAssemblyEligibility({ components, edges: [...edges, ...familyParents] });
       return json({
         contract_version: 1,
         assemblies: components
@@ -4866,6 +4882,9 @@ Deno.serve(async (req) => {
     if (match.status === "not_found") return json({ contract_version: 1, status: "not_found" });
     const root = components.find((row) => row.id === match.article.pim_component_id);
     if (!canBeEligibleType(root.type)) return json({ error: `${articleNumber} cannot be built ahead of orders` }, 422);
+    if (familyParents.some((edge: any) => edge.parent_id === root.id) || components.some((row: any) => row.variant_of_id === root.id)) {
+      return json({ error: `${articleNumber} is a generic assembly: build one of its stocked variants instead` }, 422);
+    }
     const expanded = expandAssemblyInputs({ rootId: root.id, components, edges });
     if (expanded.error) return json({ error: `The BOM of ${articleNumber} cannot be expanded: ${expanded.error}` }, 422);
     if (!expanded.inputs.length) return json({ error: `${articleNumber} has no inputs in its BOM` }, 422);
@@ -7302,7 +7321,7 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const includeHistory = body.include_history === true;
     const { data, error } = await tdb("planner_mappings")
-      .select("id, source_type, source_key, target_component_id, quantity_rule, fixed_quantity, is_active, mapping_revision, release_label, supersedes_id, created_at, superseded_at, deactivated_at")
+      .select("id, source_type, source_key, match, target_component_id, quantity_rule, fixed_quantity, is_active, mapping_revision, release_label, supersedes_id, created_at, superseded_at, deactivated_at")
       .order("source_type").order("source_key").order("mapping_revision", { ascending: false });
     if (error) return json({ error: error.message }, 400);
     const rows = data || [];
@@ -7313,7 +7332,7 @@ Deno.serve(async (req) => {
       for (const target of targets || []) targetMap[target.id] = target;
     }
     const latest = includeHistory ? rows : rows.filter((row: any, i: number) =>
-      i === rows.findIndex((other: any) => other.source_type === row.source_type && other.source_key === row.source_key));
+      i === rows.findIndex((other: any) => other.source_type === row.source_type && other.source_key === row.source_key && (other.match ?? "exact") === (row.match ?? "exact")));
     const mappings = latest.map((row: any) => ({ ...row, target: targetMap[row.target_component_id] ?? null }));
     return json({ mappings, count: mappings.length, include_history: includeHistory });
   }
@@ -7323,7 +7342,7 @@ Deno.serve(async (req) => {
     const componentId = String(body.component_id ?? "");
     if (!componentId) return json({ error: "component_id required" }, 400);
     const { data, error } = await tdb("planner_mappings")
-      .select("id, source_type, source_key, quantity_rule, fixed_quantity, mapping_revision")
+      .select("id, source_type, source_key, match, quantity_rule, fixed_quantity, mapping_revision")
       .eq("target_component_id", componentId)
       .eq("is_active", true)
       .order("source_type").order("source_key");
@@ -7384,6 +7403,8 @@ Deno.serve(async (req) => {
       .select("mapping_revision")
       .eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact")
       .order("mapping_revision", { ascending: false }).limit(1).maybeSingle();
+    // An edit keeps the mapping's match (0085): a base mapping stays a base mapping.
+    const match = prior?.match ?? "exact";
     const nextRevision = prior
       ? Number(prior.mapping_revision) + 1
       : maxRevRow ? Number(maxRevRow.mapping_revision) + 1 : 1;
@@ -7393,7 +7414,7 @@ Deno.serve(async (req) => {
       ? [`AI suggested`, new Date().toISOString().slice(0, 10), session.email ?? null].filter(Boolean).join(" · ").slice(0, 160)
       : releaseLabel;
     const { data: created, error } = await tdb("planner_mappings").insert({
-      source_type: sourceType, source_key: sourceKey, target_component_id: targetId,
+      source_type: sourceType, source_key: sourceKey, match, target_component_id: targetId,
       quantity_rule: quantityRule, fixed_quantity: fixedQuantity,
       mapping_revision: nextRevision,
       is_active: !startInactive,
@@ -7506,7 +7527,7 @@ Deno.serve(async (req) => {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
     const [{ data: catalogRows, error: catalogErr }, { data: mappingRows, error: mappingErr }, storefront] = await Promise.all([
       tdb("planner_catalog_entries").select("source_type, source_key, label, storefront_only, storefront_only_reason, storefront_only_by_name, storefront_only_at, last_seen_in_orders_at").order("source_type").order("source_key"),
-      tdb("planner_mappings").select("source_type, source_key, target_component_id, mapping_revision, release_label").eq("is_active", true),
+      tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id, mapping_revision, release_label").eq("is_active", true),
       fetchStorefrontKeys(),
     ]);
     if (catalogErr) return json({ error: catalogErr.message }, 400);
@@ -7528,8 +7549,11 @@ Deno.serve(async (req) => {
         .map((k) => ({ ...k, label: k.source_key, in_catalog: false, in_storefront: true })),
     ];
     const mappings: any[] = mappingRows || [];
-    const mappingIdx: Record<string, any> = {};
-    for (const m of mappings) mappingIdx[`${m.source_type}:${m.source_key}`] = m;
+    // The key's own mapping, else (0085) the base mapping for the key without
+    // its colour and handle. A base-covered key still needs an article in its
+    // colour: the resolver says which family has none (missing_variant).
+    const covers = mappingLookup(mappings);
+    const variantGaps = await missingVariants(tdb, catalog.filter((entry: any) => covers(entry.source_type, entry.source_key)?.match === "base"));
     const targetIds = [...new Set(mappings.map((m: any) => m.target_component_id).filter(Boolean))];
     const compMap: Record<string, any> = {};
     if (targetIds.length) {
@@ -7540,7 +7564,8 @@ Deno.serve(async (req) => {
     let okCount = 0;
     for (const entry of catalog) {
       const key = `${entry.source_type}:${entry.source_key}`;
-      const mapping = mappingIdx[key];
+      const covered = covers(entry.source_type, entry.source_key);
+      const mapping = covered?.mapping;
       if (!mapping) {
         gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, in_orders: entry.in_orders === true, status: "no_mapping" });
         continue;
@@ -7554,9 +7579,19 @@ Deno.serve(async (req) => {
         gaps.push({ source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, status: comp.lifecycle_status === "replaced" ? "obsolete_target" : "flagged_target", target: { id: comp.id, name: comp.name, part_number: comp.part_number, lifecycle_status: comp.lifecycle_status } });
         continue;
       }
+      const missing = variantGaps.get(key);
+      if (missing) {
+        gaps.push({
+          source_type: entry.source_type, source_key: entry.source_key, label: entry.label, in_catalog: entry.in_catalog, in_storefront: entry.in_storefront, in_orders: entry.in_orders === true,
+          status: "missing_variant", match: "base", base_key: mapping.source_key,
+          target: { id: comp.id, name: comp.name, part_number: comp.part_number, lifecycle_status: comp.lifecycle_status },
+          family_name: missing.family_name ?? null, attributes: missing.attributes ?? null,
+        });
+        continue;
+      }
       okCount++;
     }
-    const order: Record<string, number> = { missing_target: 0, obsolete_target: 1, flagged_target: 2, no_mapping: 3 };
+    const order: Record<string, number> = { missing_target: 0, obsolete_target: 1, flagged_target: 2, missing_variant: 3, no_mapping: 4 };
     gaps.sort((a: any, b: any) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
     // Saved keys the storefront no longer emits: not gaps, but candidates for clean-up.
     const notEmitted = storefront.ok
@@ -7880,12 +7915,14 @@ Deno.serve(async (req) => {
         .select("id, name, part_number, type").in("id", ids);
       (comps || []).forEach((c: any) => { nodeMap[c.id] = c; });
       const { data: edges } = await tdb("bom_edges")
-        .select("id, parent_id, child_id, quantity, reference_designator, sort_order, fitting_stage, variant_condition, is_reference")
+        .select("id, parent_id, child_id, child_group_id, slot_sources, quantity, reference_designator, sort_order, fitting_stage, variant_condition, is_reference")
         .in("parent_id", ids).is("effective_to", null)
         .order("sort_order", { ascending: true });
       const next: string[] = [];
       (edges || []).forEach((e: any) => {
         (childrenOf[e.parent_id] ||= []).push(e);
+        // A family link (0085) is copied as it is: the family is shared, never cloned.
+        if (!e.child_id) return;
         // A replaced child is still recorded (the preview names it) but never
         // expanded — whatever sits under it is not coming with this copy.
         if (!visited.has(e.child_id) && !subs[e.child_id]) next.push(e.child_id);
@@ -7958,7 +7995,8 @@ Deno.serve(async (req) => {
     for (const parentId of clones) {
       for (const e of (childrenOf[parentId] || [])) {
         rows.push({
-          parent_id: idMap[parentId], child_id: idMap[e.child_id],
+          parent_id: idMap[parentId], child_id: e.child_id ? idMap[e.child_id] : null,
+          ...(e.child_id ? {} : { child_group_id: e.child_group_id, slot_sources: e.slot_sources }),
           quantity: e.quantity, reference_designator: e.reference_designator,
           sort_order: e.sort_order ?? 0, fitting_stage: e.fitting_stage ?? null,
           variant_condition: e.variant_condition ?? null,
@@ -8345,10 +8383,33 @@ Deno.serve(async (req) => {
       (comps || []).forEach((c: any) => { nodeMap[c.id] = c; });
       const currentDepth = batch[0].depth;
       if (currentDepth >= depthLimit) continue;
-      const { data: childEdges } = await db.from("bom_edges").select("id, parent_id, child_id, quantity, reference_designator, variant_condition, sort_order, fitting_stage, is_reference")
+      const { data: childEdges } = await db.from("bom_edges").select("id, parent_id, child_id, child_group_id, slot_sources, quantity, reference_designator, variant_condition, sort_order, fitting_stage, is_reference")
         .in("parent_id", ids).is("effective_to", null).eq("organization_id", organizationId)
         .order("sort_order", { ascending: true }).order("id", { ascending: true });
+      // A family link (0085) points at a family, not a part: the tree shows the
+      // family as a node of its own ("family:<id>"), with its members under it.
+      const familyIds = [...new Set((childEdges || []).filter((e: any) => !e.child_id && e.child_group_id).map((e: any) => e.child_group_id))]
+        .filter((g) => !nodeMap[`family:${g}`]);
+      if (familyIds.length && !scope) {
+        const [{ data: groups }, { data: members }] = await Promise.all([
+          tdb("component_variant_groups").select("id, name, attributes").in("id", familyIds),
+          tdb("component_variant_members").select("group_id, component_id").in("group_id", familyIds),
+        ]);
+        for (const g of groups || []) {
+          const id = `family:${g.id}`;
+          nodeMap[id] = { id, family_id: g.id, part_number: null, name: g.name, type: "variant_family", attributes: g.attributes || [], lifecycle_status: "active" };
+          (members || []).filter((m: any) => m.group_id === g.id).forEach((m: any, i: number) => {
+            edges.push({ id: `${id}:${m.component_id}`, parent_id: id, child_id: m.component_id, quantity: 1, reference_designator: null, sort_order: (i + 1) * 10, fitting_stage: null, is_reference: false, family_member: true } as any);
+            if (!visited.has(m.component_id)) queue.push({ id: m.component_id, depth: currentDepth + 1 });
+          });
+        }
+      }
       (childEdges || []).forEach((e: any) => {
+        if (!e.child_id) {
+          if (scope || !e.child_group_id) return;   // a supplier sees parts, never a family
+          edges.push({ ...e, child_id: `family:${e.child_group_id}` });
+          return;
+        }
         if (scope && !scope.parts.has(e.child_id)) return;   // outside the assignment
         edges.push(e);
         if (!visited.has(e.child_id)) queue.push({ id: e.child_id, depth: currentDepth + 1 });
@@ -8416,7 +8477,7 @@ Deno.serve(async (req) => {
 
     // Fetch current active direct children of the source.
     const { data: edges, error: edgesErr } = await tdb("bom_edges")
-      .select("child_id, quantity, sort_order, fitting_stage, variant_condition, reference_designator, is_reference")
+      .select("child_id, child_group_id, slot_sources, quantity, sort_order, fitting_stage, variant_condition, reference_designator, is_reference")
       .eq("parent_id", source_id)
       .is("effective_to", null)
       .eq("is_reference", false)
@@ -8428,10 +8489,12 @@ Deno.serve(async (req) => {
     let inserted = 0;
     const errors: string[] = [];
     for (const e of edges) {
-      const childId = subs[e.child_id] ?? e.child_id;
+      // A family link (0085) is copied as a family link: same family, same slots.
+      const childId = e.child_id ? subs[e.child_id] ?? e.child_id : null;
       const { error: insErr } = await tdb("bom_edges").insert({
         parent_id: target_id,
         child_id: childId,
+        ...(childId ? {} : { child_group_id: e.child_group_id, slot_sources: e.slot_sources }),
         quantity: e.quantity,
         sort_order: e.sort_order,
         fitting_stage: e.fitting_stage || null,
@@ -8461,6 +8524,7 @@ Deno.serve(async (req) => {
       .eq("parent_id", component_id)
       .is("effective_to", null)
       .eq("is_reference", false)
+      .not("child_id", "is", null)
       .order("sort_order");
     if (edgesErr) return json({ error: edgesErr.message }, 400);
     if (!edges || !edges.length) return json({ children: [] });
@@ -8586,7 +8650,7 @@ Deno.serve(async (req) => {
       const { data: rows } = await db.from("bom_edges").select("child_id")
         .in("parent_id", frontier).is("effective_to", null)
         .eq("organization_id", organizationId);
-      const next = (rows || []).map((r: any) => r.child_id).filter((id: string) => !seen.has(id));
+      const next = (rows || []).map((r: any) => r.child_id).filter((id: string) => id && !seen.has(id));
       next.forEach((id: string) => seen.add(id));
       frontier = next;
     }
@@ -8600,6 +8664,7 @@ Deno.serve(async (req) => {
     const { data: edge } = await tdb("bom_edges")
       .select("id, parent_id, child_id, variant_condition, is_reference").eq("id", edge_id).is("effective_to", null).maybeSingle();
     if (!edge) return json({ error: "Edge not found" }, 404);
+    if (!edge.child_id) return json({ error: "A family link cannot be moved. Remove it and add it under the other assembly." }, 400);
 
     // (1) never itself, never one of its own descendants — that is the cycle rule
     const blocked = await bomDescendantIds(edge.child_id);
@@ -8646,6 +8711,7 @@ Deno.serve(async (req) => {
       .select("id, parent_id, child_id, quantity, reference_designator, variant_condition, fitting_stage, is_reference")
       .eq("id", edge_id).is("effective_to", null).maybeSingle();
     if (!edge) return json({ error: "Edge not found" }, 404);
+    if (!edge.child_id) return json({ error: "A family link cannot be moved. Remove it and add it under the other assembly." }, 400);
     if (new_parent_id === edge.parent_id) return json({ ok: true, new_edge_id: edge.id, moved: false });
 
     // Re-validate server-side: a filtered picker is a suggestion, not a permission.
@@ -8721,17 +8787,29 @@ Deno.serve(async (req) => {
       .eq("child_id", component_id)
       .is("effective_to", null);
     if (ee) return json({ error: ee.message }, 400);
-    const parentIds = (edges || []).map((e: any) => e.parent_id);
+    // A family member (0085) is held through its family: the assemblies whose
+    // family link may pick it are listed too, with the family's name.
+    const { data: memberOf } = await tdb("component_variant_members").select("group_id").eq("component_id", component_id);
+    const groupIds = (memberOf || []).map((m: any) => m.group_id);
+    const [{ data: famEdges }, { data: groups }] = groupIds.length
+      ? await Promise.all([
+        tdb("bom_edges").select("parent_id, quantity, reference_designator, is_reference, child_group_id").in("child_group_id", groupIds).is("effective_to", null),
+        tdb("component_variant_groups").select("id, name").in("id", groupIds),
+      ])
+      : [{ data: [] }, { data: [] }];
+    const all = [...(edges || []), ...(famEdges || [])];
+    const parentIds = [...new Set(all.map((e: any) => e.parent_id))];
     if (!parentIds.length) return json({ parents: [] });
     const { data: parents } = await tdb("bom_components")
       .select("id, part_number, name, type, make_or_buy, lifecycle_status")   // make_or_buy: PROP-067 wrap dialog
       .in("id", parentIds);
-    const result = (edges || []).map((e: any) => ({
+    const result = all.map((e: any) => ({
       parent_id: e.parent_id,
       quantity: e.quantity,
       reference_designator: e.reference_designator,
       is_reference: e.is_reference === true,
       parent: (parents || []).find((p: any) => p.id === e.parent_id) || null,
+      ...(e.child_group_id ? { via_family: (groups || []).find((g: any) => g.id === e.child_group_id)?.name ?? "a family" } : {}),
     }));
     return json({ parents: result });
   }
@@ -9010,7 +9088,7 @@ Deno.serve(async (req) => {
     ]);
     if (compRes.error || !compRes.data) return json({ error: "Component not found" }, 404);
     if (edgeRes.error) return json({ error: edgeRes.error.message }, 400);
-    const childIds = [...new Set((edgeRes.data || []).map((e) => e.child_id))];
+    const childIds = [...new Set((edgeRes.data || []).map((e) => e.child_id).filter(Boolean))];
     let hubFitted: string[] = [];
     if (childIds.length) {
       const { data: children, error: childErr } = await tdb("bom_components").select("name").in("id", childIds).order("name");
@@ -15306,6 +15384,7 @@ Deno.serve(async (req) => {
     if (error) return json({ error: error.message }, 500);
     const counts: Record<string, Set<string>> = {};
     for (const row of (data ?? [])) {
+      if (!row.child_id) continue;   // a family link (0085)
       if (!counts[row.child_id]) counts[row.child_id] = new Set();
       counts[row.child_id].add(row.parent_id);
     }

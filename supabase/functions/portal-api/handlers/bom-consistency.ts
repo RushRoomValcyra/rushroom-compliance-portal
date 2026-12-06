@@ -14,6 +14,7 @@
 // Rushroom role only: supplier.html loads the same app.js.
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
+import { plainEdges } from "../../_shared/variant-core.mjs";
 import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets } from "../../_shared/bom-consistency-core.mjs";
 
 export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks"]);
@@ -36,14 +37,18 @@ async function readAll(build: () => any): Promise<any[]> {
 
 /** The whole active BOM of the organisation: every active link, part and storefront key. */
 export async function loadActiveBom(tdb: Tdb) {
-  const [edges, comps, mappings] = await Promise.all([
+  const [links, comps, mappings, members] = await Promise.all([
     readAll(() => tdb("bom_edges")
-      .select("id, parent_id, child_id, quantity, fitting_stage, is_reference, variant_condition")
+      .select("id, parent_id, child_id, child_group_id, quantity, fitting_stage, is_reference, variant_condition")
       .is("effective_to", null).order("id")),
     readAll(() => tdb("bom_components").select("id, name, part_number, type, lifecycle_status").order("id")),
-    readAll(() => tdb("planner_mappings").select("id, source_type, source_key, target_component_id")
+    readAll(() => tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id")
       .eq("is_active", true).order("id")),
+    readAll(() => tdb("component_variant_members").select("id, group_id, component_id").order("id")),
   ]);
+  // A family link (0085) holds every member of its family: the checks walk it
+  // as one link to each member (plainEdges in variant-core).
+  const edges = plainEdges(links, members);
   const components: Record<string, any> = {};
   for (const c of comps) components[c.id] = c;
   return { edges, components, mappings };

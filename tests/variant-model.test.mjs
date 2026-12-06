@@ -243,3 +243,91 @@ test("the colours from the marked sheet are in 0085 for every part it lists", ()
     ["RR-202611-E3TYLTRS", '"wire_colour": "dark_grey"'],
   ]) assert.ok(sql.includes(`('${pn}', '{${attrs}}')`), `${pn} lacks ${attrs}`);
 });
+
+// ── Phase 2 (migration 0086): base coverage and plain links ─────────────────
+import { mappingFor, mappingLookup, plainEdges } from "../supabase/functions/_shared/variant-core.mjs";
+import { preAssemblyEligibility } from "../supabase/functions/_shared/assembly-inputs-core.mjs";
+
+test("a base mapping covers the key in every colour and handle; the exact one wins", () => {
+  const mappings = [
+    { id: "b", source_type: "door", source_key: "door_left_580mm", match: "base" },
+    { id: "e", source_type: "door", source_key: "door_left_580mm_color_white_handle_cutout_color_silver", match: "exact" },
+    { id: "d", source_type: "interior", source_key: "drawer_set_m", match: "base" },
+  ];
+  const look = mappingLookup(mappings);
+  for (const [type, key, id, match] of [
+    ["door", "door_left_580mm_color_cashmere_handle_knob_color_gold", "b", "base"],
+    ["door", "door_left_580mm_color_white_handle_cutout_color_silver", "e", "exact"],
+    ["interior", "drawer_set_m_color_chinchilla_grey", "d", "base"],
+  ]) {
+    assert.deepEqual(mappingFor(type, key, mappings), { mapping: mappings.find((m) => m.id === id), match }, key);
+    assert.equal(look(type, key)?.mapping.id, id, key);
+    assert.equal(look(type, key)?.match, match, key);
+  }
+  // Another width, another source type, or the bare base key: not covered.
+  assert.equal(look("door", "door_left_588mm_color_white_handle_knob_color_black"), null);
+  assert.equal(look("cover", "door_left_580mm_color_white"), null);
+  assert.equal(look("door", "door_left_580mm"), null, "a base mapping is not itself a storefront key");
+  // A mapping row without match is exact (rows from before 0085).
+  assert.equal(mappingLookup([{ source_type: "module", source_key: "M" }])("module", "M")?.match, "exact");
+});
+
+test("plainEdges expands a family link to its members and hangs variants under the generic", () => {
+  const edges = [
+    { id: "e1", parent_id: "G", child_id: "plate", quantity: 4 },
+    { id: "e2", parent_id: "G", child_id: null, child_group_id: "fam", quantity: 1 },
+  ];
+  const out = plainEdges(edges, [{ group_id: "fam", component_id: "white" }, { group_id: "fam", component_id: "flat" }], [{ id: "V", variant_of_id: "G" }]);
+  assert.deepEqual(out.map((e) => [e.id, e.parent_id, e.child_id]), [
+    ["e1", "G", "plate"], ["e2", "G", "white"], ["e2", "G", "flat"], ["variant:V", "G", "V"],
+  ]);
+  assert.equal(out[1].family_group_id, "fam");
+  assert.equal(out[3].variant, true);
+  assert.ok(out.every((e) => e.child_id), "no link without a child is left");
+});
+
+test("a generic assembly is never built ahead; its stocked variants are", () => {
+  const components = [
+    { id: "G", type: "sub_assembly", lifecycle_status: "active", is_stocked: false },
+    { id: "V", type: "sub_assembly", lifecycle_status: "active", is_stocked: false, variant_of_id: "G" },
+    { id: "S", type: "sub_assembly", lifecycle_status: "active", is_stocked: false },
+    { id: "p", type: "part", lifecycle_status: "active" },
+  ];
+  const edges = [
+    { parent_id: "G", child_id: "p", fitting_stage: "hub" },
+    { parent_id: "G", child_id: null, child_group_id: "fam", fitting_stage: "hub" },
+    { parent_id: "V", child_id: "p", fitting_stage: "hub" },
+    { parent_id: "S", child_id: null, child_group_id: "fam", fitting_stage: "hub" },
+  ];
+  const eligible = preAssemblyEligibility({ components, edges });
+  assert.ok(!eligible.has("G"), "the generic (variant_of target, family link) is eligible");
+  assert.ok(eligible.has("V"), "the stocked variant is not eligible");
+  assert.ok(!eligible.has("S"), "an assembly whose only hub link is a family link is eligible");
+});
+
+test("migration 0086 converts behind the parity rules it states", () => {
+  const sql = read("supabase/migrations/0086_white_onto_families.sql");
+  for (const name of ["'Door handle'", "'Drawer grip'", "' Drawer front'", "Door panel 580 (M Middle)", "M Middle Flat Door - White"]) {
+    assert.ok(sql.includes(name), `0086 does not create the family "${name}"`);
+  }
+  assert.match(sql, /door_type_from_handle/, "the generic doors do not pick cutout or flat from the handle");
+  assert.match(sql, /grip_from_handle/, "the drawer sets do not pick the grip from the handle");
+  assert.match(sql, /match = 'base'|'base'/, "0086 adds no base mappings");
+  assert.match(sql, /contract v4|contract_version 4|v4/i, "0086 does not say Order Operations must read contract v4 first");
+});
+
+test("everything that asks whether a key is mapped knows base mappings", () => {
+  const api = read("supabase/functions/portal-api/index.ts");
+  const proposals = read("supabase/functions/portal-api/handlers/key-proposals.ts");
+  const suggest = read("supabase/functions/portal-ai/handlers/planner-mapping-suggest.ts");
+  const app = read("assets/app.js");
+  assert.match(api, /const covers = mappingLookup\(mappings\);/, "the BOM check");
+  assert.match(api, /missingVariants\(tdb,/, "the BOM check does not ask the resolver for a missing article");
+  assert.match(api, /const covers = mappingLookup\(mappedRes\.data/, "listStorefrontKeys");
+  assert.match(proposals, /mappingLookup\(mappings\)/, "Proposed actions");
+  assert.match(suggest, /mappingLookup\(active\)/, "the AI mapping suggester");
+  assert.match(app, /PortalVariantCore\.mappingLookup/, "the key list in the browser");
+  assert.match(read("index.html"), /variant-core\.mjs\?v=516/);
+  // A base mapping edited stays a base mapping.
+  assert.match(api, /const match = prior\?\.match \?\? "exact";/);
+});

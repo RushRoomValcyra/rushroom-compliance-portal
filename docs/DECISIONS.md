@@ -1829,3 +1829,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/migrations/0085_colour_variant_model.sql` (new), `_shared/variant-core.mjs` (new), `_shared/planner-resolver-core.mjs`, `_shared/tenant.ts`, `portal-api/index.ts`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/variant-model.test.mjs` (new), pins in `tests/planner-resolver.test.mjs`, `tests/bom-entry-costs.test.mjs`, `tests/bom-structure-rules.test.mjs`.
 
 ---
+
+## 2026-12-06 — Colour variants phase 2: White onto families behind a parity check
+
+**Decision:** Migration 0086 renames Grey handle and grip parts to Silver, creates a White flat door per width (Matte's decision card: "Create them now"), puts door panels, door handles, drawer fronts and grips into families, and makes one generic assembly per door width and drawer size. The existing White assemblies become stocked variants of their generic, and 14 base mappings replace 76 exact ones.
+
+**Why:** Matte, "ok push phase 2". Keeping White as stocked variants means every order line keeps its article numbers, so the change is invisible to picking and costing. A new colour then needs only articles in its family, not a copied tree.
+
+**Consequences:** Order Operations must ask for contract v4 before 0086 runs (v3 leaves 76 keys unresolved on the new data). Every place that asked "is this key mapped?" now uses `mappingLookup`, so a base mapping counts. The BOM check shows "No article in this colour". The generic's cost view leaves out its family parts; they are costed per order. The L silver drawer set holds one "Excluding Front" where the others hold two; the variant keeps its own contents until Matte decides.
+
+**Files changed:** `supabase/migrations/0086_white_onto_families.sql` (new), `portal-api/handlers/variant-coverage.ts` (new), `_shared/variant-core.mjs`, `_shared/bom-impact-core.mjs`, `_shared/assembly-inputs-core.mjs`, `portal-api/index.ts` and handlers, five portal-ai handlers, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, docs, tests.
+
+---

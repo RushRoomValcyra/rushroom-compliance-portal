@@ -6,6 +6,7 @@
 // reasoning; nothing is written here — the user reviews and approves in the
 // VALCYRA Studio BOM Link tab before anything is saved.
 import { json } from "../../_shared/http.ts";
+import { mappingLookup } from "../../_shared/variant-core.mjs";
 
 type Ctx = {
   role: string;
@@ -50,7 +51,7 @@ export async function suggestPlannerMappings(body: any, ctx: Ctx): Promise<Respo
   // 1. Fetch catalog and active mappings in parallel.
   const [{ data: catalogRows, error: catalogErr }, { data: activeMappings, error: mappingErr }] = await Promise.all([
     tdb("planner_catalog_entries").select("source_type, source_key, label").order("source_type").order("source_key"),
-    tdb("planner_mappings").select("source_type, source_key, target_component_id").eq("is_active", true),
+    tdb("planner_mappings").select("source_type, source_key, match, target_component_id").eq("is_active", true),
   ]);
   if (catalogErr) return json({ error: catalogErr.message }, 400);
   if (mappingErr) return json({ error: mappingErr.message }, 400);
@@ -59,8 +60,9 @@ export async function suggestPlannerMappings(body: any, ctx: Ctx): Promise<Respo
   const active: any[] = activeMappings || [];
 
   // 2. Find unmapped keys.
-  const mappedSet = new Set<string>(active.map((m: any) => `${m.source_type}:${m.source_key}`));
-  const unmapped = catalog.filter((c: any) => !mappedSet.has(`${c.source_type}:${c.source_key}`));
+  // A base mapping (0085) covers every colour and handle of its key.
+  const covers = mappingLookup(active);
+  const unmapped = catalog.filter((c: any) => !covers(c.source_type, c.source_key));
   // The gap check also covers keys the storefront can emit that no pasted cart has
   // shown yet; the client passes those unmapped keys so they get suggestions too.
   const seen = new Set<string>(unmapped.map((c: any) => `${c.source_type}:${c.source_key}`));
@@ -69,7 +71,7 @@ export async function suggestPlannerMappings(body: any, ctx: Ctx): Promise<Respo
     const source_key = String(k?.source_key ?? "").trim();
     const id = `${source_type}:${source_key}`;
     if (!/^[a-z_]{1,40}$/.test(source_type) || !/^[A-Za-z0-9][A-Za-z0-9._:*\/-]{0,159}$/.test(source_key)) continue;
-    if (mappedSet.has(id) || seen.has(id)) continue;
+    if (covers(source_type, source_key) || seen.has(id)) continue;
     seen.add(id);
     unmapped.push({ source_type, source_key, label: source_key });
   }

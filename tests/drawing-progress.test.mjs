@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v515 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 515", () => {
+test("cache v516 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 516", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -152,7 +152,9 @@ test("cache v515 on both shells (api.js 434); the spec core 515, the rules core 
     // 513: the fourth and fifth recipes, loose_shelf_top_panel ("Loose shelf / top panel") and fixed_led_shelf ("Fixed / LED shelf"): app.js's comment changed, styles and viewer move with it.
     // 514: new colours wait for the colour variant model (phase 0) in Proposed actions: app.js changed, styles and viewer move with it.
     // 515: the sixth recipe, bottom_panel ("Bottom panel"): app.js's comment changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "515", `${f}: ${a}`);
+    // 516: colour variants phase 2 (Gateway migration 0086): base mappings count as mapped, the BOM check's "No article in this
+    //      colour", families in the BOM tree; app.js changed, styles and viewer move with it. variant-core.mjs ?v=516 is new.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "516", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -192,8 +194,8 @@ test("cache v515 on both shells (api.js 434); the spec core 515, the rules core 
   // 506: the 3D cover's face per part type (moved by the build agent, as the FACE contract F10 asks).
   // 508: a part type's recipe. 509: replace guardrails. 510: the third recipe, back_panel_fixed. 511: impact on every BOM edit (0084).
   // 512: Proposed actions for unmapped keys. 513: the fourth and fifth recipes, loose_shelf_top_panel and fixed_led_shelf.
-  // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=515 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; drawing-spec-core\.mjs \?v=515, template-rules-core\.mjs \?v=508/);
+  // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel. 516: colour variants phase 2 (0086).
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=516 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=516; drawing-spec-core\.mjs \?v=515, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

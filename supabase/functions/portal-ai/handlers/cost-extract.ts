@@ -41,7 +41,7 @@ async function candidatesUnder(tdb: Ctx["tdb"], scopeId: string): Promise<string
       .in("parent_id", ids).is("effective_to", null).eq("is_reference", false);
     const hasKids = new Set((kids || []).map((e: any) => e.parent_id));
     ids.forEach((id) => { if (!hasKids.has(id)) leaves.add(id); });
-    frontier = (kids || []).map((e: any) => e.child_id);
+    frontier = (kids || []).map((e: any) => e.child_id).filter(Boolean);
   }
   return [...leaves].slice(0, MAX_CANDIDATES);
 }

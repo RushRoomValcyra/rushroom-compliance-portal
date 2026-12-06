@@ -137,7 +137,7 @@ test("Order Operations never receives a reference child as a pick line", () => {
 });
 
 test("the tree reads the flag, and Sourcing is never assumed", () => {
-  assert.ok(/"id, parent_id, child_id, quantity, reference_designator, variant_condition, sort_order, fitting_stage, is_reference"/.test(api));
+  assert.ok(/"id, parent_id, child_id, (child_group_id, slot_sources, )?quantity, reference_designator, variant_condition, sort_order, fitting_stage, is_reference"/.test(api));
   assert.ok(/"id, part_number, name, type, make_or_buy, category_id, unit_of_measure/.test(api), "getBom nodes need Sourcing and Category for the edit form");
   assert.ok(!/nodeData\?\.make_or_buy \|\| "purchased"/.test(app), "the edit form defaults Sourcing to Purchased again");
   assert.ok(/Choose its Sourcing: purchased, manufactured, assembled or subcontracted\./.test(api), "addComponent accepts a missing Sourcing");

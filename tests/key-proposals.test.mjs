@@ -1,5 +1,5 @@
 // Proposed actions for unmapped storefront keys (Matte 2026-12-06): the rules
-// that say map / copy in a new colour or size / storefront only / open.
+// that say map / copy in a new size / wait (a new colour) / storefront only / open.
 // docs/PLANNER_MAPPINGS.md, "Proposed actions".
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -51,6 +51,10 @@ const mappings = [
 const now = new Date("2026-12-06T10:00:00Z");
 const propose = (keys, extra = {}) => proposeKeyActions({ keys, mappings, components, edges, storefrontKnown: true, now, ...extra });
 const one = (key, extra) => propose([{ in_storefront: true, ...key }], extra)[0];
+// The copy plan on its own. Proposals no longer copy a colour (colour variant
+// model, 2026-12-06), but sizes still use the same plan.
+const CASHMERE = { dimension: "colour", from: "white", to: "cashmere" };
+const planFor = (rootId, change = CASHMERE, keep = []) => variantPlan(rootId, change, { components, edges, keep });
 
 test("older names are spelled the current way", () => {
   assert.equal(canonicalKey("Left_door_389mm_color_0"), "door_left_389mm_color_white");
@@ -85,35 +89,42 @@ test("an older name maps to what its current name maps to", () => {
   assert.match(p.reason, /Older name of door_left_588mm_color_white_handle_cutout_color_white/);
 });
 
-test("a new colour copies the white assembly and swaps only the parts that carry the colour", () => {
+test("a new panel colour waits for the colour variant model and copies nothing", () => {
   const p = one({ source_type: "door", source_key: "door_left_588mm_color_cashmere_handle_cutout_color_white" });
-  assert.equal(p.kind, "variant");
-  assert.deepEqual(p.plan.creates.map((c) => c.name), ["M Left/Right Door - Cashmere", "Prepared M Left/Right Door - Cashmere - White Cut out Handle"]);
-  const root = p.plan.creates.at(-1);
+  assert.equal(p.kind, "waits");
+  assert.equal(p.via_key, "door_left_588mm_color_white_handle_cutout_color_white");
+  assert.equal(p.plan, undefined, "no copy plan");
+  assert.match(p.reason, /Cashmere of .*waits for the colour variant model/);
+  const kit = one({ source_type: "module", source_key: "module_m_color_cashmere" });
+  assert.equal(kit.kind, "waits");
+});
+
+test("the copy plan swaps only the parts that carry the change", () => {
+  const plan = planFor("pd");
+  assert.deepEqual(plan.creates.map((c) => c.name), ["M Left/Right Door - Cashmere", "Prepared M Left/Right Door - Cashmere - White Cut out Handle"]);
+  const root = plan.creates.at(-1);
   assert.deepEqual(root.edges.map((e) => e.child), [{ name: "M Left/Right Door - Cashmere" }, { id: "hw" }, { id: "hg" }],
     "the white cut-out handle and the hinges are reused");
   assert.equal(root.edges[0].edge_id, "e1", "quantity and stage come from the original link");
 });
 
-test("the copy goes as deep as the colour does, and a part that exists is reused", () => {
-  const kit = one({ source_type: "module", source_key: "module_m_color_cashmere" });
-  assert.deepEqual(kit.plan.creates.map((c) => c.name), ["M  LED Shelf - Cashmere", "M Prepared LED Shelf - Cashmere", "M Module Common Parts KIT - Cashmere"]);
-  const side = one({ source_type: "side_panel", source_key: "side_left_color_cashmere" });
-  assert.deepEqual(side.plan.creates.map((c) => c.name), ["Prepared Left Side Panel - Cashmere"]);
-  assert.deepEqual(side.plan.creates[0].edges[0].child, { id: "sidec" });
-  assert.equal(side.plan.reused[0].id, "sidec");
+test("the copy plan goes as deep as the change does, and a part that exists is reused", () => {
+  assert.deepEqual(planFor("kit").creates.map((c) => c.name), ["M  LED Shelf - Cashmere", "M Prepared LED Shelf - Cashmere", "M Module Common Parts KIT - Cashmere"]);
+  const side = planFor("side");
+  assert.deepEqual(side.creates.map((c) => c.name), ["Prepared Left Side Panel - Cashmere"]);
+  assert.deepEqual(side.creates[0].edges[0].child, { id: "sidec" });
+  assert.equal(side.reused[0].id, "sidec");
 });
 
 test("a part can be kept as it is", () => {
-  const kit = one({ source_type: "module", source_key: "module_m_color_cashmere" }, { keep: ["pled"] });
-  assert.deepEqual(kit.plan.creates.map((c) => c.name), ["M Module Common Parts KIT - Cashmere"]);
-  assert.deepEqual(kit.plan.creates[0].edges[0].child, { id: "pled" });
+  const kit = planFor("kit", CASHMERE, ["pled"]);
+  assert.deepEqual(kit.creates.map((c) => c.name), ["M Module Common Parts KIT - Cashmere"]);
+  assert.deepEqual(kit.creates[0].edges[0].child, { id: "pled" });
 });
 
 test("a retired part with the new name is not reused", () => {
-  const p = one({ source_type: "door", source_key: "door_left_588mm_color_cashmere_handle_knob_color_gold" });
-  assert.equal(p.kind, "variant");
-  assert.ok(!p.plan.reused.some((r) => r.id === "old"));
+  const plan = planFor("pk", { dimension: "colour", from: "white", to: "cashmere" });
+  assert.ok(!plan.reused.some((r) => r.id === "old"));
 });
 
 test("a new size copies the middle size", () => {
@@ -123,18 +134,14 @@ test("a new size copies the middle size", () => {
   assert.deepEqual(p.plan.creates.map((c) => c.name), ["S Wire Basket - Grey"]);
 });
 
-test("left and right share one new assembly, created once", () => {
+test("a batch with new colours creates no parts", () => {
   const ps = propose([
     { source_type: "door", source_key: "door_left_588mm_color_cashmere_handle_knob_color_gold", in_storefront: true },
     { source_type: "door", source_key: "door_right_588mm_color_cashmere_handle_knob_color_gold", in_storefront: true },
-    { source_type: "door", source_key: "door_left_588mm_color_cashmere_handle_cutout_color_white", in_storefront: true },
+    { source_type: "interior", source_key: "wire_basket_s_color_dark_grey", in_storefront: true },
   ]);
-  assert.deepEqual(batchCreates(ps).map((c) => c.name).sort(), [
-    "M Left/Right Door - Cashmere",
-    "Prepared M Left/Right Door - Cashmere - Gold Knob Handle",
-    "Prepared M Left/Right Door - Cashmere - White Cut out Handle",
-  ]);
-  assert.deepEqual(proposalSummary(ps), { map: 0, variant: 3, storefront_only: 0, open: 0, new_parts: 3 });
+  assert.deepEqual(batchCreates(ps).map((c) => c.name), ["S Wire Basket - Grey"]);
+  assert.deepEqual(proposalSummary(ps), { map: 0, variant: 1, waits: 2, storefront_only: 0, open: 0, new_parts: 1 });
 });
 
 test("storefront only only for a key the storefront dropped that no open order still holds", () => {
@@ -149,17 +156,17 @@ test("storefront only only for a key the storefront dropped that no open order s
   assert.equal(unknown.kind, "open", "without the storefront's list nothing is called dropped");
 });
 
-test("an approval still matches after an earlier batch made the shared assembly", () => {
-  const before = one({ source_type: "door", source_key: "door_right_588mm_color_cashmere_handle_knob_color_gold" });
-  const made = [
-    ...components,
-    C("new1", "M Left/Right Door - Cashmere"),
-    C("new2", "Prepared M Left/Right Door - Cashmere - Gold Knob Handle", "sub_assembly", "inactive"),
-  ];
-  const after = proposeKeyActions({ keys: [{ source_type: "door", source_key: "door_right_588mm_color_cashmere_handle_knob_color_gold", in_storefront: true }], mappings, components: made, edges, storefrontKnown: true, now })[0];
-  assert.equal(after.kind, "map");
-  assert.equal(after.target.id, "new2");
-  assert.equal(proposalFingerprint(after), proposalFingerprint(before));
+test("a colour assembly made by hand is not mapped to either: the key still waits", () => {
+  const made = [...components, C("new2", "Prepared M Left/Right Door - Cashmere - Gold Knob Handle", "sub_assembly")];
+  const p = proposeKeyActions({ keys: [{ source_type: "door", source_key: "door_right_588mm_color_cashmere_handle_knob_color_gold", in_storefront: true }], mappings, components: made, edges, storefrontKnown: true, now })[0];
+  assert.equal(p.kind, "waits");
+});
+
+test("applying never acts on a key that waits, and the page cannot tick one", () => {
+  const handler = read("supabase/functions/portal-api/handlers/key-proposals.ts");
+  assert.match(handler, /p\.kind === "waits"\) \{ res\.status = "skipped"/);
+  const app = read("assets/app.js");
+  assert.match(app, /p\.kind !== "open" && p\.kind !== "waits"/);
 });
 
 test("portal-api serves, applies and shows the impact of the proposals", () => {

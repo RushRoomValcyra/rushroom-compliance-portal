@@ -12039,7 +12039,7 @@
         try { data = await API.post(tok, "proposeKeyActions", { keep: [...keep] }); }
         catch (ex) { setChildren(wrap, el("p", { class: "error", style: "margin:0" }, `Proposed actions: ${ex.message}`)); return; }
         picked.clear();
-        for (const p of data.proposals) if (p.kind !== "open") picked.set(id(p), p);
+        for (const p of data.proposals) if (p.kind !== "open" && p.kind !== "waits") picked.set(id(p), p);
         render();
       }
 
@@ -12073,7 +12073,7 @@
       function variantGroups(list) {
         const byChange = new Map();
         for (const p of list) {
-          const k = p.change.dimension === "colour" ? `In ${p.change.to.replace(/-/g, " ")}` : `In size ${p.change.to.toUpperCase()}`;
+          const k = `In size ${p.change.to.toUpperCase()}`;
           if (!byChange.has(k)) byChange.set(k, []);
           byChange.get(k).push(p);
         }
@@ -12091,7 +12091,7 @@
                 el("span", {}, keep.has(sw.from_id) ? [el("s", {}, sw.from_name), " kept as it is"] : [sw.from_name, " → ", el("strong", {}, sw.to.name || "")]),
               ])))),
           ]);
-          const g = group(`${title}: copy the white or middle-size assembly`, ps, (p) => `${p.reason}${p.plan.creates.length ? ` (${plural(p.plan.creates.length, "new part", "new parts")})` : ""}`);
+          const g = group(`${title}: copy the middle-size assembly`, ps, (p) => `${p.reason}${p.plan.creates.length ? ` (${plural(p.plan.creates.length, "new part", "new parts")})` : ""}`);
           g.append(keepList);
           return g;
         });
@@ -12110,12 +12110,13 @@
         const sm = data.summary;
         const byKind = (k, f = () => true) => ps.filter((p) => p.kind === k && f(p));
         const open = byKind("open");
+        const waits = byKind("waits");
         setChildren(wrap,
           el("div", { style: "display:flex;justify-content:space-between;gap:0.75rem;align-items:center" }, [
             el("div", {}, [
               el("strong", {}, "Proposed actions"),
               el("div", { style: "font-size:0.8125rem;color:var(--muted,#64748b)" },
-                `${plural(ps.length, "unmapped key", "unmapped keys")}: map ${sm.map}, copy in a new colour or size ${sm.variant} (${plural(sm.new_parts, "new part", "new parts")}), storefront only ${sm.storefront_only}, left for you ${sm.open}.`),
+                `${plural(ps.length, "unmapped key", "unmapped keys")}: map ${sm.map}, copy in a new size ${sm.variant} (${plural(sm.new_parts, "new part", "new parts")}), new colour ${sm.waits || 0}, storefront only ${sm.storefront_only}, left for you ${sm.open}.`),
               !data.storefront.ok ? el("div", { style: "font-size:0.75rem;color:#92400e" }, "The storefront's key list could not be read, so no key is proposed storefront only.") : null,
             ]),
             applyBtn,
@@ -12124,6 +12125,10 @@
           group("The assembly already exists: map to it", byKind("map", (p) => !/^Older name/.test(p.reason)), (p) => `→ ${p.target?.name}. ${p.reason}`),
           ...variantGroups(byKind("variant")),
           group("Storefront only: the storefront no longer emits these", byKind("storefront_only")),
+          waits.length ? el("details", { style: "margin-top:0.4rem;font-size:0.8125rem" }, [
+            el("summary", { style: "cursor:pointer" }, [el("strong", {}, "New colours: wait for the colour variant model"), el("span", { class: "muted" }, ` (${waits.length}): nothing is copied. Don't map these by hand`)]),
+            el("ul", { style: "margin:0.3rem 0 0;padding-left:1.4rem" }, waits.map((p) => el("li", {}, [el("code", { style: "font-size:0.75rem" }, p.source_key), el("span", { class: "muted", style: "font-size:0.75rem" }, ` — ${p.reason}`)]))),
+          ]) : null,
           open.length ? el("details", { style: "margin-top:0.4rem;font-size:0.8125rem" }, [
             el("summary", { style: "cursor:pointer" }, [el("strong", {}, "Left for you"), el("span", { class: "muted" }, ` (${open.length}): no rule matches. The table below has the AI's suggestion for each`)]),
             el("ul", { style: "margin:0.3rem 0 0;padding-left:1.4rem" }, open.map((p) => el("li", {}, [el("code", { style: "font-size:0.75rem" }, p.source_key), el("span", { class: "muted", style: "font-size:0.75rem" }, ` — ${p.reason}`)]))),

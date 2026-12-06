@@ -404,6 +404,33 @@ What changed with it in the portal:
 - Known limit: the generic's cost roll-up leaves out its family parts; they are
   costed per order, when the member is picked.
 
+### Variants page, phase A: read only (2026-12-06, no migration)
+
+Product BOM → **Variants**, next to the Studio BOM link. Design: Claude Doc
+"Variants settings in the Gateway: design"
+(https://claude.ai/artifact/N6jcSxhjBgE336YVwuEDVj). Matte 2026-12-06: only
+admins change the register; the page sits under Product BOM; the old Variant
+groups card is read only now and goes when the Families tab covers it; **Make a
+variant creates every colour at once** (the warehouse is not set up yet); phase A
+first.
+
+- `listVariantModel` (portal-api, Rushroom only) returns the register, each
+  family with members, the assemblies that link it and a coverage cell per
+  combination of its attributes, and each generic with its stocked variants.
+  Built by `_shared/variant-model-core.mjs` (pure; `tests/variants-page.test.mjs`).
+- A coverage cell is the member the resolver would pick (`pickMember`), **needed**
+  when a key blocks on it (`missing_variant` for a key a base mapping covers,
+  from the saved catalog and the storefront's keys, storefront-only keys left
+  out), or open when nobody asks for it (not sold yet, or a combination no one
+  sells, like a silver knob).
+- The part panel's Overview shows the part's attributes, its families with each
+  sibling's values, and the generic a stocked variant belongs to
+  (`listComponentVariants` now returns `component`). The old free-text create,
+  join, add and remove controls are gone from the UI; their actions remain in
+  portal-api, unused.
+- Nothing on the page writes. Values, attributes and families are still changed
+  by a migration until phase B.
+
 ## Operations → PIM article lookup (contract v1)
 
 Order Operations' receiving identifies each delivered article by its article number (its `docs/integrations/gateway-article-lookup.md` is the same contract seen from the caller). `lookupArticle` uses the same endpoint, key and boundary as the resolver above: `POST` to `portal-api` with `Authorization: Bearer <key>` checked against `OPERATIONS_PIM_RESOLVER_KEY`; it does not accept a browser session, and it always looks in the seed Rushroom organization.

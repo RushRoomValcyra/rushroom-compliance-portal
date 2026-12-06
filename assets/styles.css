@@ -1527,3 +1527,23 @@ select option { color: #16202e; background: #ffffff; }
 .map-summary { margin-top: 0.7rem; font-size: var(--fs-sm); }
 .map-status { font-size: var(--fs-2xs); padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
 .map-st-compliant { color: #3fb56b; } .map-st-deviation { color: #e0564f; } .map-st-pending { color: var(--muted); } .map-st-not_applicable { color: var(--muted); }
+
+/* The Variants page, phase A (read only): coverage grids, chips, families. */
+.variants-page .var-card { border: 1px solid var(--border, #e2e8f0); border-radius: 8px; padding: 0.85rem 1rem; margin-bottom: 0.85rem; }
+.variants-page .var-card h3 { margin: 0 0 0.6rem; font-size: var(--fs-md); display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.variants-page .var-card h4 { margin: 0 0 0.35rem; font-size: var(--fs-sm); color: var(--muted, #8b93a1); }
+.variants-page .var-cols { display: grid; grid-template-columns: 2fr 1fr; gap: 1rem; }
+@media (max-width: 900px) { .variants-page .var-cols { grid-template-columns: 1fr; } }
+.variants-page .var-list { list-style: none; margin: 0; padding: 0; font-size: var(--fs-sm); }
+.variants-page .var-list li { padding: 0.2rem 0; display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.var-chips { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+.var-chip { display: inline-block; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border, #e2e8f0); font-size: var(--fs-xs); background: var(--bg-soft, #f6f7f9); }
+.var-retired { opacity: 0.55; }
+.var-grid { width: auto; }
+.var-grid th, .var-grid td { white-space: nowrap; }
+.var-cell { font-size: var(--fs-xs); text-align: center; }
+.var-member { background: #2fa56414; font-family: ui-monospace, monospace; }
+.var-needed { background: #e0545418; color: #b42323; font-weight: 600; cursor: help; }
+.var-open { color: var(--muted, #8b93a1); }
+.var-legend { display: inline-block; padding: 1px 8px; border-radius: 4px; margin-right: 0.25rem; }
+.var-badge-needed { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e0545418; color: #b42323; font-size: var(--fs-xs); font-weight: 600; }

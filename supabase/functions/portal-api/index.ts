@@ -4552,13 +4552,15 @@ Deno.serve(async (req) => {
     if (body.include_assembly_tree !== undefined && typeof body.include_assembly_tree !== "boolean") return json({ error: "include_assembly_tree must be a boolean when provided" }, 400);
     // v2 (Order Operations' item 0039): operations on each node, and stocked
     // pre-assemblies kept whole. v3 (its item 0076): v2 plus each BOM entry's
-    // unit cost in cost_currency. v1 is answered exactly as before.
-    if (![1, 2, 3].includes(body.contract_version) || !Array.isArray(body.requirements) || body.requirements.length === 0 || body.requirements.length > PLANNER_RESOLVER_MAX_REQUIREMENTS) {
-      return json({ error: `contract_version 1, 2 or 3 and between 1 and ${PLANNER_RESOLVER_MAX_REQUIREMENTS} requirements are required` }, 400);
+    // unit cost in cost_currency. v4 (0085, docs/PLANNER_MAPPINGS.md
+    // "Variants"): v3 plus base-key mappings, family links picked from the
+    // key's colour and handle, and missing_variant. v1 is answered as before.
+    if (![1, 2, 3, 4].includes(body.contract_version) || !Array.isArray(body.requirements) || body.requirements.length === 0 || body.requirements.length > PLANNER_RESOLVER_MAX_REQUIREMENTS) {
+      return json({ error: `contract_version 1, 2, 3 or 4 and between 1 and ${PLANNER_RESOLVER_MAX_REQUIREMENTS} requirements are required` }, 400);
     }
     const contractVersion = body.contract_version;
-    if (contractVersion === 3 ? !COST_CURRENCIES.includes(body.cost_currency) : body.cost_currency !== undefined) {
-      return json({ error: `contract_version 3 needs cost_currency (${COST_CURRENCIES.join(", ")}); earlier versions take none` }, 400);
+    if (contractVersion >= 3 ? !COST_CURRENCIES.includes(body.cost_currency) : body.cost_currency !== undefined) {
+      return json({ error: `contract_version 3 and 4 need cost_currency (${COST_CURRENCIES.join(", ")}); earlier versions take none` }, 400);
     }
 
     const requirements: Array<{ source_type: string; source_key: string; quantity: number }> = [];
@@ -4586,19 +4588,44 @@ Deno.serve(async (req) => {
     if (!buildable.length) return json({ error: "Every requirement is a storefront-only key; there is nothing to resolve" }, 422);
     requirements.splice(0, requirements.length, ...buildable);
     const [mappingRes, componentRes, edgeRes] = await Promise.all([
-      resolverTdb("planner_mappings").select("id, source_type, source_key, target_component_id, quantity_rule, fixed_quantity, mapping_revision").eq("is_active", true),
-      resolverTdb("bom_components").select("id, part_number, name, type, unit_of_measure, lifecycle_status, is_stocked"),
+      resolverTdb("planner_mappings").select("id, source_type, source_key, match, target_component_id, quantity_rule, fixed_quantity, mapping_revision").eq("is_active", true),
+      resolverTdb("bom_components").select("id, part_number, name, type, unit_of_measure, lifecycle_status, is_stocked, attributes, variant_of_id"),
       // PROP-067/068: In-the-box children come with their parent's order line,
       // never on their own — skipping them keeps that item a leaf, one pick line.
-      resolverTdb("bom_edges").select("parent_id, child_id, quantity, fitting_stage").is("effective_to", null).eq("is_reference", false).order("parent_id").order("child_id"),
+      // A family link (0085) has child_group_id and slot_sources instead of child_id.
+      resolverTdb("bom_edges").select("parent_id, child_id, child_group_id, slot_sources, variant_condition, quantity, fitting_stage").is("effective_to", null).eq("is_reference", false).order("parent_id").order("child_id"),
     ]);
     if (mappingRes.error || componentRes.error || edgeRes.error) return json({ error: "PIM resolver data is unavailable" }, 502);
+    // Plain part-to-part links: what every earlier helper walks.
+    const partEdges = (edgeRes.data || []).filter((edge: any) => edge.child_id);
+    let families: any[] = [];
+    let handleTypes: string[] | undefined;
+    if (contractVersion >= 4) {
+      const [groupRes, memberRes, handleRes] = await Promise.all([
+        resolverTdb("component_variant_groups").select("id, name, attributes"),
+        resolverTdb("component_variant_members").select("group_id, component_id"),
+        resolverTdb("variant_attributes").select("key, variant_attribute_values(value)").eq("key", "handle_type"),
+      ]);
+      if (groupRes.error || memberRes.error || handleRes.error) return json({ error: "PIM variant data is unavailable" }, 502);
+      const componentOf = new Map((componentRes.data || []).map((c: any) => [c.id, c]));
+      families = (groupRes.data || []).map((group: any) => ({
+        id: group.id, name: group.name, attributes: group.attributes || [],
+        // A retired member is never picked: its combination is a missing_variant.
+        members: (memberRes.data || [])
+          .filter((m: any) => m.group_id === group.id)
+          .map((m: any) => componentOf.get(m.component_id))
+          .filter((c: any) => c && !["inactive", "replaced"].includes(c.lifecycle_status))
+          .map((c: any) => ({ component_id: c.id, attributes: c.attributes || {} })),
+      }));
+      const values = (handleRes.data?.[0]?.variant_attribute_values || []).map((v: any) => v.value);
+      if (values.length) handleTypes = values;
+    }
     if ((edgeRes.data || []).length > PLANNER_RESOLVER_MAX_EXPANSIONS) return json({ error: "PIM BOM graph exceeds resolver traversal limit" }, 422);
 
     let preAssemblyIds = new Set<string>();
     const operationsByComponent = new Map<string, unknown[]>();
     if (contractVersion >= 2) {
-      preAssemblyIds = new Set(preAssemblyEligibility({ components: componentRes.data || [], edges: edgeRes.data || [] }).keys());
+      preAssemblyIds = new Set(preAssemblyEligibility({ components: componentRes.data || [], edges: partEdges }).keys());
       const opsRes = await resolverTdb("component_routing_steps")
         .select("id, component_id, step_number, operation_type, stage, instruction_text, variant_condition, drawing_id")
         .is("family_id", null).order("component_id").order("step_number");
@@ -4621,13 +4648,15 @@ Deno.serve(async (req) => {
     const resolution = resolvePlannerGraph({
       requirements, mappings: mappingRes.data || [], components: componentRes.data || [], edges: edgeRes.data || [],
       maxDepth: PLANNER_RESOLVER_MAX_DEPTH, maxExpansions: PLANNER_RESOLVER_MAX_EXPANSIONS,
-      contractVersion, preAssemblyIds, operationsByComponent,
+      contractVersion, preAssemblyIds, operationsByComponent, families, handleTypes,
     });
-    const { assembly_tree, ...response } = resolution;
-    if (contractVersion === 3) {
+    const { assembly_tree, _slot_edges, ...response } = resolution as any;
+    if (contractVersion >= 3) {
       // Unit cost per entry, as the BOM cost view computes it, at today's rates.
+      // v4: the members picked for family links count as the links they stood for.
       const today = new Date().toISOString().slice(0, 10);
-      const costed = componentsBelow(response.bom_entries, edgeRes.data || []);
+      const costEdges = [...partEdges, ...(_slot_edges || [])];
+      const costed = componentsBelow(response.bom_entries, costEdges);
       const [costRes, rateRes] = await Promise.all([
         costed.length
           ? resolverTdb("component_costs").select("component_id, kind, unit_cost, unit_currency, transport_pct, customs_pct").in("component_id", costed)
@@ -4636,7 +4665,7 @@ Deno.serve(async (req) => {
       ]);
       if (costRes.error || rateRes.error) return json({ error: "PIM cost data is unavailable" }, 502);
       const unitCosts = bomEntryUnitCosts({
-        entries: response.bom_entries, edges: edgeRes.data || [], costs: costRes.data || [],
+        entries: response.bom_entries, edges: costEdges, costs: costRes.data || [],
         rates: latestRates(rateRes.data || [], today), currency: body.cost_currency, maxDepth: PLANNER_RESOLVER_MAX_DEPTH,
       });
       response.bom_entries = response.bom_entries.map((entry: any) => ({ ...entry, unit_cost: unitCosts.get(entry.pim_component_id) ?? null }));
@@ -7192,7 +7221,7 @@ Deno.serve(async (req) => {
     if (storefrontOnly && (!reason || reason.length > STOREFRONT_REASON_MAX)) return json({ error: `Say why the key is storefront only (1 to ${STOREFRONT_REASON_MAX} characters)` }, 400);
     if (storefrontOnly) {
       const { data: active, error: activeErr } = await tdb("planner_mappings")
-        .select("target_component_id").eq("source_type", sourceType).eq("source_key", sourceKey).eq("is_active", true).maybeSingle();
+        .select("target_component_id").eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact").eq("is_active", true).maybeSingle();
       if (activeErr) return json({ error: activeErr.message }, 400);
       if (active) {
         const holder = await plannerTarget(active.target_component_id);
@@ -7260,7 +7289,7 @@ Deno.serve(async (req) => {
       return json({ error: "A valid source_type and source_key are required" }, 400);
     }
     const { data: activeMapping, error: mappingError } = await tdb("planner_mappings")
-      .select("id").eq("source_type", sourceType).eq("source_key", sourceKey).eq("is_active", true).maybeSingle();
+      .select("id").eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact").eq("is_active", true).maybeSingle();
     if (mappingError) return json({ error: mappingError.message }, 400);
     if (activeMapping) return json({ error: "Deactivate the active mapping before removing this planner key" }, 409);
     const { error } = await tdb("planner_catalog_entries")
@@ -7336,7 +7365,7 @@ Deno.serve(async (req) => {
       // rather than letting a constraint violation surface a cryptic DB error.
       const { data: existingActive } = await tdb("planner_mappings")
         .select("id, target_component_id")
-        .eq("source_type", sourceType).eq("source_key", sourceKey).eq("is_active", true)
+        .eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact").eq("is_active", true)
         .maybeSingle();
       if (existingActive) {
         // Reached from both the gap-check modal and the component panel, so name the holder rather than a dialog.
@@ -7353,7 +7382,7 @@ Deno.serve(async (req) => {
     // never collides with the unique index on (source_type, source_key, revision).
     const { data: maxRevRow } = await tdb("planner_mappings")
       .select("mapping_revision")
-      .eq("source_type", sourceType).eq("source_key", sourceKey)
+      .eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact")
       .order("mapping_revision", { ascending: false }).limit(1).maybeSingle();
     const nextRevision = prior
       ? Number(prior.mapping_revision) + 1
@@ -7546,11 +7575,11 @@ Deno.serve(async (req) => {
     const mappingId = String(body.mapping_id ?? "");
     if (!mappingId) return json({ error: "mapping_id required" }, 400);
     const { data: mapping, error: fetchErr } = await tdb("planner_mappings")
-      .select("id, source_type, source_key, is_active").eq("id", mappingId).maybeSingle();
+      .select("id, source_type, source_key, match, is_active").eq("id", mappingId).maybeSingle();
     if (fetchErr || !mapping) return json({ error: "Mapping not found" }, 404);
     if (mapping.is_active) return json({ error: "Already active" }, 400);
     const { data: conflict } = await tdb("planner_mappings")
-      .select("id").eq("source_type", mapping.source_type).eq("source_key", mapping.source_key).eq("is_active", true).maybeSingle();
+      .select("id").eq("source_type", mapping.source_type).eq("source_key", mapping.source_key).eq("match", mapping.match ?? "exact").eq("is_active", true).maybeSingle();
     if (conflict) return json({ error: "An active mapping already exists for this key. Deactivate it first." }, 409);
     const { error } = await tdb("planner_mappings")
       .update({ is_active: true, deactivated_at: null, deactivated_by: null }).eq("id", mappingId);

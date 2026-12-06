@@ -82,12 +82,12 @@ test("v3 walks the graph exactly as v2 and answers as v3", () => {
   assert.deepEqual({ ...v3, contract_version: 2 }, v2);
 });
 
-test("the resolver action takes cost_currency with v3 only and puts a unit_cost on every v3 entry", () => {
+test("the resolver action takes cost_currency with v3 and v4 only and puts a unit_cost on every entry", () => {
   const api = read("supabase/functions/portal-api/index.ts");
-  assert.ok(api.includes("![1, 2, 3].includes(body.contract_version)"), "resolver must accept contract_version 1, 2 and 3");
-  assert.ok(api.includes("contractVersion === 3 ? !COST_CURRENCIES.includes(body.cost_currency) : body.cost_currency !== undefined"),
-    "v3 needs a known cost_currency and earlier versions refuse one");
-  const v3 = api.slice(api.indexOf("if (contractVersion === 3) {\n      // Unit cost per entry"), api.indexOf("resolved_at: resolution.status"));
+  assert.ok(api.includes("![1, 2, 3, 4].includes(body.contract_version)"), "resolver must accept contract_version 1 to 4");
+  assert.ok(api.includes("contractVersion >= 3 ? !COST_CURRENCIES.includes(body.cost_currency) : body.cost_currency !== undefined"),
+    "v3 and v4 need a known cost_currency and earlier versions refuse one");
+  const v3 = api.slice(api.indexOf("if (contractVersion >= 3) {\n      // Unit cost per entry"), api.indexOf("resolved_at: resolution.status"));
   for (const fragment of ['resolverTdb("component_costs")', '.in("component_id", costed)', 'resolverTdb("currency_rates")', "latestRates(", "bomEntryUnitCosts(", "unit_cost: unitCosts.get(entry.pim_component_id) ?? null"]) {
     assert.ok(v3.includes(fragment), `v3 costs lack ${fragment}`);
   }

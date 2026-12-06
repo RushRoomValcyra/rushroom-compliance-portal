@@ -126,6 +126,11 @@ BOM change log (0084, one new table; docs/BOM_IMPACT.md "Orders after a change")
         only by AFTER triggers on bom_edges, bom_components, component_routing_steps, planner_mappings and
         storefront_only; listBomChanges (service key) gives Order Operations the rows after a cursor with each
         part's ancestors, and it flags and re-resolves the open lines they touch (its item 0089)
+Colour variants (0085, two new tables; docs/PLANNER_MAPPINGS.md "Contract v4"): variant_attributes,
+        variant_attribute_values (the register, never renamed); bom_components.attributes (read the colour
+        here, never from the name) and variant_of_id (a stocked variant); component_variant_groups.attributes;
+        bom_edges.child_group_id + slot_sources (a family link, child_id null); planner_mappings.match
+        exact | base (exact wins). Resolver contract v4 picks the member and blocks with missing_variant
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a

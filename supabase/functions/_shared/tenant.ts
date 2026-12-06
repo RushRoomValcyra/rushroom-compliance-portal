@@ -21,6 +21,8 @@ export const membershipRoleFor = (assigned: string) => MEMBERSHIP_ROLE[assigned]
 export const TENANT_TABLES = new Set([
   // PROP-038: part categories (migration 0027)
   "part_categories",
+  // Colour variant model (migration 0085): the attribute register
+  "variant_attributes", "variant_attribute_values",
   // PROP-040: promoted custom spec fields (migration 0028)
   "custom_spec_fields",
   "steps", "documents", "document_versions", "uploads", "standards", "standard_versions",

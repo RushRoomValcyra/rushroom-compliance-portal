@@ -12022,9 +12022,199 @@
       createOnlyBtn.onclick = () => doCreate(false);
     }
 
+    // Proposed actions (docs/PLANNER_MAPPINGS.md, Matte 2026-12-06): for every unmapped key the
+    // rules in _shared/key-proposal-core.mjs propose map / copy in the new colour or size /
+    // storefront only, and a person approves. Open keys stay in the table below, where the AI
+    // suggests a match. Nothing is saved before the impact on open orders has been shown.
+    function proposedActionsSection(tok, onApplied) {
+      const wrap = el("section", { style: "margin-bottom:1rem;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:8px;padding:0.6rem 0.75rem" },
+        el("div", { class: "loading", style: "font-size:0.8125rem" }, "Working out what to do with each unmapped key…"));
+      const keep = new Set();
+      const picked = new Map();   // "type:key" → proposal
+      let data = null;
+      const id = (p) => `${p.source_type}:${p.source_key}`;
+      const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+      async function load() {
+        try { data = await API.post(tok, "proposeKeyActions", { keep: [...keep] }); }
+        catch (ex) { setChildren(wrap, el("p", { class: "error", style: "margin:0" }, `Proposed actions: ${ex.message}`)); return; }
+        picked.clear();
+        for (const p of data.proposals) if (p.kind !== "open") picked.set(id(p), p);
+        render();
+      }
+
+      function row(p, extra) {
+        const box = el("input", { type: "checkbox", checked: picked.has(id(p)),
+          onchange: (ev) => { if (ev.currentTarget.checked) picked.set(id(p), p); else picked.delete(id(p)); paintApply(); } });
+        return el("li", { style: "margin:0.2rem 0;list-style:none" }, [
+          el("label", { style: "display:flex;gap:0.4rem;align-items:flex-start;cursor:pointer" }, [
+            box,
+            el("span", {}, [
+              el("code", { style: "font-size:0.75rem;word-break:break-all" }, p.source_key),
+              p.last_seen_in_orders_at ? el("span", { style: "margin-left:0.35rem;font-size:0.6875rem;font-weight:700;padding:1px 5px;border-radius:4px;background:#fee2e2;color:#991b1b" }, `in an order ${String(p.last_seen_in_orders_at).slice(0, 10)}`) : null,
+              el("div", { style: "font-size:0.75rem;color:var(--muted,#64748b)" }, extra || p.reason),
+            ]),
+          ]),
+        ]);
+      }
+
+      function group(title, list, extraFor) {
+        if (!list.length) return null;
+        const all = el("input", { type: "checkbox", checked: list.every((p) => picked.has(id(p))),
+          onclick: (ev) => ev.stopPropagation(),
+          onchange: (ev) => { for (const p of list) ev.currentTarget.checked ? picked.set(id(p), p) : picked.delete(id(p)); render(); } });
+        return el("details", { style: "margin-top:0.4rem;font-size:0.8125rem" }, [
+          el("summary", { style: "cursor:pointer;display:flex;gap:0.4rem;align-items:center" }, [all, el("strong", {}, title), el("span", { class: "muted" }, `(${list.length})`)]),
+          el("ul", { style: "margin:0.3rem 0 0;padding-left:1.4rem" }, list.map((p) => row(p, extraFor && extraFor(p)))),
+        ]);
+      }
+
+      // A new colour or size: what is created and which parts below are swapped, with "keep as it is".
+      function variantGroups(list) {
+        const byChange = new Map();
+        for (const p of list) {
+          const k = p.change.dimension === "colour" ? `In ${p.change.to.replace(/-/g, " ")}` : `In size ${p.change.to.toUpperCase()}`;
+          if (!byChange.has(k)) byChange.set(k, []);
+          byChange.get(k).push(p);
+        }
+        return [...byChange.entries()].map(([title, ps]) => {
+          const swaps = new Map();
+          for (const p of ps) for (const sw of p.plan.swaps) if (!swaps.has(sw.from_id)) swaps.set(sw.from_id, sw);
+          const parts = new Set();
+          for (const p of ps) for (const c of p.plan.creates) parts.add(c.name);
+          const keepList = el("details", { style: "margin:0.3rem 0 0 1.4rem" }, [
+            el("summary", { style: "cursor:pointer;font-size:0.75rem" }, `${plural(parts.size, "new part", "new parts")}, made by copying and renaming. Untick a part to keep using it as it is`),
+            el("ul", { style: "margin:0.2rem 0 0;padding-left:1rem;font-size:0.75rem" }, [...swaps.values()].filter((sw) => sw.to.name || keep.has(sw.from_id)).map((sw) =>
+              el("li", { style: "list-style:none" }, el("label", { style: "display:flex;gap:0.35rem;cursor:pointer" }, [
+                el("input", { type: "checkbox", checked: !keep.has(sw.from_id),
+                  onchange: (ev) => { if (ev.currentTarget.checked) keep.delete(sw.from_id); else keep.add(sw.from_id); setChildren(wrap, el("div", { class: "loading" }, "Working it out again…")); load(); } }),
+                el("span", {}, keep.has(sw.from_id) ? [el("s", {}, sw.from_name), " kept as it is"] : [sw.from_name, " → ", el("strong", {}, sw.to.name || "")]),
+              ])))),
+          ]);
+          const g = group(`${title}: copy the white or middle-size assembly`, ps, (p) => `${p.reason}${p.plan.creates.length ? ` (${plural(p.plan.creates.length, "new part", "new parts")})` : ""}`);
+          g.append(keepList);
+          return g;
+        });
+      }
+
+      const applyBtn = el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => confirmAndApply() }, "Apply");
+      function paintApply() {
+        const n = picked.size;
+        applyBtn.disabled = !n;
+        applyBtn.textContent = n ? `Apply ${plural(n, "key", "keys")}…` : "Apply";
+      }
+
+      function render() {
+        const ps = data.proposals;
+        if (!ps.length) { setChildren(wrap, el("p", { style: "margin:0;font-size:0.8125rem;color:#15803d" }, "✓ Every key the storefront and the orders use is mapped or marked storefront only.")); return; }
+        const sm = data.summary;
+        const byKind = (k, f = () => true) => ps.filter((p) => p.kind === k && f(p));
+        const open = byKind("open");
+        setChildren(wrap,
+          el("div", { style: "display:flex;justify-content:space-between;gap:0.75rem;align-items:center" }, [
+            el("div", {}, [
+              el("strong", {}, "Proposed actions"),
+              el("div", { style: "font-size:0.8125rem;color:var(--muted,#64748b)" },
+                `${plural(ps.length, "unmapped key", "unmapped keys")}: map ${sm.map}, copy in a new colour or size ${sm.variant} (${plural(sm.new_parts, "new part", "new parts")}), storefront only ${sm.storefront_only}, left for you ${sm.open}.`),
+              !data.storefront.ok ? el("div", { style: "font-size:0.75rem;color:#92400e" }, "The storefront's key list could not be read, so no key is proposed storefront only.") : null,
+            ]),
+            applyBtn,
+          ]),
+          group("Older names: map to what the current name maps to", byKind("map", (p) => /^Older name/.test(p.reason)), (p) => `→ ${p.target?.name}. ${p.reason}`),
+          group("The assembly already exists: map to it", byKind("map", (p) => !/^Older name/.test(p.reason)), (p) => `→ ${p.target?.name}. ${p.reason}`),
+          ...variantGroups(byKind("variant")),
+          group("Storefront only: the storefront no longer emits these", byKind("storefront_only")),
+          open.length ? el("details", { style: "margin-top:0.4rem;font-size:0.8125rem" }, [
+            el("summary", { style: "cursor:pointer" }, [el("strong", {}, "Left for you"), el("span", { class: "muted" }, ` (${open.length}): no rule matches. The table below has the AI's suggestion for each`)]),
+            el("ul", { style: "margin:0.3rem 0 0;padding-left:1.4rem" }, open.map((p) => el("li", {}, [el("code", { style: "font-size:0.75rem" }, p.source_key), el("span", { class: "muted", style: "font-size:0.75rem" }, ` — ${p.reason}`)]))),
+          ]) : null,
+        );
+        paintApply();
+      }
+
+      // The impact, end to end, before anything is saved: the open order lines that hold the
+      // keys, and the parts that will be created (they need a supplier and a cost).
+      async function confirmAndApply() {
+        const items = [...picked.values()];
+        const created = new Set();
+        for (const p of items) if (p.kind === "variant") for (const c of p.plan.creates) created.add(c.name);
+        const mapped = items.filter((p) => p.kind !== "storefront_only").length;
+        const marked = items.length - mapped;
+        const ok = await new Promise((resolve) => {
+          const slot = el("div", { class: "loading", style: "font-size:0.8125rem;margin-top:0.5rem" }, "Checking open orders…");
+          let done = false;
+          const box = el("div", {}, [
+            el("p", { style: "margin:0;font-size:0.875rem;font-weight:600;color:#2fa564" }, `${plural(mapped, "key starts", "keys start")} building parts${marked ? `; ${plural(marked, "key is", "keys are")} left out of the BOM` : ""}.`),
+            created.size ? el("details", { style: "margin-top:0.4rem;font-size:0.8125rem" }, [
+              el("summary", { style: "cursor:pointer" }, `${plural(created.size, "new part is", "new parts are")} created active. Each needs a supplier and a cost`),
+              el("ul", { style: "margin:0.2rem 0 0;padding-left:1.1rem;max-height:20vh;overflow-y:auto" }, [...created].sort().map((n) => el("li", {}, n))),
+            ]) : null,
+            slot,
+            el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem;margin-top:1rem" }, [
+              el("button", { class: "btn btn-sm", type: "button", onclick: () => finish(false) }, "Cancel"),
+              el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => finish(true) }, `Apply ${plural(items.length, "key", "keys")}`),
+            ]),
+          ]);
+          const close = openModal("Impact, end to end", box);
+          function finish(v) { if (done) return; done = true; close(); resolve(v); }
+          API.post(tok, "previewKeyImpact", { keys: items.map((p) => ({ source_type: p.source_type, source_key: p.source_key })) })
+            .then((r) => {
+              const o = r.orders || {};
+              slot.className = "";
+              if (o.status !== "ok") { setChildren(slot, el("div", { style: "color:#b45309" }, o.status === "not_connected" ? "Open orders: not checked, Order Operations is not connected yet." : `Open orders: could not be checked (${o.error || "no answer"}).`)); return; }
+              const lines = o.lines || [];
+              const numbers = [...new Set(lines.map((l) => l.order_number))];
+              setChildren(slot,
+                el("div", { style: "font-size:0.8125rem;font-weight:600" }, lines.length
+                  ? `Open orders: ${plural(lines.length, "line", "lines")} in ${plural(numbers.length, "order", "orders")} hold one of these keys`
+                  : `Open orders: none of ${o.open_lines} open lines hold these keys`),
+                lines.length ? el("div", { style: "font-size:0.75rem;margin-top:0.2rem" }, numbers.join(", ")) : null,
+                lines.length ? el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin-top:0.2rem" }, ORDERS_AFTER) : null,
+              );
+            })
+            .catch((ex) => { slot.className = ""; setChildren(slot, el("div", { style: "color:#e05454" }, `Impact could not be checked: ${ex.message}`)); });
+        });
+        if (!ok) return;
+
+        // In turns of 40, the left and right keys of a door next to each other.
+        const pair = (k) => k.replace(/(^|_)(left|right)(_|$)/, "$1$3");
+        items.sort((a, b) => pair(a.source_key).localeCompare(pair(b.source_key)) || a.source_key.localeCompare(b.source_key));
+        const results = [], made = [];
+        for (let i = 0; i < items.length; i += 40) {
+          applyBtn.disabled = true;
+          applyBtn.textContent = `Applying ${Math.min(i + 40, items.length)} of ${items.length}…`;
+          try {
+            const r = await API.post(tok, "applyKeyProposals", { keep: [...keep], items: items.slice(i, i + 40).map((p) => ({ source_type: p.source_type, source_key: p.source_key, fingerprint: p.fingerprint })) });
+            results.push(...(r.results || []));
+            made.push(...(r.created || []));
+          } catch (ex) {
+            results.push(...items.slice(i, i + 40).map((p) => ({ source_key: p.source_key, status: "failed", reason: ex.message })));
+          }
+        }
+        const count = (s) => results.filter((r) => r.status === s).length;
+        const bad = results.filter((r) => r.status === "failed" || r.status === "skipped");
+        setChildren(wrap,
+          el("p", { style: "margin:0;font-size:0.875rem;font-weight:600;color:#15803d" },
+            `Mapped ${count("mapped")}, storefront only ${count("storefront_only")}${bad.length ? `, not done ${bad.length}` : ""}. ${plural(made.length, "new part", "new parts")} created.`),
+          made.length ? el("details", { open: true, style: "margin-top:0.4rem;font-size:0.8125rem" }, [
+            el("summary", { style: "cursor:pointer" }, "New parts: each needs a supplier and a cost"),
+            el("ul", { style: "margin:0.2rem 0 0;padding-left:1.1rem;max-height:25vh;overflow-y:auto" }, made.map((c) => el("li", {}, `${c.name} · ${c.part_number} (copied from ${c.from_name})`))),
+          ]) : null,
+          bad.length ? el("details", { open: true, style: "margin-top:0.4rem;font-size:0.8125rem" }, [
+            el("summary", { style: "cursor:pointer;color:#b45309" }, "Not done"),
+            el("ul", { style: "margin:0.2rem 0 0;padding-left:1.1rem" }, bad.map((r) => el("li", {}, [el("code", { style: "font-size:0.75rem" }, r.source_key), ` — ${r.reason}`]))),
+          ]) : null,
+          el("button", { class: "btn btn-sm", type: "button", style: "margin-top:0.5rem", onclick: onApplied }, "Check again"),
+        );
+      }
+
+      load();
+      return wrap;
+    }
+
     async function bomGapCheckModal(tok, onMappingAdded) {
       const body = el("div", { class: "loading" }, "Checking BOM gaps…");
-      openModal("BOM Mapping Check", body);
+      const closeAll = openModal("BOM Mapping Check", body);
 
       let result;
       try { result = await API.post(tok, "checkPlannerBomGaps", {}); }
@@ -12353,6 +12543,7 @@
       body.replaceChildren(
         sourceNote,
         summaryEl,
+        proposedActionsSection(tok, () => { closeAll(); onMappingAdded && onMappingAdded(); bomGapCheckModal(tok, onMappingAdded); }),
         ...(grouped.no_mapping && grouped.no_mapping.length > 0 ? [progressBar] : []),
         ...sections,
         ...(gaps.length === 0 ? [el("p", { class: "muted", style: "font-size:0.8125rem;margin:0" }, `${ok_count} of ${total} keys have active, valid mappings.`)] : []),

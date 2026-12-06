@@ -89,6 +89,7 @@ import {
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-component.ts";
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
+import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
@@ -4780,6 +4781,20 @@ Deno.serve(async (req) => {
     return json(bomChangesAnswer(rows || [], edges, parsed.afterId));
   }
 
+  // What the rules propose for every unmapped storefront key, for a nightly
+  // agent (docs/PLANNER_MAPPINGS.md, "Proposed actions"). Read only: a person
+  // approves in the BOM Mapping Check.
+  if (action === "listKeyProposals") {
+    const refusal = operationsServiceRefusal(req, "Key proposals are not configured");
+    if (refusal) return refusal;
+    try {
+      const { proposals, new_parts, summary, storefront } = await listProposals(makeTdb(RUSHROOM_ORG_ID), fetchStorefrontKeys);
+      return json({ proposals, new_parts, summary, storefront });
+    } catch (e: any) {
+      return json({ error: "Key proposals are unavailable" }, 502);
+    }
+  }
+
   // --- Operations → PIM pre-assemblies (service authentication only) ------
   // Order Operations builds components ahead of orders (its item 0018): it
   // lists what is eligible here (fitted at Hub, or marked by hand), and asks
@@ -8457,6 +8472,15 @@ Deno.serve(async (req) => {
   // --- BOM: the end-to-end impact of a change, keys and orders — role-checked inside --
   if (IMPACT_ACTIONS.has(action)) {
     return await handleImpactAction(action, body, { role, tdb });
+  }
+
+  // --- BOM: proposed actions for unmapped storefront keys — role-checked inside --
+  if (KEY_PROPOSAL_ACTIONS.has(action)) {
+    const { data: who } = session.uid ? await db.from("users").select("name").eq("id", session.uid).maybeSingle() : { data: null };
+    return await handleKeyProposalAction(action, body, {
+      role, tdb, uid: (session.uid as string) || null, email: session.email ?? null, userName: (who as any)?.name ?? null,
+      fetchStorefrontKeys, cloneComponentRow,
+    });
   }
 
   // --- BOM: consistency — keys against their family, identical assemblies, renames (docs/BOM_CONSISTENCY.md) --

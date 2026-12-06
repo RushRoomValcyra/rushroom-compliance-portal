@@ -1793,3 +1793,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/migrations/0084_bom_change_log.sql`, `_shared/bom-change-log-core.mjs` (new), `_shared/bom-impact-core.mjs`, `_shared/bom-consistency-core.mjs`, `_shared/tenant.ts`, `portal-api/index.ts`, `portal-api/handlers/bom-impact.ts`, `portal-api/handlers/bom-consistency.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/BOM_IMPACT.md`, `docs/BOM_CONSISTENCY.md`, `docs/DRAWING_CONTROLS.md` (line anchors), tests.
 
 ---
+
+## 2026-12-06 — Unmapped keys get a proposal each; a person approves
+
+**Context:** Matte, 2026-12-06: "why should I sort this? … why cannot the database + AI suggest what to do?" 244 storefront keys were unmapped: older spellings, new colours (Cashmere, Chinchilla Grey), an S wire basket, and keys the storefront dropped.
+
+**Decision:** Rules, not the AI, propose for the cases a rule can decide: an older key name maps where its current name maps; a key that differs from a mapped one only in panel colour or size gets a copy of that assembly, with every part named after the colour or size copied and renamed down the tree; a key the storefront dropped and no order held for 30 days is storefront only. The AI stays for the rest. Nothing is applied without a person ticking it, after the impact on open orders is shown, and each approval carries a fingerprint of what was shown.
+
+**Consequences:** No migration. New parts are created active, so the resolver uses them at once; they have no supplier or cost until someone adds them, and the result lists them. A part's colour is read from its name, so a part named without its colour is shared by the copy (the white cut-out handle on a Cashmere door is right; a white part not named "White" would be wrong). The nightly agent may list but not apply.
+
+**Files changed:** `supabase/functions/_shared/key-proposal-core.mjs` (new), `supabase/functions/portal-api/handlers/key-proposals.ts` (new), `portal-api/handlers/bom-impact.ts`, `portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/key-proposals.test.mjs` (new), pins in `tests/drawing-progress.test.mjs`, `tests/planner-resolver.test.mjs`.
+
+---

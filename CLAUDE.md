@@ -126,6 +126,11 @@ BOM change log (0084, one new table; docs/BOM_IMPACT.md "Orders after a change")
         only by AFTER triggers on bom_edges, bom_components, component_routing_steps, planner_mappings and
         storefront_only; listBomChanges (service key) gives Order Operations the rows after a cursor with each
         part's ancestors, and it flags and re-resolves the open lines they touch (its item 0089)
+Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
+        _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
+        new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
+        person). proposeKeyActions / applyKeyProposals (fingerprint per item) in portal-api; listKeyProposals (service key)
+        for a nightly agent, read only. tests/key-proposals.test.mjs
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
@@ -149,6 +154,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=511 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; drawing-spec-core.mjs ?v=510, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=512 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; drawing-spec-core.mjs ?v=510, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

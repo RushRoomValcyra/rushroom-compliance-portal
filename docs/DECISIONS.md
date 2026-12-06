@@ -1817,3 +1817,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/functions/_shared/key-proposal-core.mjs`, `supabase/functions/portal-api/handlers/key-proposals.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/key-proposals.test.mjs`, pin in `tests/drawing-progress.test.mjs`.
 
 ---
+
+## 2026-12-06 — Colour variant model, phase 1: register, families, family links, resolver v4
+
+**Context:** Matte approved the design "BOM colour variant model" (https://claude.ai/artifact/TmN1HHPtKyxawiFTDwfaeF) and marked the colour sheet (https://claude.ai/artifact/Sg2T9wN89TrgPwNHGzYNhb) the same day. His decisions: S, M and L stay separate assemblies; a cutout door and a flat door are different articles; stocked per colour for now are side panels, LED shelves, loose shelves, fixed shelves, doors and drawers; RR- numbers stay random; one drawing per geometry; Silver, not Grey, in names. At 16:05: flat doors are needed for every other handle.
+
+**Decision:** Migration 0085 adds an attribute register, attributes on every part, families with attributes, family links whose slots take their value from the key, a fixed value, a rule or the parent, base-key mappings (exact wins) and stocked variants. Resolver contract v4 reads them and holds an unbuildable combination as `missing_variant`. Additive only: no link, mapping or assembly changes, and v1–v3 answer as before. The change log (0084) also logs family links, membership and attribute changes, after the seed so the seed flags no order.
+
+**Consequences:** White resolves as before until phase 2 converts it behind a parity check (renames to Silver, flat door articles per colour, the "No handle" door assemblies kept). Until the flat doors exist, a knob or bar door in a family link gives `missing_variant`. Order Operations may ask v4 when it is ready (phase 3); it gets nothing new until phase 2 creates families.
+
+**Files changed:** `supabase/migrations/0085_colour_variant_model.sql` (new), `_shared/variant-core.mjs` (new), `_shared/planner-resolver-core.mjs`, `_shared/tenant.ts`, `portal-api/index.ts`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/variant-model.test.mjs` (new), pins in `tests/planner-resolver.test.mjs`, `tests/bom-entry-costs.test.mjs`, `tests/bom-structure-rules.test.mjs`.
+
+---

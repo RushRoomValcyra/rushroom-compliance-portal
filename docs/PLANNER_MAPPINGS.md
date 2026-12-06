@@ -283,6 +283,87 @@ and keep it as it was when the BOM was resolved:
 Code: `_shared/bom-entry-costs-core.mjs`, called from `resolvePlannerBom` in
 `portal-api` for v3 only. Tests: `tests/bom-entry-costs.test.mjs`.
 
+### Contract v4: colour variants (2026-12-06, migration 0085)
+
+Decided by Matte 2026-12-06 (Claude Doc "BOM colour variant model",
+https://claude.ai/artifact/TmN1HHPtKyxawiFTDwfaeF). Colour stops being copied
+into assemblies: an article number exists for each thing we buy or hold on a
+shelf, and an assembly links to a **family** of parts. v4 is v3 (same
+`cost_currency`) plus the variant model below. v1–v3 answer exactly as before:
+they never read a base mapping or a family link, and a test proves v4 equals v3
+for a BOM without variants.
+
+**The register** (`variant_attributes`, `variant_attribute_values`): the
+attributes a part can carry and their values. A key or value is never renamed
+(trigger); a value is retired and a new one added instead.
+
+| attribute | values |
+|---|---|
+| `panel_colour` | white, cashmere, chinchilla_grey |
+| `handle_colour` | silver, white, black, gold |
+| `grip_colour` | silver, white |
+| `back_panel_colour` | light_grey |
+| `wire_colour` | dark_grey |
+| `hardware_finish` | silver, aluminium, white, opal, polished_steel |
+| `handle_type` | cutout, knob, bar, none |
+| `door_type` | cutout, flat |
+
+**Each part's attributes** (`bom_components.attributes`, e.g.
+`{"panel_colour": "white", "door_type": "cutout"}`), checked against the
+register. 0085 gives the 86 parts on the colour sheet Matte marked on
+2026-12-06 their values (https://claude.ai/artifact/Sg2T9wN89TrgPwNHGzYNhb).
+Code reads the colour from here, never from the name.
+
+**Families** (`component_variant_groups.attributes`): what a family varies by.
+Each member's `variant_value` is set by trigger to the code of its attributes
+(`door_type=cutout;panel_colour=white`), so two members never share one.
+
+**Family links** (`bom_edges.child_group_id` + `slot_sources`, `child_id` null):
+each family attribute takes its value from one source.
+
+| source | meaning |
+|---|---|
+| `{"key": "color"}` | the key's colour token (`handle_type`, `handle_color` likewise) |
+| `{"fixed": "polished_steel"}` | always this value |
+| `{"rule": "door_type_from_handle"}` | cutout handle → cutout door; knob, bar or none → flat door |
+| `{"rule": "grip_from_handle"}` | the drawer grip follows a cutout handle's colour, else silver |
+| `{"parent": "panel_colour"}` | the value resolved above this link |
+
+A link's `variant_condition` (`{"handle_type": "none"}` or a list) is now
+honoured in v4, against the key's tokens and the values above.
+
+**Base mappings** (`planner_mappings.match = 'base'`): the key without its
+colour and handle tokens (`door_l_left_397mm` for
+`door_l_left_397mm_color_cashmere_handle_knob_color_gold`). An exact mapping
+always wins. Storefront only (0082) concerns exact keys only.
+
+**Stocked variants** (`bom_components.variant_of_id`): an assembly built ahead
+in one combination points at its generic assembly. When the generic resolves to
+exactly that combination and the variant is a stocked pre-assembly, it is taken
+from the shelf as one line (`variant_of`, `attributes`, `variant_code` on the
+node).
+
+**What v4 adds to the answer:**
+
+- every `mapping_evidence.records` row and tree entry has `match`
+  (`exact` | `base`); tree entries carry `key_attributes`;
+- a node picked from a family has `family` and `attributes`; an assembly has
+  the `attributes` and `variant_code` resolved below it;
+- a combination no member holds blocks the key with reason
+  **`missing_variant`**, `family_id`, `family_name`, `attributes` (and
+  `missing_attributes` when a source gave nothing). It is held like a missing
+  mapping: the rest of the order resolves (`partially_resolved`), and the key
+  adds nothing to the pick list. A retired member is never picked.
+- `unit_cost` rolls up through the members picked.
+
+Known limits, for phase 2 and 3: a Kit holding a family link is one pick line
+by part number, so it must be materialised or kept per colour; Order Operations
+matches change-log rows on exact keys only until it learns base mappings;
+a stocked variant nested inside another dry walk is not substituted.
+
+Code: `_shared/variant-core.mjs` (key parser, slot rules, codes),
+`_shared/planner-resolver-core.mjs`. Tests: `tests/variant-model.test.mjs`.
+
 ## Operations → PIM article lookup (contract v1)
 
 Order Operations' receiving identifies each delivered article by its article number (its `docs/integrations/gateway-article-lookup.md` is the same contract seen from the caller). `lookupArticle` uses the same endpoint, key and boundary as the resolver above: `POST` to `portal-api` with `Authorization: Bearer <key>` checked against `OPERATIONS_PIM_RESOLVER_KEY`; it does not accept a browser session, and it always looks in the seed Rushroom organization.

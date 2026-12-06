@@ -62,20 +62,25 @@ ALTER TABLE variant_attribute_values ENABLE ROW LEVEL SECURITY;
 CREATE POLICY deny_all ON variant_attribute_values FOR ALL USING (false);
 
 -- A key or value travels into parts, links, keys and orders: never renamed.
-CREATE OR REPLACE FUNCTION fn_variant_register_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Two functions: PL/pgSQL resolves NEW.key even where the other table's branch is not taken.
+CREATE OR REPLACE FUNCTION fn_variant_attribute_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF TG_TABLE_NAME = 'variant_attributes' AND NEW.key IS DISTINCT FROM OLD.key THEN
+  IF NEW.key IS DISTINCT FROM OLD.key THEN
     RAISE EXCEPTION 'variant_register: the attribute % is never renamed; add a new one', OLD.key USING ERRCODE = '23514';
   END IF;
-  IF TG_TABLE_NAME = 'variant_attribute_values' AND (NEW.value IS DISTINCT FROM OLD.value OR NEW.attribute_id IS DISTINCT FROM OLD.attribute_id) THEN
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION fn_variant_value_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.value IS DISTINCT FROM OLD.value OR NEW.attribute_id IS DISTINCT FROM OLD.attribute_id THEN
     RAISE EXCEPTION 'variant_register: the value % is never renamed or moved; retire it and add a new one', OLD.value USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END $$;
 CREATE TRIGGER trg_variant_attributes_immutable BEFORE UPDATE ON variant_attributes
-  FOR EACH ROW EXECUTE FUNCTION fn_variant_register_immutable();
+  FOR EACH ROW EXECUTE FUNCTION fn_variant_attribute_immutable();
 CREATE TRIGGER trg_variant_attribute_values_immutable BEFORE UPDATE ON variant_attribute_values
-  FOR EACH ROW EXECUTE FUNCTION fn_variant_register_immutable();
+  FOR EACH ROW EXECUTE FUNCTION fn_variant_value_immutable();
 
 -- ---------------------------------------------------------------------------
 -- 2. Attributes on parts, and stocked variants

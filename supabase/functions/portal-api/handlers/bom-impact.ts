@@ -12,7 +12,7 @@ import { json } from "../../_shared/http.ts";
 import { ancestorsOf, keysReaching, MAX_DEPTH } from "../../_shared/bom-impact-core.mjs";
 import { keyFindings } from "./bom-consistency.ts";
 
-export const IMPACT_ACTIONS = new Set(["previewBomImpact"]);
+export const IMPACT_ACTIONS = new Set(["previewBomImpact", "previewKeyImpact"]);
 
 /** Ids per `.in()` filter, so the request URL stays short. */
 const CHUNK = 150;
@@ -47,7 +47,7 @@ async function edgesAbove(tdb: Tdb, partId: string) {
   return edges;
 }
 
-async function ordersHolding(ids: string[], names: Record<string, any>) {
+async function ordersHolding(ids: string[], names: Record<string, any>, sourceKeys: { source_type: string; source_key: string }[] = []) {
   const base = (Deno.env.get("ORDER_OPERATIONS_URL") ?? "").replace(/\/+$/, "");
   const key = Deno.env.get("ORDER_OPERATIONS_BOM_USAGE_KEY") ?? "";
   if (!base || !key) return { status: "not_connected" as const };
@@ -56,7 +56,8 @@ async function ordersHolding(ids: string[], names: Record<string, any>) {
     const res = await fetch(`${base}/api/v1/bom-usage`, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ contract_version: 1, component_ids: asked }),
+      // source_keys: lines whose configuration holds the key (Order Operations item 0089).
+      body: JSON.stringify({ contract_version: 1, component_ids: asked, ...(sourceKeys.length ? { source_keys: sourceKeys } : {}) }),
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) throw new Error(`Order Operations answered ${res.status}`);
@@ -79,6 +80,7 @@ async function ordersHolding(ids: string[], names: Record<string, any>) {
           name: names[c.pim_component_id]?.name ?? c.pim_component_id,
           part_number: names[c.pim_component_id]?.part_number ?? null,
         })),
+        keys: Array.isArray(l.keys) ? l.keys : [],
       })),
     };
   } catch (e: any) {
@@ -132,8 +134,44 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   };
 }
 
+/**
+ * previewKeyImpact — for one storefront key: its mapping today, and the open
+ * order lines whose configuration holds the key (Order Operations item 0089).
+ * Shown before a mapping is created, changes target, is switched off or on,
+ * and before a key is marked storefront only or unmarked.
+ */
+export async function gatherKeyImpact(tdb: Tdb, sourceType: string, sourceKey: string) {
+  const { data: maps, error } = await tdb("planner_mappings")
+    .select("id, target_component_id, is_active, mapping_revision")
+    .eq("source_type", sourceType).eq("source_key", sourceKey)
+    .order("is_active", { ascending: false }).order("mapping_revision", { ascending: false }).limit(1);
+  if (error) throw new Error(error.message);
+  const m = (maps || [])[0] || null;
+  let targetName: string | null = null;
+  if (m?.target_component_id) {
+    const { data: c } = await tdb("bom_components").select("name").eq("id", m.target_component_id).maybeSingle();
+    targetName = c?.name ?? null;
+  }
+  const orders: any = await ordersHolding([], {}, [{ source_type: sourceType, source_key: sourceKey }]);
+  if (orders.status === "ok") orders.lines = orders.lines.filter((l: any) => l.keys.length);
+  return {
+    current: m ? { mapping_id: m.id, is_active: !!m.is_active, target_component_id: m.target_component_id, target_name: targetName } : null,
+    orders,
+  };
+}
+
 export async function handleImpactAction(action: string, body: any, ctx: { role: string; tdb: Tdb }): Promise<Response> {
   if (ctx.role !== "rushroom") return json({ error: "Not authorised" }, 403);
+  if (action === "previewKeyImpact") {
+    const sourceType = String(body?.source_type ?? "").trim();
+    const sourceKey = String(body?.source_key ?? "").trim();
+    if (!sourceType || !sourceKey) return json({ error: "source_type and source_key required" }, 400);
+    try {
+      return json(await gatherKeyImpact(ctx.tdb, sourceType, sourceKey));
+    } catch (e: any) {
+      return json({ error: String(e?.message || e) }, 400);
+    }
+  }
   const partId = body?.component_id ? String(body.component_id) : "";
   if (!partId) return json({ error: "component_id required" }, 400);
   try {

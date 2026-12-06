@@ -106,3 +106,55 @@ test("portal-api serves it, role-checked, and the browser gets the same core", (
   assert.match(html, /window\.PortalBomImpact = /);
   assert.doesNotMatch(readFileSync(new URL("../supplier.html", import.meta.url), "utf8"), /bom-impact-core/);
 });
+
+// Matte 2026-12-05: every BOM edit shows its impact. These are previewed on the
+// assembly whose contents change, so every key and line above it is touched.
+test("add, quantity, stage and pre-assembly: every key reaching the assembly is touched", () => {
+  const above = ancestorsOf("prep-white", edges);
+  const k = keysReaching("prep-white", above, mappings, components);
+  assert.deepEqual(k.map((x) => x.source_key).sort(), ["L", "door_left_cutout_white"]);
+  for (const key of k) {
+    assert.equal(keyOutcome(key, { kind: "add" }), "gains");
+    assert.equal(keyOutcome(key, { kind: "quantity", from: 1, to: 2 }), "quantity");
+    assert.equal(keyOutcome(key, { kind: "stage", from: null, to: "hub" }), "stage");
+    assert.equal(keyOutcome(key, { kind: "stocked", to: true }), "picked_whole");
+    assert.equal(keyOutcome(key, { kind: "stocked", to: false }), "picked_loose");
+  }
+  const lines = [
+    { order_number: "VAL-1", components: [{ pim_component_id: "prep-white", quantity: 1 }] },
+    { order_number: "VAL-2", components: [{ pim_component_id: "module", quantity: 1 }] },
+    { order_number: "VAL-3", components: [{ pim_component_id: "prep-knob", quantity: 1 }] },
+  ];
+  for (const kind of ["add", "quantity", "stage", "stocked"]) {
+    assert.deepEqual(ordersTouched(lines, "prep-white", above, { kind }).map((l) => l.order_number), ["VAL-1", "VAL-2"], kind);
+  }
+});
+
+test("a key's mapping: create, retarget, off and on each say what happens", () => {
+  assert.equal(keyOutcome({}, { kind: "mapping", action: "create" }), "starts_resolving");
+  assert.equal(keyOutcome({}, { kind: "mapping", action: "retarget" }), "new_target");
+  assert.equal(keyOutcome({}, { kind: "mapping", action: "off" }), "stops_resolving");
+  assert.equal(keyOutcome({}, { kind: "mapping", action: "on" }), "starts_resolving");
+  for (const o of ["gains", "quantity", "stage", "picked_whole", "picked_loose", "starts_resolving", "new_target", "stops_resolving"]) {
+    assert.ok(OUTCOME_TEXT[o], o);
+  }
+});
+
+test("every BOM edit in the browser asks first, with its change kind", () => {
+  const app = readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
+  for (const [action, kind] of [["setEdgeQuantity", "quantity"], ["setEdgeFittingStage", "stage"], ["addBomEdge", "add"], ["setAssemblyStocked", "stocked"]]) {
+    const at = app.indexOf(`"${action}"`);
+    assert.ok(at > 0, action);
+    const before = app.slice(Math.max(0, at - 2500), at);
+    assert.match(before, new RegExp(`confirmBomChange\\([\\s\\S]*kind: "${kind}"`), action);
+  }
+  assert.match(app, /moveConfirmed\(/);
+  for (const action of ["deactivatePlannerMapping\", { mapping_id: mapping.id", "activatePlannerMapping\", { mapping_id: mapping.id", "setStorefrontOnly\""]) {
+    const at = app.indexOf(action);
+    assert.ok(at > 0, action);
+    assert.match(app.slice(Math.max(0, at - 1200), at), /confirmKeyChange\(/, action);
+  }
+  const handler = readFileSync(new URL("../supabase/functions/portal-api/handlers/bom-impact.ts", import.meta.url), "utf8");
+  assert.match(handler, /"previewKeyImpact"/);
+  assert.match(handler, /source_keys/);
+});

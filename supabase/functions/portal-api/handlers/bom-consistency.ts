@@ -14,7 +14,7 @@
 // Rushroom role only: supplier.html loads the same app.js.
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
-import { identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks } from "../../_shared/bom-consistency-core.mjs";
+import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets } from "../../_shared/bom-consistency-core.mjs";
 
 export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks"]);
 
@@ -82,6 +82,9 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
         // docs/BOM_CONSISTENCY.md §4 and §7
         retired: retiredLinks(edges, components),
         name_mismatches: nameMismatches(edges, components, past),
+        // §8 and §9
+        retired_targets: retiredTargets(mappings, components),
+        conditional_links: conditionalLinks(edges, components),
       });
     }
 

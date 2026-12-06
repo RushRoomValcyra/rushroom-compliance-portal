@@ -7,7 +7,7 @@ Compliance portal for Rushroom AB's LED furniture product.
   - `portal-api`    — auth, CRUD, tenants, accounts, BOM (the hot path; no heavy deps)
   - `portal-ai`     — every Anthropic action + document parsing (jszip, pdf-lib)
   - `portal-cellar` — EU CELLAR SPARQL + relation inference
-- DB: Supabase Postgres (36 tables). Schema in supabase/migrations/*.sql
+- DB: Supabase Postgres (37 tables). Schema in supabase/migrations/*.sql
 - AI: ALL calls use `claude-opus-4-8` via api.anthropic.com/v1/messages
 
 ## Commands I use to deploy
@@ -80,7 +80,7 @@ and never describe unexercised code as working. Run `/status` to see where every
                               plus "Discovered While Building" for ideas found mid-build
 - docs/DECISIONS.md         — architectural decisions log (Claude appends after /ship)
 
-## Database — 36 tables across 7 domains
+## Database — 37 tables across 7 domains
 Action plan: steps
 Documents: documents, document_versions, uploads
 Standards: standards, standard_versions
@@ -122,6 +122,10 @@ Keys-only replace (0081, no new table): bom_replace_component() also takes zero 
 Retire closes links (0083, no new table): bom_edges.closed_reason (retired / restored). Setting a
         part inactive or replaced closes the links it holds (trigger on bom_components); setting it
         active or flagged again reopens the latest closed set as new rows. Links that hold it are not touched
+BOM change log (0084, one new table; docs/BOM_IMPACT.md "Orders after a change"): bom_change_log, written
+        only by AFTER triggers on bom_edges, bom_components, component_routing_steps, planner_mappings and
+        storefront_only; listBomChanges (service key) gives Order Operations the rows after a cursor with each
+        part's ancestors, and it flags and re-resolves the open lines they touch (its item 0089)
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
@@ -145,6 +149,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=510 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=503; drawing-spec-core.mjs ?v=510, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=511 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; drawing-spec-core.mjs ?v=510, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

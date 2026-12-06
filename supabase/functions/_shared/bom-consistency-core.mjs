@@ -259,3 +259,37 @@ export function nameMismatches(edges, components, pastNames = {}) {
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+// ============================================================================
+// Keys that point at a retired part, and links with a condition the resolver ignores
+// (Matte, 2026-12-05; docs/BOM_CONSISTENCY.md §8 and §9).
+// ============================================================================
+
+/**
+ * Active keys whose target is inactive or replaced. Orders with the key still resolve to the
+ * retired part. Fix: point the key at the part that replaced it (Replace everywhere moves keys).
+ */
+export function retiredTargets(mappings, components) {
+  const out = [];
+  for (const m of mappings || []) {
+    const t = components[m.target_component_id];
+    if (!isRetired(t)) continue;
+    out.push({ mapping_id: m.id, source_type: m.source_type, source_key: m.source_key,
+      target: { id: m.target_component_id, name: t.name ?? m.target_component_id, part_number: t.part_number ?? null,
+                lifecycle_status: t.lifecycle_status } });
+  }
+  return out.sort((a, b) => a.source_key.localeCompare(b.source_key));
+}
+
+/**
+ * Open links with a variant_condition. The planner resolver does not read conditions, so such a
+ * link is always picked, whatever the order says. None existed on 2026-12-05.
+ */
+export function conditionalLinks(edges, components) {
+  const name = (id) => components[id]?.name ?? id;
+  return (edges || [])
+    .filter((e) => e.variant_condition != null && String(e.variant_condition).trim() !== "" &&
+      !(typeof e.variant_condition === "object" && !Array.isArray(e.variant_condition) && Object.keys(e.variant_condition).length === 0))
+    .map((e) => ({ edge_id: e.id, parent: name(e.parent_id), child: name(e.child_id), condition: e.variant_condition }))
+    .sort((a, b) => a.parent.localeCompare(b.parent) || a.child.localeCompare(b.child));
+}

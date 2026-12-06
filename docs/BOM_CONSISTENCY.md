@@ -134,6 +134,14 @@ Replace everywhere with the twin chosen and *retire* ticked (§3).
 **Not done:** names are not *built* from the contents (a door × handle × fittings matrix that
 generates assemblies, names and keys). That is the next step if names keep drifting.
 
+## 8. Keys that point at a retired part (2026-12-05)
+
+An active key whose target is inactive or replaced still resolves, so new orders get the retired part. The BOM check lists them (`retiredTargets`), with Replace everywhere, which moves the keys. On 2026-12-05 there were two: `wire_basket_m_color_dark_grey` and `wire_basket_set_m_color_dark_grey`, on the inactive "M Wire Basket - Grey".
+
+## 9. Links with a condition
+
+`bom_edges.variant_condition` is stored, but the planner resolver does not read it: a link with a condition is always picked. The BOM check lists such links (`conditionalLinks`) so nobody relies on one. None existed on 2026-12-05.
+
 ## End to end
 
 | | rename cascade | key finding | merge | retiring a part (0083) |
@@ -146,6 +154,6 @@ generates assemblies, names and keys). That is the next step if names keep drift
 
 ## Not done
 
-- Keys other than doors have no family check.
+- Keys other than doors have no family check. Their keys still show up in §8 when the target is retired.
 - The check does not run on a schedule. It runs when Planner mappings is opened, and with
   every impact preview.

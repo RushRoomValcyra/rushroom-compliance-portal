@@ -384,6 +384,7 @@ the new data v3 leaves 76 keys unresolved.
   it had.
 - **Mappings:** 14 base mappings (12 door bases, 2 drawer bases) replace 76
   exact ones; 47 mappings are active afterwards.
+- **L silver drawer set:** it held one "L Prepared Drawer Set Excluding Front"; 0086 sets it to two, like the other sets (Matte: "we only sell them 2 and 2"). The key picks the set as one pre-assembled article, so its pick list is unchanged; the hub build and the cost count two boxes.
 - **Parity:** all 109 keys that resolved before resolve to the same pick list
   with v4 after (v3 before against v4 after, on a copy of the live data).
 

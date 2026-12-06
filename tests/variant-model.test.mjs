@@ -314,6 +314,9 @@ test("migration 0086 converts behind the parity rules it states", () => {
   assert.match(sql, /grip_from_handle/, "the drawer sets do not pick the grip from the handle");
   assert.match(sql, /match = 'base'|'base'/, "0086 adds no base mappings");
   assert.match(sql, /contract v4|contract_version 4|v4/i, "0086 does not say Order Operations must read contract v4 first");
+  // Matte 2026-12-06: "we only sell them 2 and 2. so should be 2" — the L silver set holds two boxes.
+  assert.match(sql, /RR-202611-WQBACXK2[\s\S]{0,200}RR-202609-AA8MEN62/, "0086 does not correct the L silver drawer set");
+  assert.match(sql, /VALUES \(org, e\.parent_id, e\.child_id, 2,/, "0086 does not reopen the L silver set's box link with quantity 2");
 });
 
 test("everything that asks whether a key is mapped knows base mappings", () => {

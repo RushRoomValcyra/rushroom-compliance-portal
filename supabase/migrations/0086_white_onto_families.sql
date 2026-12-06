@@ -28,10 +28,11 @@
 -- "Prepared M Left/Right Door - White" panel wrapper. Contract v1-v3 ignore base
 -- mappings, so Order Operations must ask for v4 (its PR 180) before this runs.
 --
--- The L drawer set with the silver grip holds ONE "L Drawer Set Excluding
--- Front"; the other three sets hold two. The generic holds two. The stocked
--- variant keeps its own contents, so orders are unchanged; the question is
--- open with Matte.
+-- The L drawer set with the silver grip held ONE "L Prepared Drawer Set
+-- Excluding Front"; the other three sets hold two. Matte 2026-12-06: "we only
+-- sell them 2 and 2. so should be 2". 0086 corrects it before the sets become
+-- variants (close the link, reopen it with quantity 2), so the key
+-- drawer_set_l_color_white_handle_color_silver now picks two.
 
 CREATE OR REPLACE FUNCTION pg_temp.p86_part_number() RETURNS text LANGUAGE plpgsql AS $$
 DECLARE pn text;
@@ -188,6 +189,23 @@ BEGIN
   END LOOP;
 
   -- Drawer sets -------------------------------------------------------------
+  -- 0. The L set with the silver grip holds two boxes, like the other sets (Matte).
+  n := 0;
+  FOR e IN SELECT * FROM bom_edges
+            WHERE parent_id = pg_temp.p86_id(org, 'RR-202611-WQBACXK2')
+              AND child_id = pg_temp.p86_id(org, 'RR-202609-AA8MEN62')
+              AND effective_to IS NULL AND NOT is_reference FOR UPDATE LOOP
+    n := n + 1;
+    IF e.quantity <> 2 THEN
+      UPDATE bom_edges SET effective_to = current_date WHERE id = e.id;
+      INSERT INTO bom_edges (organization_id, parent_id, child_id, quantity, reference_designator,
+                             variant_condition, sort_order, fitting_stage, is_reference, effective_from)
+      VALUES (org, e.parent_id, e.child_id, 2, e.reference_designator,
+              e.variant_condition, e.sort_order, e.fitting_stage, e.is_reference, current_date);
+    END IF;
+  END LOOP;
+  IF n <> 1 THEN RAISE EXCEPTION '0086: expected one box link in the L silver drawer set, found %', n; END IF;
+
   FOR d IN SELECT * FROM (VALUES
       ('L', 'RR-202609-RRZ24MBJ', 'RR-202609-AA8MEN62', 'RR-202610-X7G6CRRK', 'RR-202610-NNNL9KBB', 6, 'drawer_set_l'),
       ('M', 'RR-202609-JKEDBREJ', 'RR-202609-VH6TG56K', 'RR-202610-CZSAUYAV', 'RR-202610-K4XJYAG5', 12, 'drawer_set_m')

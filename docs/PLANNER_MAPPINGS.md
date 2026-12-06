@@ -431,6 +431,43 @@ first.
 - Nothing on the page writes. Values, attributes and families are still changed
   by a migration until phase B.
 
+### Variants page, phase B: maintain it (2026-12-06, no migration)
+
+Matte 2026-12-06: "go for phase B". Every change on the page is one change kind
+in `_shared/variant-change-core.mjs` (pure; `tests/variant-change.test.mjs`):
+
+| kind | where | who |
+|---|---|---|
+| `value_add` | Attributes: Add value | admin |
+| `value_update` | Attributes: Edit (label, order), Retire / Restore | admin |
+| `part_attributes` | the part panel: Edit attributes | editor |
+| `family_create` | Families: New family | editor |
+| `family_attributes` | Families: Varies by | editor |
+| `family_add_member`, `family_remove_member` | Families: Add member, Remove | editor |
+| `mapping_all_colours` | Planner mappings: All colours | editor |
+
+- **Check impact before Save.** `previewVariantChange` loads the live graph,
+  applies the change in memory and resolves every live storefront key (the saved
+  catalog plus the storefront's keys, storefront-only keys left out) before and
+  after. It lists each key that changes: builds now, will wait for an article,
+  gets other parts, or same parts in another colour. It also lists the open order
+  lines in Order Operations that hold those keys (`gatherKeysImpact`).
+- **A key that would get parts in another colour is a problem**, and Save stays
+  off. So is any broken rule: a value that is not `^[a-z][a-z_]*$`, a duplicate,
+  retiring a value an active part or a fixed slot still uses, an attribute
+  value that is not in the register, a stocked variant without a unique
+  combination, a member missing the family's attributes, or two members with the
+  same code. Changing what a family varies by is refused while an assembly links
+  it (that is phase C).
+- **Save** (`saveVariantChange`) sends the preview's fingerprint; the server
+  recomputes it and answers 409 if anything moved. The writes run one by one and
+  are undone in reverse on a failure. A part's attributes are written to
+  `bom_component_history` ("Attributes: a → b"). All colours supersedes the exact
+  mapping with a base mapping at the next revision ("All colours (Variants page)").
+  The 0085 triggers still enforce the register and the family rules underneath.
+- Family links and stocked variants (Make a variant) are still made in a
+  migration until phase C.
+
 ## Operations → PIM article lookup (contract v1)
 
 Order Operations' receiving identifies each delivered article by its article number (its `docs/integrations/gateway-article-lookup.md` is the same contract seen from the caller). `lookupArticle` uses the same endpoint, key and boundary as the resolver above: `POST` to `portal-api` with `Authorization: Bearer <key>` checked against `OPERATIONS_PIM_RESOLVER_KEY`; it does not accept a browser session, and it always looks in the seed Rushroom organization.

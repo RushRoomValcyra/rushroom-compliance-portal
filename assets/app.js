@@ -10395,11 +10395,12 @@
       // attributes and families come from the register (0085) and are shown
       // here as they are; the Variants page under Product BOM shows the whole model.
       async function renderVariantGroups() {
-        let memberships = variantMemberships, self = variantMembershipsR?.component || null;
+        let memberships = variantMemberships, self = variantMembershipsR?.component || null, register = variantMembershipsR?.register || [];
         try {
           const fresh = await API.post(token, "listComponentVariants", { component_id: componentId });
           memberships = fresh.memberships || [];
           self = fresh.component || self;
+          register = fresh.register || register;
         } catch { /* use stale */ }
         const chipRow = (attrs) => el("span", { style: "display:inline-flex;flex-wrap:wrap;gap:0.25rem" },
           Object.entries(attrs || {}).map(([k, v]) => el("span", { class: "var-chip", title: k }, `${k.replace(/_/g, " ")}: ${v}`)));
@@ -10432,7 +10433,13 @@
           ]));
         }
         if (!memberships.length) rows.push(el("div", { class: "muted", style: "font-size:0.8125rem" }, "Not in a family."));
-        rows.push(el("div", { class: "muted", style: "font-size:0.75rem" }, "Read only. See Product BOM → Variants for every family and its coverage."));
+        if (register.length) rows.push(el("div", { style: "margin:0.25rem 0" }, actionBtn("Edit attributes", "edit", { onClick: () => {
+          const pick = attributeSelects(register, self?.attributes || {});
+          variantChangeDialog(token, { title: "Attributes", form: pick.box, onSaved: renderVariantGroups,
+            intro: "Values come from the register. A part in a family keeps every attribute the family varies by.",
+            change: () => ({ kind: "part_attributes", component_id: componentId, attributes: pick.read() }) });
+        } })));
+        rows.push(el("div", { class: "muted", style: "font-size:0.75rem" }, "Families and coverage: Product BOM → Variants."));
         variantGroupContainer.replaceChildren(...rows);
       }
       renderVariantGroups();
@@ -11326,7 +11333,14 @@
             el("td", {}, m.is_active
               ? el("div", { style: "display:flex;gap:0.35rem" }, [
                   actionBtn("Edit", "edit", { onClick: () => editModal(m) }), actionBtn("Deactivate", "x", { onClick: () => deactivate(m) }),
-                ])
+                  // 0085: widen a colour key to every colour (a base mapping), previewed per key first.
+                  m.match !== "base" && /_(color|handle)_/.test(m.source_key)
+                    ? actionBtn("All colours", "layers", { onClick: () => variantChangeDialog(token, {
+                        title: `All colours: ${m.source_key}`, saveLabel: "Map all colours", onSaved: reload,
+                        intro: "The mapping becomes a base mapping that covers this key in every colour and handle. Other colours that have their own mapping keep it.",
+                        change: () => ({ kind: "mapping_all_colours", mapping_id: m.id }) }) })
+                    : null,
+                ].filter(Boolean))
               : actionBtn("Activate", "check", { onClick: () => activateModal(m) })),
           ]))),
         ])));
@@ -12901,6 +12915,120 @@
   // Matte 2026-12-06). Shows the register, each family's coverage and the
   // generic assemblies with their stocked variants. Nothing here writes: values,
   // families and attributes are still changed by a migration until phase B.
+  // The Variants page, phase B (docs/PLANNER_MAPPINGS.md "Variants page, phase
+  // B"): one change at a time. "Check" asks the server to resolve every live
+  // storefront key before and after; Save sends the preview's fingerprint back,
+  // and the server refuses when anything moved since. `form` (optional) holds
+  // the inputs, and `change()` reads them into one change.
+  function variantChangeDialog(token, { title, intro, form, change, saveLabel = "Save", onSaved }) {
+    const status = el("p", { class: "up-status", role: "status", "aria-live": "polite", style: "margin:0.5rem 0" }, "");
+    const result = el("div", {});
+    let current = null, fingerprint = null;
+    const saveBtn = el("button", { class: "btn btn-primary", type: "button", disabled: "" }, saveLabel);
+    const checkBtn = el("button", { class: "btn", type: "button" }, "Check impact");
+    const effectText = {
+      now_builds: "builds now", now_blocks: "will wait for an article", changes: "gets other parts", recoloured: "same parts, other colour",
+    };
+    const blockWords = (b) => (b || []).map((x) => x.reason === "missing_variant"
+      ? `no article in ${x.family_name || "a family"} for ${Object.values(x.attributes || {}).join(", ")}`
+      : x.reason.replace(/_/g, " ")).join("; ");
+    const artWords = (list) => list.map((a) => `${a.part_number || ""} ${a.name}`.trim()).join(", ");
+    function render(p) {
+      const rows = [];
+      if (p.problems.length) rows.push(el("div", { class: "var-problems" }, [
+        el("strong", {}, "Can't be saved"), el("ul", {}, p.problems.map((x) => el("li", {}, x))),
+      ]));
+      for (const n of p.notes || []) rows.push(el("p", { class: "muted", style: "margin:0.25rem 0" }, n));
+      const c = p.counts;
+      rows.push(el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" }, p.keys.length
+        ? `${p.keys.length} of ${c.checked} live storefront keys change: ${["now_builds", "now_blocks", "changes", "recoloured"].filter((k) => c[k]).map((k) => `${c[k]} ${effectText[k]}`).join(", ")}.`
+        : `None of the ${c.checked} live storefront keys changes what an order gets.`));
+      if (p.storefront_ok === false) rows.push(el("p", { class: "muted", style: "margin:0" }, "The storefront's keys could not be read; only the Gateway's saved keys were checked."));
+      if (p.keys.length) rows.push(el("div", { class: "table-wrap", style: "max-height:40vh;overflow:auto" }, el("table", { class: "data-table" }, [
+        el("thead", {}, el("tr", {}, ["Key", "Change", "Detail"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, p.keys.map((k) => el("tr", {}, [
+          el("td", {}, el("code", { style: "font-size:var(--fs-xs)" }, k.source_key)),
+          el("td", { class: k.effect === "now_blocks" || k.wrong_colour.length ? "var-warn" : "" }, effectText[k.effect]),
+          el("td", { style: "font-size:var(--fs-xs)" }, [
+            k.added.length ? el("div", {}, `+ ${artWords(k.added)}`) : null,
+            k.removed.length ? el("div", {}, `− ${artWords(k.removed)}`) : null,
+            k.after.status === "blocks" ? el("div", {}, blockWords(k.after.blocks)) : null,
+            ...k.wrong_colour.map((w) => el("div", { class: "var-warn" }, `${w.name} is ${w.has}, the key asks for ${w.key_wants}`)),
+          ].filter(Boolean)),
+        ]))),
+      ])));
+      const o = p.orders;
+      if (o) rows.push(el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" },
+        o.status === "ok" ? (o.lines.length ? `Open orders: ${o.lines.length} line${o.lines.length === 1 ? "" : "s"} hold these keys (${[...new Set(o.lines.map((l) => l.order_number))].join(", ")}). Order Operations flags them after the save.` : "Open orders: none hold these keys.")
+          : o.status === "not_connected" ? "Open orders: Order Operations is not connected." : `Open orders could not be checked: ${o.error || "no answer"}`));
+      if (p.admin_only && !p.can_save && !p.problems.length) rows.push(el("p", { class: "var-warn" }, "Only an admin changes the attribute register."));
+      result.replaceChildren(...rows);
+    }
+    async function check() {
+      let ch;
+      try { ch = change(); } catch (ex) { status.textContent = ex.message; return; }
+      current = ch; fingerprint = null; saveBtn.disabled = true;
+      status.textContent = "Resolving every live key before and after…"; result.replaceChildren();
+      try {
+        const p = await API.post(token, "previewVariantChange", { change: ch });
+        render(p);
+        fingerprint = p.fingerprint;
+        saveBtn.disabled = !p.can_save;
+        status.textContent = "";
+      } catch (ex) { status.textContent = ex.message; }
+    }
+    checkBtn.onclick = check;
+    // Any edit to the form makes the preview stale.
+    if (form) form.addEventListener("input", () => { saveBtn.disabled = true; fingerprint = null; });
+    const body = el("div", { class: "var-dialog" }, [
+      intro ? el("p", { class: "muted", style: "margin-top:0" }, intro) : null,
+      form || null,
+      el("div", { style: "display:flex;gap:0.5rem;margin:0.75rem 0" }, [checkBtn, saveBtn]),
+      status, result,
+    ].filter(Boolean));
+    const close = openModal(title, body);
+    saveBtn.onclick = async () => {
+      if (!fingerprint) return;
+      saveBtn.disabled = true; status.textContent = "Saving…";
+      try {
+        await API.post(token, "saveVariantChange", { change: current, fingerprint });
+        close();
+        if (onSaved) onSaved();
+      } catch (ex) {
+        status.textContent = ex.message;
+        if (/changed since the preview/.test(ex.message)) check();
+      }
+    };
+    if (!form) check();
+    return close;
+  }
+
+  // One select per register attribute; a blank select leaves the attribute off.
+  function attributeSelects(register, current = {}) {
+    const box = el("div", { class: "var-form" });
+    const selects = new Map();
+    for (const a of register) {
+      const sel = el("select", { class: "up-text", "aria-label": a.label }, [
+        el("option", { value: "" }, "—"),
+        ...a.values.filter((v) => !v.retired || current[a.key] === v.value)
+          .map((v) => el("option", { value: v.value, ...(current[a.key] === v.value ? { selected: "" } : {}) }, `${v.label}${v.retired ? " (retired)" : ""}`)),
+      ]);
+      selects.set(a.key, sel);
+      box.append(el("label", { class: "var-field" }, [el("span", {}, a.label), sel]));
+    }
+    return { box, read: () => Object.fromEntries([...selects].map(([k, s]) => [k, s.value]).filter(([, v]) => v)) };
+  }
+
+  function attributeChecks(register, current = []) {
+    const box = el("div", { class: "var-form" });
+    const checks = register.map((a) => {
+      const cb = el("input", { type: "checkbox", value: a.key, ...(current.includes(a.key) ? { checked: "" } : {}) });
+      box.append(el("label", { class: "var-check" }, [cb, ` ${a.label}`]));
+      return cb;
+    });
+    return { box, read: () => checks.filter((c) => c.checked).map((c) => c.value) };
+  }
+
   async function variantsView(token) {
     const wrap = el("div", { class: "variants-page" });
     wrap.append(el("div", { class: "loading" }, "Loading the variant model…"));
@@ -12923,14 +13051,48 @@
       (model.storefront_ok === false ? " (storefront keys could not be read; saved keys only)" : ""));
 
     // --- Attributes: the register -------------------------------------------
+    const admin = !!model.can_edit_register;
+    const refresh = () => variantsView(token).then((v) => wrap.replaceWith(v));
+    function addValue(a) {
+      const value = el("input", { class: "up-text", placeholder: "cashmere", "aria-label": "Value" });
+      const label = el("input", { class: "up-text", placeholder: "Cashmere", "aria-label": "Label" });
+      const sort = el("input", { class: "up-text", type: "number", value: String(Math.max(0, ...a.values.map((v) => v.sort_order || 0)) + 1), "aria-label": "Order", style: "width:5rem" });
+      const form = el("div", { class: "var-form" }, [
+        el("label", { class: "var-field" }, [el("span", {}, "Value (the storefront's token, never changed later)"), value]),
+        el("label", { class: "var-field" }, [el("span", {}, "Label"), label]),
+        el("label", { class: "var-field" }, [el("span", {}, "Order"), sort]),
+      ]);
+      variantChangeDialog(token, { title: `Add a value to ${a.label}`, form, saveLabel: "Add value", onSaved: refresh,
+        change: () => ({ kind: "value_add", attribute_key: a.key, value: value.value.trim(), label: label.value.trim(), sort_order: Number(sort.value) || 0 }) });
+    }
+    function editValue(a, v) {
+      const label = el("input", { class: "up-text", value: v.label, "aria-label": "Label" });
+      const sort = el("input", { class: "up-text", type: "number", value: String(v.sort_order || 0), "aria-label": "Order", style: "width:5rem" });
+      const form = el("div", { class: "var-form" }, [
+        el("label", { class: "var-field" }, [el("span", {}, "Label"), label]),
+        el("label", { class: "var-field" }, [el("span", {}, "Order"), sort]),
+      ]);
+      variantChangeDialog(token, { title: `${a.label}: ${v.value}`, form, onSaved: refresh,
+        change: () => ({ kind: "value_update", value_id: v.id, label: label.value.trim(), sort_order: Number(sort.value) || 0 }) });
+    }
+    const retireValue = (a, v) => variantChangeDialog(token, {
+      title: `${v.retired ? "Restore" : "Retire"} ${v.label}`, saveLabel: v.retired ? "Restore" : "Retire", onSaved: refresh,
+      intro: v.retired ? "A restored value can be given to parts again." : "A retired value stays on orders that carry it, but no part, family link or new article can take it.",
+      change: () => ({ kind: "value_update", value_id: v.id, retired: !v.retired }),
+    });
     function attributesTab() {
       return el("div", {}, (model.register || []).map((a) => el("section", { class: "var-card" }, [
-        el("h3", {}, [a.label, el("span", { class: "muted", style: "font-weight:400;margin-left:0.5rem" }, `${a.key} · ${a.kind}`)]),
+        el("h3", {}, [a.label, el("span", { class: "muted", style: "font-weight:400;margin-left:0.5rem" }, `${a.key} · ${a.kind}`),
+          admin ? el("span", { style: "margin-left:auto" }, actionBtn("Add value", "plus", { onClick: () => addValue(a) })) : null].filter(Boolean)),
         el("table", { class: "data-table" }, [
           el("thead", {}, el("tr", {}, [el("th", {}, "Value"), el("th", {}, "Label"), el("th", {}, "Parts"), el("th", {}, "")])),
           el("tbody", {}, a.values.map((v) => el("tr", { class: v.retired ? "var-retired" : "" }, [
             el("td", {}, el("code", {}, v.value)), el("td", {}, v.label), el("td", {}, String(v.parts || 0)),
-            el("td", {}, v.retired ? "Retired" : ""),
+            el("td", {}, admin ? el("div", { style: "display:flex;gap:0.35rem;align-items:center" }, [
+              v.retired ? el("span", { class: "muted" }, "Retired") : null,
+              actionBtn("Edit", "edit", { onClick: () => editValue(a, v) }),
+              actionBtn(v.retired ? "Restore" : "Retire", v.retired ? "check" : "x", { onClick: () => retireValue(a, v) }),
+            ].filter(Boolean)) : (v.retired ? "Retired" : "")),
           ]))),
         ]),
       ])));
@@ -12969,14 +13131,46 @@
     }
 
     // --- Families: members, holders, generics ---------------------------------
+    function newFamily() {
+      const name = el("input", { class: "up-text", placeholder: "Side panel 580", "aria-label": "Name" });
+      const attrs = attributeChecks(model.register || []);
+      const form = el("div", {}, [el("label", { class: "var-field" }, [el("span", {}, "Name"), name]), el("p", { style: "margin:0.5rem 0 0.25rem" }, "Varies by"), attrs.box]);
+      variantChangeDialog(token, { title: "New family", form, saveLabel: "Create family", onSaved: refresh,
+        change: () => ({ kind: "family_create", name: name.value.trim(), attributes: attrs.read() }) });
+    }
+    function familyAttributes(f) {
+      const attrs = attributeChecks(model.register || [], f.attributes);
+      variantChangeDialog(token, { title: `${f.name}: varies by`, form: attrs.box, onSaved: refresh,
+        change: () => ({ kind: "family_attributes", group_id: f.id, attributes: attrs.read() }) });
+    }
+    function addMember(f) {
+      const inFamily = new Set(f.members.map((m) => m.id));
+      const fits = (model.candidates || []).filter((c) => !inFamily.has(c.id) && f.attributes.every((k) => c.attributes[k]));
+      const sel = el("select", { class: "up-text", "aria-label": "Part" }, [
+        el("option", { value: "" }, fits.length ? "— choose a part —" : "No part carries every attribute of this family"),
+        ...fits.map((c) => el("option", { value: c.id }, `${c.part_number} ${c.name} · ${f.attributes.map((k) => valueText(k, c.attributes[k])).join(", ")}`)),
+      ]);
+      const form = el("div", {}, [el("label", { class: "var-field" }, [el("span", {}, "Part (only parts with " + f.attributes.map((k) => attrLabel.get(k) || k).join(" and ") + " set)"), sel])]);
+      variantChangeDialog(token, { title: `Add a member to ${f.name}`, form, saveLabel: "Add member", onSaved: refresh,
+        change: () => { if (!sel.value) throw new Error("Choose a part"); return { kind: "family_add_member", group_id: f.id, component_id: sel.value }; } });
+    }
+    const removeMember = (f, m) => variantChangeDialog(token, {
+      title: `Remove ${m.part_number} from ${f.name}`, saveLabel: "Remove member", onSaved: refresh,
+      change: () => ({ kind: "family_remove_member", group_id: f.id, component_id: m.id }),
+    });
     function familiesTab() {
       const fams = (model.families || []).map((f) => el("section", { class: "var-card" }, [
-        el("h3", {}, [f.name, el("span", { class: "muted", style: "font-weight:400;margin-left:0.5rem" }, `varies by ${f.attributes.map((k) => attrLabel.get(k) || k).join(", ")}`)]),
+        el("h3", {}, [f.name, el("span", { class: "muted", style: "font-weight:400;margin-left:0.5rem" }, `varies by ${f.attributes.map((k) => attrLabel.get(k) || k).join(", ") || "nothing yet"}`),
+          el("span", { style: "margin-left:auto;display:flex;gap:0.35rem" }, [
+            actionBtn("Varies by", "edit", { onClick: () => familyAttributes(f) }),
+            actionBtn("Add member", "plus", { onClick: () => addMember(f) }),
+          ])]),
         el("div", { class: "var-cols" }, [
           el("div", {}, [el("h4", {}, `Members (${f.member_count})`), el("ul", { class: "var-list" }, f.members.map((m) => el("li", { class: m.retired ? "var-retired" : "" }, [
             part(m), " ", chips(m.attributes),
             m.missing.length ? el("span", { class: "var-badge-needed" }, `no ${m.missing.join(", ")}`) : null,
             m.retired ? el("span", { class: "muted" }, " (retired)") : null,
+            el("button", { type: "button", class: "var-remove", title: `Remove ${m.part_number} from ${f.name}`, onclick: () => removeMember(f, m) }, "Remove"),
           ].filter(Boolean))))]),
           el("div", {}, [el("h4", {}, `Held by (${f.holders.length})`), f.holders.length
             ? el("ul", { class: "var-list" }, f.holders.map((h) => el("li", {}, part(h))))
@@ -12991,12 +13185,13 @@
           el("ul", { class: "var-list" }, g.variants.map((v) => el("li", { class: v.retired ? "var-retired" : "" }, [part(v), " ", chips(v.attributes)]))),
         ])),
       ]) : null;
-      return el("div", {}, [...fams, gens].filter(Boolean));
+      const head = el("div", { style: "display:flex;justify-content:flex-end;margin-bottom:0.5rem" }, actionBtn("New family", "plus", { primary: true, onClick: newFamily }));
+      return el("div", {}, [head, ...fams, gens].filter(Boolean));
     }
 
     wrap.replaceChildren(
       el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" },
-        "Read only. New colours, attributes and families are added by Claude in a migration until editing arrives here."),
+        `Each change is checked against every live storefront key before it is saved.${admin ? "" : " Only an admin adds or retires values."} Family links and stocked variants are made in a migration until phase C.`),
       summary,
       subTabs("variants", [
         { id: "coverage", label: "Coverage", icon: "grid", build: coverageTab },

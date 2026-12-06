@@ -160,8 +160,31 @@ export async function gatherKeyImpact(tdb: Tdb, sourceType: string, sourceKey: s
   };
 }
 
+/**
+ * The same for a batch of keys (Proposed actions, docs/PLANNER_MAPPINGS.md):
+ * the open order lines whose configuration holds any of them. Order Operations
+ * takes 200 keys per call, so a bigger batch is asked in turns.
+ */
+export async function gatherKeysImpact(keys: { source_type: string; source_key: string }[]) {
+  const lines: any[] = [];
+  let open = 0;
+  for (let i = 0; i < keys.length; i += ORDER_IDS_MAX) {
+    const orders: any = await ordersHolding([], {}, keys.slice(i, i + ORDER_IDS_MAX));
+    if (orders.status !== "ok") return { orders };
+    open = Math.max(open, orders.open_lines);
+    for (const l of orders.lines) if (l.keys.length) lines.push(l);
+  }
+  return { orders: { status: "ok", incomplete: false, open_lines: open, lines_without_bom: 0, lines } };
+}
+
 export async function handleImpactAction(action: string, body: any, ctx: { role: string; tdb: Tdb }): Promise<Response> {
   if (ctx.role !== "rushroom") return json({ error: "Not authorised" }, 403);
+  if (action === "previewKeyImpact" && Array.isArray(body?.keys)) {
+    const keys = body.keys.slice(0, 1000).map((k: any) => ({ source_type: String(k?.source_type ?? "").trim(), source_key: String(k?.source_key ?? "").trim() }))
+      .filter((k: any) => k.source_type && k.source_key);
+    if (!keys.length) return json({ error: "keys required" }, 400);
+    return json(await gatherKeysImpact(keys));
+  }
   if (action === "previewKeyImpact") {
     const sourceType = String(body?.source_type ?? "").trim();
     const sourceKey = String(body?.source_key ?? "").trim();

@@ -108,6 +108,52 @@ answers every catalog key: `{ source_type, source_key, state, reason,
 changed_by_name, changed_at }`, `state` being `mapped`, `storefront_only` or
 `not_reviewed`.
 
+## Proposed actions for unmapped keys
+
+Asked for by Matte 2026-12-06: "why should I sort this? … why cannot the
+database + AI suggest what to do? create new parts/assemblies, map them to
+store keys". The BOM Mapping Check opens with **Proposed actions**: for every
+key that is neither mapped nor storefront only, the rules in
+`_shared/key-proposal-core.mjs` propose one of four things, and a person ticks
+and applies.
+
+- **map**: the key is an older name of a mapped key (`color_0` → `color_white`,
+  `Left_door_` → `door_left_`, a door's `handle_color_` → `handle_cutout_color_`,
+  `handle_bygel_` → `handle_bar_`), or its new colour or size already exists
+  under the expected name. Map it to that assembly.
+- **variant**: a mapped sibling differs in the panel colour (white, cashmere,
+  chinchilla grey) or the size (S, M, L) only. Copy the sibling's assembly with
+  every part named after that colour or size copied and renamed, all the way
+  down, and map the key to the copy. A colour after the word "handle" in a part's
+  name is the handle's and stays. A part that already has the new name is used,
+  not copied. The white sibling is copied first, then the middle size. Each
+  swapped part can be unticked ("kept as it is"), and the plan is worked out
+  again. New parts are created **active** with their links copied (quantity,
+  stage, condition, In-the-box) and listed as needing a supplier and a cost.
+- **storefront only**: the storefront no longer emits the key, no rule matches
+  it, and no order has held it for 30 days (`QUIET_DAYS`). Proposed only when
+  the storefront's key list was read.
+- **open**: no rule matches. The table below the proposals has the AI's
+  suggestion for each (`suggestPlannerMappings`, `suggestPlannerComponent`).
+
+**Apply** first shows the impact, end to end: the open order lines that hold
+any of the keys (`previewKeyImpact` with `keys`), and the parts to be created.
+`applyKeyProposals` takes at most 40 keys per call; the browser sends the left
+and right keys of a door in the same turn. Each item carries the fingerprint of
+the proposal that was shown. The proposals are worked out again on the server,
+and an item whose proposal changed is skipped ("check again"). The fingerprint
+is built from the outcome (the name of the assembly the key maps to), so a key
+still matches after an earlier turn created the shared assembly. Mappings are
+`cart_quantity`, labelled "Proposed actions · date · email". Nothing is undone
+on a failure: each key is reported mapped, storefront only, skipped or failed.
+
+`listKeyProposals`, `{ "action": "listKeyProposals" }` with the resolver's
+service key, answers the same list (`proposals`, `new_parts`, `summary`,
+`storefront`) for a nightly agent. It writes nothing: approving stays a person's.
+
+On 2026-12-06 the rules gave, for the live data: 244 unmapped keys; map 29,
+copy in a new colour or size 188 (187 new parts), storefront only 22, open 5.
+
 ## Operations → PIM resolver contract (Stage 1)
 
 `resolvePlannerBom` is a dedicated service-to-service `portal-api` action for a

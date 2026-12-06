@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v511 on both shells (api.js 434); the spec core 510, the rules core 508; CLAUDE.md at 511", () => {
+test("cache v512 on both shells (api.js 434); the spec core 510, the rules core 508; CLAUDE.md at 512", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -148,7 +148,8 @@ test("cache v511 on both shells (api.js 434); the spec core 510, the rules core 
     // 509: replace guardrails (docs/BOM_CONSISTENCY.md §4-§7): app.js changed, styles and viewer move with it.
     // 510: the third recipe, back_panel_fixed ("Fixed back panel"): app.js's comment changed, styles and viewer move with it.
     // 511: impact on every BOM and key edit, BOM check §8-§9 (Gateway migration 0084): app.js changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "511", `${f}: ${a}`);
+    // 512: Proposed actions for unmapped keys in the BOM Mapping Check: app.js changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "512", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -185,7 +186,8 @@ test("cache v511 on both shells (api.js 434); the spec core 510, the rules core 
   // 505: the 3D cover (moved by the build agent, as the COVER3D contract's portal piece 6 asks).
   // 506: the 3D cover's face per part type (moved by the build agent, as the FACE contract F10 asks).
   // 508: a part type's recipe. 509: replace guardrails. 510: the third recipe, back_panel_fixed. 511: impact on every BOM edit (0084).
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=511 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; drawing-spec-core\.mjs \?v=510, template-rules-core\.mjs \?v=508/);
+  // 512: Proposed actions for unmapped keys.
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=512 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; drawing-spec-core\.mjs \?v=510, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

@@ -188,6 +188,7 @@ export async function applyProposals(body: any, ctx: Ctx) {
     const p: any = byKey.get(`${sourceType}:${sourceKey}`);
     if (!p) { res.status = "skipped"; res.reason = "The key is mapped or marked meanwhile"; continue; }
     if (p.kind === "open") { res.status = "skipped"; res.reason = "Nothing is proposed for this key"; continue; }
+    if (p.kind === "waits") { res.status = "skipped"; res.reason = "A new colour waits for the colour variant model; nothing is copied"; continue; }
     if (String(item?.fingerprint ?? "") !== proposalFingerprint(p)) { res.status = "skipped"; res.reason = "The proposal changed since you looked: check again"; continue; }
     try {
       if (p.kind === "storefront_only") {

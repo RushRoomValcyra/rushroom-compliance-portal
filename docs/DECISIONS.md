@@ -1805,3 +1805,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/functions/_shared/key-proposal-core.mjs` (new), `supabase/functions/portal-api/handlers/key-proposals.ts` (new), `portal-api/handlers/bom-impact.ts`, `portal-api/index.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/ROADMAP.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/key-proposals.test.mjs` (new), pins in `tests/drawing-progress.test.mjs`, `tests/planner-resolver.test.mjs`.
 
 ---
+
+## 2026-12-06 — Colours are not copied: unmapped colour keys wait for the variant model (phase 0)
+
+**Context:** Matte, 2026-12-06: colour in every part and assembly name "is really messy". He approved the design "BOM variant model: colours without copied assemblies": every purchased article keeps one article number per colour, every part has a colour role (panel, handle, grip, back panel, wire, hardware), assemblies stay generic, and the resolver picks the colour per order. The proposal rules from the entry above would have created 187 colour-copied parts for 188 keys.
+
+**Decision:** Phase 0 of the rollout. A key that differs from a mapped key only in panel colour gets the proposal **waits**: nothing is copied, it cannot be applied (the server skips it and the page cannot tick it), and a colour-named assembly made by hand is not proposed either. Size copies stay, since S, M and L remain separate assemblies.
+
+**Consequences:** No migration, no data change. Cashmere and Chinchilla Grey keys stay unmapped until phase 2 resolves them through families and slots. `listKeyProposals` reports them as `waits`. `variantPlan` keeps its colour logic for now; phase 1 removes it with the colour-in-name reading.
+
+**Files changed:** `supabase/functions/_shared/key-proposal-core.mjs`, `supabase/functions/portal-api/handlers/key-proposals.ts`, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, `docs/PLANNER_MAPPINGS.md`, `docs/DECISIONS.md`, `docs/DRAWING_CONTROLS.md` (line anchors), `tests/key-proposals.test.mjs`, pin in `tests/drawing-progress.test.mjs`.
+
+---

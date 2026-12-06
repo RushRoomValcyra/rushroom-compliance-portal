@@ -114,22 +114,27 @@ Asked for by Matte 2026-12-06: "why should I sort this? … why cannot the
 database + AI suggest what to do? create new parts/assemblies, map them to
 store keys". The BOM Mapping Check opens with **Proposed actions**: for every
 key that is neither mapped nor storefront only, the rules in
-`_shared/key-proposal-core.mjs` propose one of four things, and a person ticks
+`_shared/key-proposal-core.mjs` propose one of five things, and a person ticks
 and applies.
 
 - **map**: the key is an older name of a mapped key (`color_0` → `color_white`,
   `Left_door_` → `door_left_`, a door's `handle_color_` → `handle_cutout_color_`,
   `handle_bygel_` → `handle_bar_`), or its new colour or size already exists
   under the expected name. Map it to that assembly.
-- **variant**: a mapped sibling differs in the panel colour (white, cashmere,
-  chinchilla grey) or the size (S, M, L) only. Copy the sibling's assembly with
-  every part named after that colour or size copied and renamed, all the way
-  down, and map the key to the copy. A colour after the word "handle" in a part's
-  name is the handle's and stays. A part that already has the new name is used,
-  not copied. The white sibling is copied first, then the middle size. Each
-  swapped part can be unticked ("kept as it is"), and the plan is worked out
-  again. New parts are created **active** with their links copied (quantity,
-  stage, condition, In-the-box) and listed as needing a supplier and a cost.
+- **variant**: a mapped sibling differs in the size (S, M, L) only. Copy the
+  sibling's assembly with every part named after that size copied and renamed,
+  all the way down, and map the key to the copy. A part that already has the new
+  name is used, not copied. The middle size is copied first. Each swapped part
+  can be unticked ("kept as it is"), and the plan is worked out again. New parts
+  are created **active** with their links copied (quantity, stage, condition,
+  In-the-box) and listed as needing a supplier and a cost.
+- **waits**: a mapped sibling differs in the panel colour (white, cashmere,
+  chinchilla grey). Nothing is copied and the key cannot be applied. Since
+  2026-12-06 colours come from the colour variant model (Matte approved
+  "BOM variant model: colours without copied assemblies", phase 0): purchased
+  articles keep one article number per colour, assemblies stay generic and the
+  resolver picks the colour per order. A colour-named assembly made by hand is
+  not mapped to either. From phase 2 these keys resolve through the model.
 - **storefront only**: the storefront no longer emits the key, no rule matches
   it, and no order has held it for 30 days (`QUIET_DAYS`). Proposed only when
   the storefront's key list was read.
@@ -153,6 +158,7 @@ service key, answers the same list (`proposals`, `new_parts`, `summary`,
 
 On 2026-12-06 the rules gave, for the live data: 244 unmapped keys; map 29,
 copy in a new colour or size 188 (187 new parts), storefront only 22, open 5.
+None of the colour copies were applied; since phase 0 those keys are **waits**.
 
 ## Operations → PIM resolver contract (Stage 1)
 

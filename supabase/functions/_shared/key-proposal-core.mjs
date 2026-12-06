@@ -5,9 +5,14 @@
 // For each unmapped key the rules below propose one of:
 //   map      the key is an older name of a mapped key (color_0, Left_door_,
 //            handle_color_, handle_bygel_): map it to the same assembly
-//   variant  a mapped sibling differs in the panel colour or the size only: copy
-//            the sibling's assembly with every part named after that colour or
-//            size swapped, reusing a part that already has the new name
+//   variant  a mapped sibling differs in the size only: copy the sibling's
+//            assembly with every part named after that size swapped, reusing a
+//            part that already has the new name
+//   waits    a mapped sibling differs in the panel colour only. Nothing is
+//            copied: colours come from the colour variant model (Matte
+//            2026-12-06, "BOM variant model: colours without copied
+//            assemblies"), which resolves the colour per order instead.
+//            Never applied; shown so nobody maps the key by hand to a copy.
 //   storefront_only  the storefront no longer emits the key and nothing matches it
 //   open     none of the above: the AI suggestion or a person decides
 //
@@ -187,7 +192,7 @@ export const QUIET_DAYS = 30;
  */
 export function proposalFingerprint(p) {
   if (p.kind === "storefront_only") return fingerprint(["storefront_only", p.source_type, p.source_key]);
-  if (p.kind === "open") return fingerprint(["open", p.source_type, p.source_key]);
+  if (p.kind === "open" || p.kind === "waits") return fingerprint([p.kind, p.source_type, p.source_key]);
   const name = p.kind === "map" ? p.target?.name : p.plan.creates.at(-1).name;
   return fingerprint(["build", p.source_type, p.source_key, nameKey(name)]);
 }
@@ -240,10 +245,16 @@ export function proposeKeyActions({ keys, mappings, components, edges, storefron
         .filter((s) => s.change)
         .sort((x, y) => siblingRank(x.m.source_key) - siblingRank(y.m.source_key) || x.m.source_key.localeCompare(y.m.source_key));
       let firstError = null;
-      for (const { m, change } of siblings) {
+      // A new panel colour is never copied (colour variant model, phase 0).
+      const colour = siblings.find((s) => s.change.dimension === "colour");
+      if (colour) {
+        p = { ...base, kind: "waits", via_key: colour.m.source_key, change: colour.change,
+          reason: `${PANEL_COLOURS[colour.change.to]} of ${colour.m.source_key}: waits for the colour variant model, which picks the colour per order instead of copying assemblies` };
+      }
+      for (const { m, change } of p ? [] : siblings.filter((s) => s.change.dimension === "size")) {
         const plan = variantPlan(m.target_component_id, change, { components, edges, keep });
         if (plan.error) { firstError = firstError || plan.error; continue; }
-        const what = change.dimension === "colour" ? PANEL_COLOURS[change.to] : `size ${SIZES[change.to]}`;
+        const what = `size ${SIZES[change.to]}`;
         if (plan.root.id) {
           p = { ...base, kind: "map", via_key: m.source_key, target: target(plan.root.id),
             reason: `${what} of ${m.source_key}: the assembly already exists` };
@@ -292,7 +303,7 @@ export function batchCreates(proposals) {
 
 /** Counts by kind, for the summary line. */
 export function proposalSummary(proposals) {
-  const n = { map: 0, variant: 0, storefront_only: 0, open: 0 };
+  const n = { map: 0, variant: 0, waits: 0, storefront_only: 0, open: 0 };
   for (const p of proposals) n[p.kind] = (n[p.kind] || 0) + 1;
   return { ...n, new_parts: batchCreates(proposals).length };
 }

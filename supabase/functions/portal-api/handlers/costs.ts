@@ -66,8 +66,11 @@ export async function handleCostAction(action: string, body: any, ctx: Ctx): Pro
         .in("parent_id", ids).is("effective_to", null)
         .order("sort_order", { ascending: true }).order("id", { ascending: true });
       if (ee) return json({ error: ee.message }, 400);
-      (kids || []).forEach((e: any) => edges.push(e));
-      frontier = (kids || []).map((e: any) => e.child_id);
+      // A family link (0085) has no child_id: the cost of its member is the
+      // order's, not the generic assembly's, so it is left out here.
+      const plain = (kids || []).filter((e: any) => e.child_id);
+      plain.forEach((e: any) => edges.push(e));
+      frontier = plain.map((e: any) => e.child_id);
     }
     if (!nodeMap[rootId]) return json({ error: "Component not found" }, 404);
 

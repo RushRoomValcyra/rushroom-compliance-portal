@@ -11,6 +11,7 @@
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf, keysReaching, MAX_DEPTH } from "../../_shared/bom-impact-core.mjs";
 import { keyFindings } from "./bom-consistency.ts";
+import { mappingFor, plainEdges } from "../../_shared/variant-core.mjs";
 
 export const IMPACT_ACTIONS = new Set(["previewBomImpact", "previewKeyImpact"]);
 
@@ -28,17 +29,32 @@ function chunks<T>(values: T[]): T[][] {
 }
 
 async function edgesAbove(tdb: Tdb, partId: string) {
+  // Plain links, plus (0085) the family links that hold a part as a member and
+  // the generic assembly above each stocked variant: a base key maps to the
+  // generic and reaches the part through either (plainEdges in variant-core).
   const edges: { id: string; parent_id: string; child_id: string }[] = [];
   const seen = new Set<string>([partId]);
   let frontier = [partId];
   for (let depth = 0; frontier.length && depth < MAX_DEPTH; depth++) {
     const next: string[] = [];
     for (const part of chunks(frontier)) {
-      const { data, error } = await tdb("bom_edges").select("id, parent_id, child_id")
-        .in("child_id", part).is("effective_to", null);
-      if (error) throw new Error(error.message);
-      for (const e of data || []) {
-        edges.push(e);
+      const [{ data, error }, { data: members, error: me }, { data: variants, error: ve }] = await Promise.all([
+        tdb("bom_edges").select("id, parent_id, child_id").in("child_id", part).is("effective_to", null),
+        tdb("component_variant_members").select("group_id, component_id").in("component_id", part),
+        tdb("bom_components").select("id, variant_of_id").in("id", part).not("variant_of_id", "is", null),
+      ]);
+      if (error || me || ve) throw new Error((error || me || ve).message);
+      const found: any[] = [...(data || [])];
+      const groups = [...new Set((members || []).map((m: any) => m.group_id))];
+      if (groups.length) {
+        const { data: famEdges, error: fe } = await tdb("bom_edges").select("id, parent_id, child_group_id")
+          .in("child_group_id", groups).is("effective_to", null);
+        if (fe) throw new Error(fe.message);
+        found.push(...plainEdges(famEdges || [], members || []));
+      }
+      found.push(...plainEdges([], [], variants || []));
+      for (const e of found) {
+        edges.push({ id: e.id, parent_id: e.parent_id, child_id: e.child_id });
         if (!seen.has(e.parent_id)) { seen.add(e.parent_id); next.push(e.parent_id); }
       }
     }
@@ -99,7 +115,7 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   for (const part of chunks(ids)) {
     const [{ data: comps, error: ce }, { data: maps, error: me }] = await Promise.all([
       tdb("bom_components").select("id, name, part_number, type, lifecycle_status").in("id", part),
-      tdb("planner_mappings").select("id, source_type, source_key, target_component_id, mapping_revision")
+      tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id, mapping_revision")
         .eq("is_active", true).in("target_component_id", part),
     ]);
     if (ce || me) throw new Error((ce || me).message);
@@ -141,12 +157,23 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
  * and before a key is marked storefront only or unmarked.
  */
 export async function gatherKeyImpact(tdb: Tdb, sourceType: string, sourceKey: string) {
-  const { data: maps, error } = await tdb("planner_mappings")
-    .select("id, target_component_id, is_active, mapping_revision")
-    .eq("source_type", sourceType).eq("source_key", sourceKey)
-    .order("is_active", { ascending: false }).order("mapping_revision", { ascending: false }).limit(1);
+  // The mapping the resolver would use: the key's own, else (0085) the base
+  // mapping that covers it. A switched-off exact mapping is shown when nothing
+  // else covers the key, so it can be switched on again.
+  const { data: active, error } = await tdb("planner_mappings")
+    .select("id, source_type, source_key, match, target_component_id, is_active, mapping_revision")
+    .eq("source_type", sourceType).eq("is_active", true);
   if (error) throw new Error(error.message);
-  const m = (maps || [])[0] || null;
+  const covered = mappingFor(sourceType, sourceKey, active || []);
+  let m: any = covered?.mapping ?? null;
+  if (!m) {
+    const { data: maps, error: pe } = await tdb("planner_mappings")
+      .select("id, target_component_id, is_active, mapping_revision")
+      .eq("source_type", sourceType).eq("source_key", sourceKey).eq("match", "exact")
+      .order("mapping_revision", { ascending: false }).limit(1);
+    if (pe) throw new Error(pe.message);
+    m = (maps || [])[0] || null;
+  }
   let targetName: string | null = null;
   if (m?.target_component_id) {
     const { data: c } = await tdb("bom_components").select("name").eq("id", m.target_component_id).maybeSingle();
@@ -155,7 +182,10 @@ export async function gatherKeyImpact(tdb: Tdb, sourceType: string, sourceKey: s
   const orders: any = await ordersHolding([], {}, [{ source_type: sourceType, source_key: sourceKey }]);
   if (orders.status === "ok") orders.lines = orders.lines.filter((l: any) => l.keys.length);
   return {
-    current: m ? { mapping_id: m.id, is_active: !!m.is_active, target_component_id: m.target_component_id, target_name: targetName } : null,
+    current: m ? {
+      mapping_id: m.id, is_active: !!m.is_active, target_component_id: m.target_component_id, target_name: targetName,
+      match: covered?.match ?? "exact", ...(covered?.match === "base" ? { base_key: m.source_key } : {}),
+    } : null,
     orders,
   };
 }

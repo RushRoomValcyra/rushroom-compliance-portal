@@ -31,7 +31,7 @@ async function descendantsOf(tdb: Ctx["tdb"], rootId: string): Promise<Set<strin
   while (frontier.length) {
     const { data, error } = await tdb("bom_edges").select("child_id").in("parent_id", frontier).is("effective_to", null);
     if (error) throw new Error(error.message);
-    const next = (data || []).map((r: any) => r.child_id).filter((id: string) => !seen.has(id));
+    const next = (data || []).map((r: any) => r.child_id).filter((id: string) => id && !seen.has(id));
     next.forEach((id: string) => seen.add(id));
     frontier = next;
   }

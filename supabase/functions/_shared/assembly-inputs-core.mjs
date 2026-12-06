@@ -13,13 +13,20 @@ export const canBeEligibleType = (type) => !NEVER_ELIGIBLE_TYPES.includes(type);
  * fitting_stage = 'hub'): Hub fitting already says it is put together in the
  * hub, not at the customer. Otherwise only when marked by hand (is_stocked).
  * A replaced component is never eligible.
+ * A generic assembly (0085: it links to a family, or a stocked variant points
+ * at it with variant_of_id) is never eligible either: it holds no single
+ * combination, so it cannot sit on a shelf. Its stocked variants can.
  * Returns Map id -> { marked, hub }, holding only eligible components.
  */
 export function preAssemblyEligibility({ components, edges }) {
-  const hubParents = new Set(edges.filter((edge) => edge.fitting_stage === "hub").map((edge) => edge.parent_id));
+  const generics = new Set([
+    ...edges.filter((edge) => edge.child_group_id).map((edge) => edge.parent_id),
+    ...components.filter((row) => row.variant_of_id).map((row) => row.variant_of_id),
+  ]);
+  const hubParents = new Set(edges.filter((edge) => edge.fitting_stage === "hub" && edge.child_id).map((edge) => edge.parent_id));
   const eligible = new Map();
   for (const row of components) {
-    if (!canBeEligibleType(row.type) || row.lifecycle_status === "replaced") continue;
+    if (!canBeEligibleType(row.type) || row.lifecycle_status === "replaced" || generics.has(row.id)) continue;
     const marked = row.is_stocked === true;
     const hub = hubParents.has(row.id);
     if (marked || hub) eligible.set(row.id, { marked, hub });

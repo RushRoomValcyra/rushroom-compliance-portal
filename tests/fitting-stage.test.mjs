@@ -44,7 +44,7 @@ test("NULL stays a distinct state, not a default", () => {
 test("getBom returns the stage, or the tree cannot render it", () => {
   // The recurring defect in this codebase is data written and then filtered out
   // of the query that displays it.
-  const sel = api.match(/from\("bom_edges"\)\.select\("id, parent_id, child_id, quantity, reference_designator, variant_condition, sort_order[^"]*"\)/);
+  const sel = api.match(/from\("bom_edges"\)\.select\("id, parent_id, child_id, (?:child_group_id, slot_sources, )?quantity, reference_designator, variant_condition, sort_order[^"]*"\)/);
   assert.ok(sel, "the getBom edge select was not found");
   assert.ok(sel[0].includes("fitting_stage"), "getBom does not return fitting_stage");
 });

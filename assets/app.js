@@ -5144,14 +5144,16 @@
       // qty is the rolled-up quantity through the tree; edgeQty is what THIS
       // edge carries. The column shows the roll-up, but only edgeQty is editable
       // — editing the roll-up would silently write the wrong number.
-      function walk(nodeId, qty, posNum, depth, ancestorLastFlags, edgeCondition, parentNode, edgeId, sibIndex, sibCount, edgeQty, edgeStage, edgeRef) {
+      function walk(nodeId, qty, posNum, depth, ancestorLastFlags, edgeCondition, parentNode, edgeId, sibIndex, sibCount, edgeQty, edgeStage, edgeRef, familyMember, slotSources) {
         const n = nodeMap[nodeId];
         if (!n) return;
         const children = childrenOf[nodeId] || [];
-        rows.push({ n, qty, posNum, depth, ancestorLastFlags: [...ancestorLastFlags], hasChildren: children.length > 0, edgeCondition, parentNode: parentNode || null, edgeId, sibIndex, sibCount, edgeQty, edgeStage: edgeStage ?? null, edgeRef: edgeRef === true });
+        rows.push({ n, qty, posNum, depth, ancestorLastFlags: [...ancestorLastFlags], hasChildren: children.length > 0, edgeCondition, parentNode: parentNode || null, edgeId, sibIndex, sibCount, edgeQty, edgeStage: edgeStage ?? null, edgeRef: edgeRef === true, familyMember: familyMember === true, slotSources: slotSources || null });
         if (collapsed.has(posNum)) return;
         children.forEach((e, i) => {
-          walk(e.child_id, qty * e.quantity, `${posNum}.${i + 1}`, depth + 1, [...ancestorLastFlags, i === children.length - 1], e.variant_condition, n, e.id, i, children.length, e.quantity, e.fitting_stage, e.is_reference);
+          // 0085: under a family the members are alternatives, one of which is
+          // picked per order, so their quantity does not multiply down.
+          walk(e.child_id, e.family_member ? qty : qty * e.quantity, `${posNum}.${i + 1}`, depth + 1, [...ancestorLastFlags, i === children.length - 1], e.variant_condition, n, e.id, i, children.length, e.quantity, e.fitting_stage, e.is_reference, e.family_member, e.slot_sources);
         });
       }
       // Root is already shown as the list-row header — start from its children
@@ -5202,7 +5204,7 @@
     // as "not set". (PROP-056 had meant empty = undecided; that reading is gone.)
     const stageTally = (() => {
       const t = { hub: 0, site: 0, asis: 0 };
-      (edges || []).forEach((e) => { t[fittingStage(e.fitting_stage) ? e.fitting_stage : "asis"] += 1; });
+      (edges || []).filter((e) => !e.family_member).forEach((e) => { t[fittingStage(e.fitting_stage) ? e.fitting_stage : "asis"] += 1; });
       return t;
     })();
     const stageStrip = el("div", { style: "display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap" },
@@ -5239,7 +5241,7 @@
         style: "display:grid;grid-template-columns:6rem 1fr 4rem 5rem 7rem 15rem;gap:0.5rem;padding:0.2rem 0.5rem 0.35rem;font-size:0.6875rem;font-weight:700;color:var(--muted,#8b93a1);text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--border,#e2e8f0);margin-bottom:0.15rem;position:sticky;top:0;z-index:1;background:var(--bg,#fff)",
       }, ["Pos.", isDynamicBom ? "Configuration" : "Part", "Qty", "Fitted", "Status", ""].map((t, i) => el("span", { style: i >= 2 && i <= 4 ? "text-align:center" : "" }, t))));
 
-      rows.forEach(({ n, qty, posNum, depth, ancestorLastFlags, hasChildren, edgeCondition, parentNode, edgeId, sibIndex, sibCount, edgeQty, edgeStage, edgeRef }) => {
+      rows.forEach(({ n, qty, posNum, depth, ancestorLastFlags, hasChildren, edgeCondition, parentNode, edgeId, sibIndex, sibCount, edgeQty, edgeStage, edgeRef, familyMember, slotSources }) => {
         const isCollapsed = collapsed.has(posNum);
         const isFamily = n.type === "product_family";
         // PROP-036 — guards say what they MEAN. `depth` is positional only (it
@@ -5440,6 +5442,39 @@
           tog,
           nameBlock,
         ]);
+
+        // 0085: a family link and the family's members are shown, not edited
+        // here: the family row says which attributes pick the member, and a
+        // member row opens its part. Families are changed by migration for now.
+        if (n.type === "variant_family" || familyMember) {
+          const isFam = n.type === "variant_family";
+          const picks = isFam && slotSources
+            ? Object.entries(slotSources).map(([k, v]) => `${k} ← ${v && v.key ? `key ${v.key}` : v && v.rule ? `rule ${v.rule}` : v && v.value ? v.value : "?"}`).join(", ")
+            : "";
+          wrap.append(el("div", {
+            style: `display:grid;grid-template-columns:6rem 1fr 4rem 5rem 7rem 15rem;gap:0.5rem;align-items:center;padding:0.3rem 0.5rem;border-left:3px ${isFam ? "dotted #7c3aed" : "solid transparent"};border-radius:3px;margin-bottom:1px;cursor:default${isFam ? ";background:#7c3aed0d" : ""}`,
+            ondblclick: isFam ? null : (ev) => { ev.stopPropagation(); openComponentDetail(n.id, token, detailPanel, n, role); },
+          }, [
+            el("span", { style: "font-family:monospace;font-size:0.75rem;font-weight:600;color:var(--muted,#8b93a1)" }, posNum),
+            el("div", { style: "display:flex;align-items:center;gap:0.1rem;min-width:0;overflow:hidden" }, [
+              el("span", { style: "font-family:monospace;white-space:pre;color:var(--muted,#8b93a1);font-size:0.75rem;flex-shrink:0;opacity:0.6" }, connector(depth, ancestorLastFlags)),
+              tog,
+              el("div", { style: "min-width:0;flex:1;overflow:hidden" }, [
+                el("div", { style: "display:flex;align-items:center;gap:0.3rem;min-width:0" }, [
+                  el("span", { style: `font-weight:${isFam ? 700 : 500};overflow:hidden;text-overflow:ellipsis;white-space:nowrap` }, n.name),
+                  isFam ? el("span", { title: "A family: one member is picked per order, by the attributes beside it", style: "font-size:0.6875rem;font-weight:700;background:#7c3aed1a;color:#7c3aed;border:1px dotted #7c3aed88;border-radius:4px;padding:0 5px;white-space:nowrap" }, "FAMILY") : null,
+                  !isFam && n.attributes ? el("span", { style: "font-size:0.6875rem;color:var(--muted,#8b93a1);white-space:nowrap" }, Object.values(n.attributes).join(" · ")) : null,
+                ].filter(Boolean)),
+                el("div", { style: "font-family:monospace;font-size:0.6875rem;color:var(--muted,#8b93a1);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" }, isFam ? `picks by ${picks || (n.attributes || []).join(", ")}` : n.part_number),
+              ]),
+            ]),
+            el("span", { style: "text-align:center;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, familyMember ? "or" : `×${edgeQty}`),
+            el("span", { style: "text-align:center;font-size:0.75rem;color:var(--muted,#8b93a1)" }, familyMember ? "" : (edgeStage || "—")),
+            el("div", { style: "display:flex;justify-content:center" }, familyMember ? lifecycleBadge(n.lifecycle_status) : ""),
+            el("div", {}, ""),
+          ]));
+          return;
+        }
 
         const row = el("div", {
           // PROP-070: an In-the-box row is tinted cardboard with a dashed edge —
@@ -6682,8 +6717,10 @@
     const keyRow = (k) => el("div", { style: "padding:0.3rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem" }, [
       el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;align-items:baseline" }, [
         el("span", { style: "font-family:monospace;font-size:0.75rem" }, `${k.source_type}: ${k.source_key}`),
+        // 0085: a base mapping stands for the key in every colour and handle.
+        k.match === "base" ? el("span", { style: `font-size:0.6875rem;color:${muted}`, title: "A base mapping: covers this key in every colour and handle" }, "(all colours)") : null,
         el("span", { style: `font-weight:600;color:${core.OUTCOME_WARN.has(k.outcome) ? warnColor : okColor}` }, core.OUTCOME_TEXT[k.outcome]),
-      ]),
+      ].filter(Boolean)),
       el("div", { style: `font-size:0.75rem;color:${muted}` }, k.direct ? "Points straight at the part" : k.chain.map((c) => c.name).join(" → ")),
       ...(findingsBy.get(k.mapping_id) || []).map((f) => el("div", { style: `font-size:0.75rem;color:${warnColor}` }, keyFindingText(f))),
     ]);
@@ -9148,7 +9185,8 @@
                 el("td", {}, p.parent ? p.parent.name : "—"),
                 el("td", { style: "font-family:monospace;font-size:0.75rem;color:var(--muted,#8b93a1)" }, p.parent ? p.parent.part_number : "—"),
                 el("td", {}, `×${p.quantity}`),
-                el("td", { style: "color:var(--muted,#8b93a1)" }, p.reference_designator || "—"),
+                // 0085: held through a family link, picked by colour or handle at order time.
+                el("td", { style: "color:var(--muted,#8b93a1)" }, p.via_family ? `via family "${p.via_family}"` : (p.reference_designator || "—")),
               ]))),
             ]))
           : el("div", { style: "font-size:0.875rem;color:var(--muted,#8b93a1);margin-top:0.25rem" }, "Not linked in any assembly."),
@@ -11197,10 +11235,21 @@
     const GROUP_PAGE_SIZE = 20;
 
     const mapKeyOf = (type, key) => `${type}\u0000${key}`;
+    // A key is mapped by its own active mapping or (0085) by the base mapping
+    // that covers it in every colour and handle. idx.get(...) gives the mapping
+    // that applies, with match "base" when it is the base one.
     function activeMappingIndex() {
-      const idx = new Map();
-      for (const m of allMappings) if (m.is_active) idx.set(mapKeyOf(m.source_type, m.source_key), m);
-      return idx;
+      const own = new Map();
+      const active = allMappings.filter((m) => m.is_active);
+      for (const m of active) if ((m.match ?? "exact") === "exact") own.set(mapKeyOf(m.source_type, m.source_key), m);
+      const lookup = window.PortalVariantCore ? window.PortalVariantCore.mappingLookup(active) : null;
+      const find = (mk) => {
+        if (own.has(mk)) return own.get(mk);
+        if (!lookup) return undefined;
+        const [type, key] = mk.split("\u0000");
+        return lookup(type, key)?.mapping;
+      };
+      return { has: (mk) => !!find(mk), get: find };
     }
     const SOURCE_TYPES = [
       ["module", "Module — modules[].module"], ["interior", "Interior — modules[].interior[]"],
@@ -11356,7 +11405,9 @@
         list.replaceChildren(el("div", { class: "table-wrap" }, el("table", { class: "data-table" }, [
           el("thead", {}, el("tr", {}, ["Source", "BOM Node Target", "Multiplicity", "Revision", "Status", ""].map((h) => el("th", {}, h)))),
           el("tbody", {}, mappings.map((m) => el("tr", {}, [
-            el("td", {}, [el("strong", {}, m.source_type), el("div", { class: "muted", style: "font-family:monospace;font-size:var(--text-xs)" }, m.source_key)]),
+            el("td", {}, [el("strong", {}, m.source_type), el("div", { class: "muted", style: "font-family:monospace;font-size:var(--text-xs)" }, m.source_key),
+              // 0085: a base mapping covers the key in every colour and handle.
+              m.match === "base" ? el("div", { class: "muted", style: "font-size:var(--text-xs)" }, "all colours and handles") : null].filter(Boolean)),
             el("td", {}, m.target ? `${m.target.name}${m.target.part_number ? ` · ${m.target.part_number}` : ""}` : "Target no longer exists"),
             el("td", {}, "Cart-derived"),
             el("td", {}, `r${m.mapping_revision}${m.release_label ? ` · ${m.release_label}` : ""}`),
@@ -11496,13 +11547,13 @@
               return el("div", { class: "key-row" }, [
                 el("div", { style: "min-width:0" }, [
                   el("div", { style: "display:flex;gap:0.5rem;align-items:center" }, [
-                    el("span", { class: `badge-status ${m ? "s-done" : "s-todo"}` }, m ? "Mapped" : "Not mapped"),
+                    el("span", { class: `badge-status ${m ? "s-done" : "s-todo"}`, title: m && m.match === "base" ? `Covered by the mapping for ${m.source_key}, in every colour and handle` : null }, m ? (m.match === "base" ? "Mapped · all colours" : "Mapped") : "Not mapped"),
                     el("code", { style: "font-size:var(--fs-sm)" }, item.source_key),
                     item.label && item.label !== item.source_key ? el("span", { style: "color:var(--muted,#8b93a1);font-size:var(--fs-sm)" }, `— ${item.label}`) : null,
                   ].filter(Boolean)),
                   m
                     ? el("div", { style: "font-size:var(--fs-xs);color:var(--muted,#8b93a1);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" },
-                        `→ ${targetName} · r${m.mapping_revision}`)
+                        `→ ${targetName} · r${m.mapping_revision}${m.match === "base" ? ` · via ${m.source_key}` : ""}`)
                     : el("div", { style: "font-size:var(--fs-xs);color:var(--muted,#8b93a1);margin-top:2px;font-style:italic" }, "No mapping yet"),
                 ]),
                 el("div", { style: "display:flex;gap:0.35rem;flex-shrink:0" }, [
@@ -12285,10 +12336,11 @@
         missing_target:  { label: "BOM component deleted",           color: "#fee2e2", border: "#fca5a5", text: "#991b1b", hint: "The mapping target no longer exists in the BOM. Recreate the component, then update the mapping." },
         obsolete_target: { label: "BOM component replaced/obsolete", color: "#fef3c7", border: "#fcd34d", text: "#92400e", hint: "The mapped component is marked Replaced. Update the mapping to point to the current replacement." },
         flagged_target:  { label: "BOM component flagged",           color: "#fef3c7", border: "#fcd34d", text: "#92400e", hint: "The mapped component is flagged. Review the component and update the mapping if needed." },
+        missing_variant: { label: "No article in this colour",        color: "#ede9fe", border: "#c4b5fd", text: "#5b21b6", hint: "The key is covered by a mapping for all colours, but a family on the way down has no article in this colour or handle. Add the article to the family; until then the order line is blocked." },
         no_mapping:      { label: "No mapping",                      color: "#f1f5f9", border: "#cbd5e1", text: "#334155", hint: "No active mapping exists for this planner key. Create the BOM component if it doesn't exist, then map it." },
       };
 
-      const grouped = { missing_target: [], obsolete_target: [], flagged_target: [], no_mapping: [] };
+      const grouped = { missing_target: [], obsolete_target: [], flagged_target: [], missing_variant: [], no_mapping: [] };
       for (const g of gaps) (grouped[g.status] || grouped.no_mapping).push(g);
 
       const resolvedKeys = new Set();
@@ -12495,6 +12547,11 @@
                   el("td", {}, el("span", { style: "font-size:0.6875rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#92400e" }, g.target?.lifecycle_status || "—")),
                 ] : []),
                 ...(status === "no_mapping" ? [createMatchCell(g)] : []),
+                ...(status === "missing_variant" ? [
+                  el("td", {}, [el("code", { style: "font-size:0.75rem" }, g.base_key || "—"), g.target ? el("div", { class: "muted", style: "font-size:0.75rem" }, g.target.name) : null].filter(Boolean)),
+                  el("td", {}, [el("strong", {}, g.family_name || "A family"),
+                    g.attributes ? el("div", { class: "muted", style: "font-size:0.75rem" }, Object.entries(g.attributes).map(([k, v]) => `${k}: ${v}`).join(" · ")) : null].filter(Boolean)),
+                ] : []),
                 ...(actionCell ? [actionCell] : []),
               ]);
             }));
@@ -12513,6 +12570,7 @@
                   ...(status === "missing_target" ? [el("th", {}, "Was mapped to (ID)")] : []),
                   ...(status === "obsolete_target" || status === "flagged_target" ? [el("th", {}, "Current target"), el("th", {}, "Status")] : []),
                   ...(status === "no_mapping" ? [el("th", {}, "BOM match"), el("th", {})] : []),
+                  ...(status === "missing_variant" ? [el("th", {}, "Covered by"), el("th", {}, "Missing in family")] : []),
                 ])),
                 tbody,
               ])),

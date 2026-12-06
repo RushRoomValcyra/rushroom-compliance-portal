@@ -25,7 +25,7 @@ function view() {
 test("every saved key says whether it is mapped", () => {
   const v = view();
   assert.ok(/badge-status \$\{m \? "s-done" : "s-todo"\}/.test(v), "the key rows carry no mapped/unmapped badge");
-  assert.ok(/"Mapped" : "Not mapped"/.test(v), "the badge does not state the two states");
+  assert.ok(/"Mapped"\) : "Not mapped"/.test(v) || /"Mapped" : "Not mapped"/.test(v), "the badge does not state the two states");
   // Both badge classes must actually exist, or the state renders unstyled.
   for (const cls of [".badge-status", ".s-done", ".s-todo"]) {
     assert.ok(css.includes(cls), `${cls} is not defined in styles.css`);
@@ -47,7 +47,8 @@ test("the two sections share state instead of loading independently", () => {
   assert.ok(/renderCatalog\(\);\n        const mappings = allMappings/.test(v),
     "saving or deactivating a mapping does not repaint the key list");
   // "Mapped" must mean an ACTIVE mapping, regardless of the Show inactive toggle.
-  assert.ok(/if \(m\.is_active\) idx\.set\(/.test(v),
+  // 0085: the index takes active mappings only, its own and (via mappingLookup) the base ones.
+  assert.ok(/const active = allMappings\.filter\(\(m\) => m\.is_active\);/.test(v),
     "an inactive mapping would still mark its key as mapped");
 });
 

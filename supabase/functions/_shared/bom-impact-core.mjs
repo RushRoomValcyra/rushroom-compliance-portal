@@ -90,6 +90,8 @@ export function keysReaching(partId, ancestors, mappings, components) {
       mapping_id: m.id,
       source_type: m.source_type,
       source_key: m.source_key,
+      // "base" (0085): the key without colour and handle; it covers every colour.
+      match: m.match ?? "exact",
       mapping_revision: m.mapping_revision ?? null,
       target: info(target),
       direct,

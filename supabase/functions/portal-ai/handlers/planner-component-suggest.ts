@@ -164,6 +164,7 @@ RULES:
             .eq("parent_id", best.id)
             .is("effective_to", null)
             .eq("is_reference", false)
+            .not("child_id", "is", null)
             .order("sort_order");
 
           if (edges && edges.length) {

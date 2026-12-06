@@ -42,7 +42,8 @@ export async function handleCostReviewAction(action: string, body: any, ctx: Ctx
     try {
       [nodes, edges, costs] = await Promise.all([
         all(() => tdb("bom_components").select("id, part_number, name, type, make_or_buy, lifecycle_status").order("id")),
-        all(() => tdb("bom_edges").select("id, parent_id, child_id, quantity, sort_order, is_reference").is("effective_to", null).order("id")),
+        // Plain links only: a family link (0085) is costed per order, by the member picked.
+        all(() => tdb("bom_edges").select("id, parent_id, child_id, quantity, sort_order, is_reference").is("effective_to", null).not("child_id", "is", null).order("id")),
         all(() => tdb("component_costs").select("component_id, kind, unit_cost, unit_currency, transport_pct, customs_pct").order("id")),
       ]);
     } catch (e: any) { return json({ error: e?.message || "Could not read the BOM" }, 400); }

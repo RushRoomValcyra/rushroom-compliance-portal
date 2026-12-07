@@ -673,3 +673,64 @@ Approved by Matte ("yes").
 - The Variants page intro no longer says links "are made in a migration until phase C".
 - `tests/variants-page.test.mjs` fails if the old words come back. v525.
 
+
+### Variants at scale: product families (2026-12-07, migration 0088)
+
+Matte 2026-12-07: "UI/UX must be prepared for SCALE" (about 100 product families, about 1,000
+geometries, about 10 colours: some 10,000 articles). Design: https://claude.ai/artifact/NC1hM4AHeC6J2JwX4RjMmq.
+Matte approved all nine recommendations ("Approve, start phases 1 and 2"). This is phases 1 and 2:
+the data and the read-only screens. Nothing here changes a link, a mapping, an article's attributes
+or the resolver.
+
+**Data (0088).**
+- `product_families` is reused for a range of finished products. The test rows Model A and Model B
+  (with their member, routing step and work order) are deleted, by name. Each family gains `code`
+  (a slug of the name, never renamed: trigger), `status` (draft, active, phasing_out, retired),
+  `sort_order` and `updated_at`.
+- `product_family_groups`: which variant groups (one geometry each) belong to a family.
+- `product_family_offers`: which attribute values (colours) a family offers, as planned, active,
+  phasing_out or retired. A trigger keeps family, group, offer and value in one organisation.
+- `component_variant_groups` gains `code` (never renamed), `name_template` (for generated names in
+  phase 3), `part_type_id` and `column_attribute` (the attribute the family grid uses as columns;
+  a trigger checks it is one of the group's attributes).
+- Indexes for search (trigram on name and part number), attributes (GIN) and the joins.
+- Seed: one family per organisation that has groups, **VALCYRA Wardrobe** (`wardrobe`, active), with
+  every group linked, every value a live member carries offered as active, and Cashmere and
+  Chinchilla Grey offered as planned.
+- The BOM node type `product_family` (Dynamic BOM) is retired: the type CHECK no longer accepts it,
+  and the migration stops if any component still has it (none live).
+
+**Reads.** One database function per screen, paged and counted in SQL, closed to the browser roles:
+`variant_family_list` (50 a page, 200 at most), `variant_family_grid` (one family: offers,
+geometries, members with supplier-number and cost flags), `variant_gap_list` (100 a page, 500 at
+most) and `variant_article_facts`. portal-api actions, Rushroom only: `listProductFamilyPage`,
+`getProductFamilyGrid`, `listVariantGaps`, and `listVariantNeeds`, which runs the resolver (contract
+v4) over the keys a base mapping covers and returns the combinations a live key waits for, per
+group and per family. It is the slow part, so the page asks for it beside the list, not before.
+
+Measured on a local copy: live data gives the same `bom_components`, members and groups before
+and after 0088 (md5), 9 geometries and 14 offers (12 active, 2 planned) in VALCYRA Wardrobe, and
+20 articles in the gaps list (all 20 without a supplier article number, 5 without cost). On a copy
+grown to 18,216 components: family list 35–57 ms, one family's grid 6 ms, gaps list 7–172 ms.
+
+**Screens (BOM → Variants).**
+- **Product families** (first tab): search, status, "only families with gaps", 50 a page. Columns:
+  geometries, colours (offered + planned), articles, no supplier no., no cost, needed now.
+- **The family grid**: one table per column attribute (panels by panel colour, handles by handle
+  colour); a row per geometry, split by its other attributes; a column per offered value. A cell is
+  the article (green: ready; amber: no supplier no. or no cost; dimmed: retired), "Needed now" (red,
+  a live key waits for it), "Planned" or "—". 200 rows, then "Show more". A cell opens the part in
+  a new tab (`?part=`).
+- **Gaps** (replaces Coverage): articles in a variant group without a supplier article number or a
+  cost, 100 a page, with search.
+- **Variant groups** and **Attributes** are as before; they load the whole variant model only when
+  opened.
+
+**Not built (phase 3 onwards).** Adding a colour to a family, Create missing, Phase out, Retire,
+generated names, the supplier import. Valid combinations per row: today a row lists the
+combinations its members have, so a column a geometry should never have (a knob in silver, say)
+shows "—", not a rule. Phase 3 needs a rule for which combinations a geometry may have.
+
+**Impact.** Storefront keys and planner mappings: none (no mapping or link touched; parity checked).
+Order lines and the resolver: none (the resolver reads none of the new columns or tables). Picking
+and costing: none. Order Operations: no contract change.

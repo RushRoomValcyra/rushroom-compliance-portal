@@ -37,7 +37,7 @@ export const TENANT_TABLES = new Set([
   // PROP-026: Component image gallery
   "component_images",
   // PROP-030: Manufacturing BOM + product families (migration 0019)
-  "product_families", "product_family_members",
+  "product_families", "product_family_members", "product_family_groups", "product_family_offers",
   "component_routing_steps", "work_orders", "work_order_steps", "work_order_components",
   // PROP-031: Component metadata (migration 0020)
   "component_metadata",

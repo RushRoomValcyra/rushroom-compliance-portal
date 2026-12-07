@@ -12,7 +12,7 @@ type Ctx = {
   meterAi: (aj: any) => Promise<void>;
 };
 
-const COMPONENT_TYPES = ["part", "raw_material", "sub_assembly", "phantom_assembly", "finished_good", "spare_part", "product_family"];
+const COMPONENT_TYPES = ["part", "raw_material", "sub_assembly", "phantom_assembly", "finished_good", "spare_part"];
 
 const BATCH_SCHEMA = {
   type: "object",

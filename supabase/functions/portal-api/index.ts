@@ -89,7 +89,8 @@ import {
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-component.ts";
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
-import { VARIANT_EDIT_ACTIONS, handleVariantEdit } from "./handlers/variant-edit.ts";
+import { VARIANT_EDIT_ACTIONS, handleVariantEdit, liveKeys } from "./handlers/variant-edit.ts";
+import { VARIANT_FAMILY_ACTIONS, handleVariantFamilyAction } from "./handlers/variant-families.ts";
 import { buildRegister } from "../_shared/variant-model-core.mjs";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
@@ -238,9 +239,11 @@ const APP_BASE = (Deno.env.get("APP_BASE_URL") ?? "https://engineeringcompliance
 // PROP-058: phantom_assembly is structural only — never built, stocked or
 // picked. Declared once; the two call sites used to carry their own copies.
 // Kept in step with the CHECK in migration 0037.
-const COMPONENT_TYPES = ["part", "raw_material", "sub_assembly", "phantom_assembly", "finished_good", "spare_part", "product_family"];
+// 0088 retired product_family as a BOM node type: a product family is now a
+// range of finished products (product_families), not a node in the tree.
+const COMPONENT_TYPES = ["part", "raw_material", "sub_assembly", "phantom_assembly", "finished_good", "spare_part"];
 // Types with no physical identity of their own, so no part category applies.
-const CATEGORYLESS_TYPES = ["sub_assembly", "phantom_assembly", "product_family"];
+const CATEGORYLESS_TYPES = ["sub_assembly", "phantom_assembly"];
 const FITTING_STAGES = ["hub", "site"];
 const FITTING_STAGE_LABEL: Record<string, string> = {
   hub: "at the logistics hub", site: "on site during installation",
@@ -8613,6 +8616,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
     return await handleVariantEdit(action, body, { role, isAdmin, tdb, session, organizationId, fetchStorefrontKeys });
   }
 
+  // --- Variants at scale (0088): product families, the family grid, the gaps list — read only, paged in SQL --
+  if (VARIANT_FAMILY_ACTIONS.has(action)) {
+    return await handleVariantFamilyAction(action, body, { role, tdb, organizationId, fetchStorefrontKeys });
+  }
+
   // --- BOM: proposed actions for unmapped storefront keys — role-checked inside --
   if (KEY_PROPOSAL_ACTIONS.has(action)) {
     const { data: who } = session.uid ? await db.from("users").select("name").eq("id", session.uid).maybeSingle() : { data: null };
@@ -15011,21 +15019,14 @@ const handleRequest = async (req: Request): Promise<Response> => {
   // storefront emits, or a cart has shown, blocks on it (missing_variant).
   if (action === "listVariantModel") {
     if (role !== "rushroom") return json({ error: "Rushroom only" }, 403);
-    const [{ data: catalogRows, error: catalogErr }, { data: mappingRows, error: mappingErr }, storefront] = await Promise.all([
-      tdb("planner_catalog_entries").select("source_type, source_key, storefront_only"),
+    const [{ data: mappingRows, error: mappingErr }, live] = await Promise.all([
       tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id").eq("is_active", true),
-      fetchStorefrontKeys(),
+      liveKeys(tdb, fetchStorefrontKeys),
     ]);
-    if (catalogErr) return json({ error: catalogErr.message }, 400);
     if (mappingErr) return json({ error: mappingErr.message }, 400);
-    const only = new Set((catalogRows || []).filter((r: any) => r.storefront_only).map((r: any) => `${r.source_type}:${r.source_key}`));
-    const seen = new Map<string, { source_type: string; source_key: string }>();
-    for (const k of [...(catalogRows || []), ...storefront.keys]) {
-      const id = `${k.source_type}:${k.source_key}`;
-      if (!only.has(id)) seen.set(id, { source_type: k.source_type, source_key: k.source_key });
-    }
+    const storefront = { ok: live.storefront_ok };
     const covers = mappingLookup(mappingRows || []);
-    const keys = [...seen.values()].filter((k) => covers(k.source_type, k.source_key)?.match === "base");
+    const keys = live.keys.filter((k: any) => covers(k.source_type, k.source_key)?.match === "base");
     try {
       const model = await loadVariantModel(tdb, keys);
       // Phase B: the register is changed by admins only (Matte 2026-12-06).
@@ -15450,8 +15451,12 @@ const handleRequest = async (req: Request): Promise<Response> => {
     if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
     const { name, description } = body;
     if (!name?.trim()) return json({ error: "name required" }, 400);
+    // 0088: every family has a code that is never renamed; derived from the name.
+    const code = String(body.code || name).toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
+    if (!/^[a-z][a-z0-9_]{0,59}$/.test(code)) return json({ error: "The name must start with a letter" }, 400);
     const { data, error } = await tdb("product_families")
-      .insert({ name: name.trim(), description: description?.trim() || null }).select("id").maybeSingle();
+      .insert({ name: name.trim(), code, description: description?.trim() || null }).select("id").maybeSingle();
     if (error) return json({ error: error.message }, 400);
     return json({ ok: true, id: data.id });
   }

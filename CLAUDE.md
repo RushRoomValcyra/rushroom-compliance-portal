@@ -149,7 +149,7 @@ Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_cat
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
         (listStorefrontKeys); its trigger strips them from new order lines
 Family recipes (v508, no new table; docs/DRAWING_TEMPLATES.md "Recipe"): a part type's body may carry
-        recipe: "<name>" (plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front); the engine then draws the type's parts with
+        recipe: "<name>" (plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front, universal_plinth, edge_drilled_shelf); the engine then draws the type's parts with
         recipes/<name>.py on recipe_kit.py instead of the type's rules. Set in the type sandbox, one Save.
         The Base and a drawing's patch refuse the key. A new family = the engine's recipe first, then its
         name in TYPE_RECIPE_CHOICES (_shared/drawing-spec-core.mjs)
@@ -167,6 +167,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=523 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=516; drawing-spec-core.mjs ?v=520, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=524 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=516; drawing-spec-core.mjs ?v=522, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

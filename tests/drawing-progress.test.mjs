@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v523 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 523", () => {
+test("cache v524 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 524", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -160,8 +160,9 @@ test("cache v523 on both shells (api.js 434); the spec core 515, the rules core 
     // 520: the seventh recipe, drawer_front ("Drawer front"): app.js's comment changed, styles and viewer move with it.
     // 521: the old PROP-035 Variant groups card and its five free-text actions removed: app.js changed, styles and viewer move with it.
     // 522: the part and assembly card simplified (seven tabs, one Save): app.js changed, styles and viewer move with it.
-    // 523: the card opens with one getComponentSummary call: app.js changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "523", `${f}: ${a}`);
+    // 523: the eighth and ninth recipes, universal_plinth ("Universal plinth") and edge_drilled_shelf ("Edge-drilled shelf"): app.js's comment changed, styles and viewer move with it.
+    // 524: the card opens with one getComponentSummary call: app.js changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "524", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -180,7 +181,8 @@ test("cache v523 on both shells (api.js 434); the spec core 515, the rules core 
   // 513: the fourth and fifth recipes, loose_shelf_top_panel and fixed_led_shelf, in the spec core; the rules core stays 508.
   // 515: the sixth recipe, bottom_panel, in the spec core; the rules core stays 508.
   // 520: the seventh recipe, drawer_front, in the spec core; the rules core stays 508.
-  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=520/);
+  // 522: the eighth and ninth recipes, universal_plinth and edge_drilled_shelf, in the spec core; the rules core stays 508.
+  assert.match(read("index.html"), /drawing-spec-core\.mjs\?v=522/);
   // 498: step 9's probeCounts and probeLine (the Ask card's counts before Add) in the rules core; the spec core stays 497.
   assert.match(read("index.html"), /template-rules-core\.mjs\?v=508/);
   // CLAUDE.md moved to 483 with grooves (by the session, not the build agents; GROOVES D16), 484 with cmd/ctrl selection.
@@ -204,8 +206,8 @@ test("cache v523 on both shells (api.js 434); the spec core 515, the rules core 
   // 512: Proposed actions for unmapped keys. 513: the fourth and fifth recipes, loose_shelf_top_panel and fixed_led_shelf.
   // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel. 516: colour variants phase 2 (0086).
   // 517: the Variants page, phase A.
-  // 520: the seventh recipe, drawer_front.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=523 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=516; drawing-spec-core\.mjs \?v=520, template-rules-core\.mjs \?v=508/);
+  // 520: the seventh recipe, drawer_front. 522: the part and assembly card simplified. 523: the eighth and ninth recipes, universal_plinth and edge_drilled_shelf. 524: the card opens with one call.
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=524 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=516; drawing-spec-core\.mjs \?v=522, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

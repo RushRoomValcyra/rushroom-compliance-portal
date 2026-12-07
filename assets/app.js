@@ -19440,7 +19440,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
 
     // ---- A type sandbox: the family recipe that draws its parts ("Recipe") ----
-    // One row, as the 3D cover face row above it: Recipe · None / Plinth / Removable back panel / Fixed back panel / Loose shelf / top panel / Fixed / LED shelf / Bottom panel, one Set.
+    // One row, as the 3D cover face row above it: Recipe · None / Plinth / Removable back panel / Fixed back panel / Loose shelf / top panel / Fixed / LED shelf / Bottom panel / Drawer front, one Set.
     // "None" is sent as null (the key leaves the type body and the type's rules draw).
     function dtplSbTypeRecipe(S) {
       const SC = specCore();

@@ -19,11 +19,11 @@ const recipe = (v) => ({ op: "set_recipe", recipe: v });
 const IN_BASE = "recipe: lives in a part type, not the Base";
 const IN_PATCH = "recipe: lives in a part type, not a drawing's patch";
 const NOT_TEXT = "recipe must be text";
-const unknown = (v) => `recipe: no recipe named ${JSON.stringify(v)} (the portal has: plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel)`;
+const unknown = (v) => `recipe: no recipe named ${JSON.stringify(v)} (the portal has: plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front)`;
 
 test("the key: recipe, the five recipes the engine holds, the refusals", () => {
   assert.equal(S.TYPE_RECIPE_KEY, "recipe");
-  assert.deepEqual([...S.TYPE_RECIPE_CHOICES], ["plinth", "back_panel_removable", "back_panel_fixed", "loose_shelf_top_panel", "fixed_led_shelf", "bottom_panel"]);
+  assert.deepEqual([...S.TYPE_RECIPE_CHOICES], ["plinth", "back_panel_removable", "back_panel_fixed", "loose_shelf_top_panel", "fixed_led_shelf", "bottom_panel", "drawer_front"]);
   assert.ok(Object.isFrozen(S.TYPE_RECIPE_CHOICES) && Object.isFrozen(S.TYPE_RECIPE_WORDS));
   for (const v of S.TYPE_RECIPE_CHOICES) assert.ok(S.TYPE_RECIPE_WORDS[v], `${v} has words`);
   assert.equal(S.TYPE_RECIPE_OP, "set_recipe");
@@ -37,6 +37,7 @@ test("the key: recipe, the five recipes the engine holds, the refusals", () => {
   assert.equal(S.typeRecipeWords("loose_shelf_top_panel"), "Loose shelf / top panel");
   assert.equal(S.typeRecipeWords("fixed_led_shelf"), "Fixed / LED shelf");
   assert.equal(S.typeRecipeWords("bottom_panel"), "Bottom panel");
+  assert.equal(S.typeRecipeWords("drawer_front"), "Drawer front");
   assert.equal(S.typeRecipeWords(null), "None");
   // Not a House style key, not a template key, not in the drawing Ask's vocabulary.
   assert.equal(S.validateHouseStyle({ recipe: "plinth" }).error, "style: unknown key recipe");

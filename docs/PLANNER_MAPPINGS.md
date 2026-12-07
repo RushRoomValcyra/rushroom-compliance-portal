@@ -410,7 +410,8 @@ Product BOM → **Variants**, next to the Studio BOM link. Design: Claude Doc
 "Variants settings in the Gateway: design"
 (https://claude.ai/artifact/N6jcSxhjBgE336YVwuEDVj). Matte 2026-12-06: only
 admins change the register; the page sits under Product BOM; the old Variant
-groups card is read only now and goes when the Families tab covers it; **Make a
+groups card is read only now and goes when the Families tab covers it (gone
+2026-12-07, see "Old Variant groups card removed" below); **Make a
 variant creates every colour at once** (the warehouse is not set up yet); phase A
 first.
 
@@ -638,3 +639,19 @@ Every edit creates a new row with a higher `mapping_revision`, `supersedes_id`,
 longer active. Deactivation retains the row with an explicit timestamp and
 actor. A future authenticated Operations → PIM resolver should consume only
 active latest mappings, then resolve `target_component_id` in its own tenant.
+
+### Old Variant groups card removed (2026-12-07, no migration)
+
+Matte 2026-12-07: "remove the old variants group card". Every PROP-035 group was
+already a family with registered attributes (9 groups, 22 members, checked live),
+so the Families tab covers them all.
+
+- portal-api: `createVariantGroup`, `listVariantGroups`, `deleteVariantGroup`,
+  `addVariantMember` and `removeVariantMember` are removed. They wrote a free-text
+  value the resolver never reads, and skipped the impact preview. Families now change
+  only through `previewVariantChange` / `saveVariantChange`.
+- The part Overview's Variants section no longer falls back to the free-text
+  `variant_attribute`; it shows the family's registered attributes.
+- The `variant_attribute` column stays (the variant change core still fills it), so
+  no migration. `listComponentVariants` stays: the Overview section reads it.
+- `tests/variants-page.test.mjs` fails if an action or the fallback comes back. v521.

@@ -734,3 +734,63 @@ shows "—", not a rule. Phase 3 needs a rule for which combinations a geometry 
 **Impact.** Storefront keys and planner mappings: none (no mapping or link touched; parity checked).
 Order lines and the resolver: none (the resolver reads none of the new columns or tables). Picking
 and costing: none. Order Operations: no contract change.
+
+### Variants at scale, phase 3: Add colour, Create missing, Phase out (2026-12-07, migration 0089)
+
+Matte 2026-12-07 ("go"). Three actions on the family grid, each previewed over every live key with
+the resolver (contract v4) and the open orders, and saved by one database function,
+`variant_family_save` (0089), so an action is one transaction. The save recomputes the preview and
+refuses a different fingerprint (409), as every Variants change does.
+
+| Action | Who | What it saves |
+|---|---|---|
+| **Add colour** (button above the grid) | admins (decision 8) | the family offers the value as planned or offered, and, unless unticked, the missing articles in it |
+| **Create missing** (button, and one per column head) | anyone at Rushroom | one new article per empty cell of an offered or planned value |
+| **Phase out** (× on an offer chip) | admins | the offer becomes phasing out; nothing else |
+
+**Which cells a geometry has (the open question from phase 2).** A row is a combination of the
+geometry's other attributes that a live member already has; a cell is that row in a value the family
+offers (planned or active). So Cashmere on a door panel that comes as cutout and flat makes a cutout
+and a flat Cashmere door, and a geometry never gets a row nobody made. A value no geometry of the
+family varies by is refused ("No geometry in … varies by Hardware finish").
+
+**A new article** is a copy of its row's sibling (`template_id`, the lowest part number in the row):
+description, type, make or buy, unit, category, part type and stocking are copied; attributes are the
+sibling's with the new value; lifecycle active, revision A, a new RR- number, member of the
+geometry's variant group, and a note naming the family and the sibling. No supplier article number
+and no cost: it lands on the Gaps tab. Its name: the geometry's `name_template` (`{panel_colour}` →
+the value's label) when set; otherwise the sibling's name with its colour swapped, by label or by the
+value in words ("M Left/Right Door - White" → "M Left/Right Door - Cashmere"); otherwise the base
+before " - " and the new label.
+
+**The database checks again** (a stale or hand-made call cannot break the rules): the geometry is in
+the family, the sibling is a live member, only attributes the geometry varies by differ, every value
+is offered (planned or active), the 0085 triggers (register, one member per combination). No link,
+mapping or existing article changes; nothing is deleted.
+
+**Wrong colour check.** A part linked on its own keeps the colour it was given (Matte 2026-12-06:
+drawer back and bottom stay white), so `wrongColours` only reports a part a variant group picks by
+that role. Before, a Cashmere drawer set was refused for its white back and bottom.
+
+**Measured on live data (Dec 7, read only; storefront Cashmere and Chinchilla keys made from the
+White ones, since the Gateway's key list holds White only):** Create missing for Cashmere plans 12
+articles (5 door panels × cutout and flat, L and M drawer fronts), 76 keys go from waiting to
+building, none blocks, none changes parts or colour, 311 unchanged. 0089 on a copy of live data
+made the same 12 articles with these names and attributes, refused a second run (one member per
+combination), an attribute the geometry does not vary by, an empty save and a value phased out.
+
+**Impact, end to end.**
+- *Storefront keys / planner mappings*: no mapping changes. Keys in the new colour that waited
+  (`missing_variant`) build once the articles exist; the preview lists each with the articles it gets.
+  Phase out changes no key: the preview lists the keys that still build the colour, and the storefront
+  must stop selling it (valcyra-site `spec/panelfarger.json`, `sold: false`).
+- *Order lines*: open lines hold White today; none changes. New articles reach Order Operations through
+  `bom_change_log` like any component; a line that waited on a Cashmere key re-resolves there.
+- *Resolver*: unchanged code; it picks the new member by its attributes (contract v4).
+- *Picking*: the new articles are not stocked and have no bin, so a Cashmere order picks the door panel
+  as a bought article until the warehouse is set up.
+- *Costing*: no cost until one is entered; the roll-up counts them as zero and the Gaps tab lists them.
+
+**Later, not built:** Retire (only with no open line, decision 7), Make variants as stocked
+combinations only (decision 5), choosing single cells on screen (the server already takes `cells`),
+the supplier import.

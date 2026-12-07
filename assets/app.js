@@ -8493,7 +8493,6 @@
       headerActions.replaceChildren();
       showOverviewSave(currentDetailTab === "overview");
     }
-    const isFamily = nodeData?.type === "product_family";
     try {
       const basePromises = [
         API.post(token, "getComponentHistory",    { component_id: componentId }),
@@ -8513,17 +8512,12 @@
           ? API.post(token, "getComponentCad", { component_id: componentId }).catch(() => null)
           : Promise.resolve(null),
       ];
-      const familyPromises = isFamily ? [
-        API.post(token, "listFamilyAttributes", { family_id: componentId }),
-        API.post(token, "listConfigurations",    { family_id: componentId }),
-        API.post(token, "listVariantsByFamily",  { family_id: componentId }),
-      ] : [null, null, null];
-      const [hist, docs, mats, cl, usedIn, imgData, metaR, variantMembershipsR, drawingsR, cadR, familyAttrs, familyConfigs, variantsR, compFamiliesR, allFamiliesR, csFieldsR] = await Promise.all([
-        ...basePromises, ...familyPromises,
-        API.post(token, "listComponentFamilies", { component_id: componentId }),
-        // Every product family in the org was loaded on every open (0 exist since the
-        // Variants model, 2026-12-07); the Assign picker now loads them on demand.
-        null,
+      // The Dynamic BOM (PROP-015: product families, their attributes, saved
+      // configurations) is gone from the card (Matte 2026-12-07: "yes remove
+      // dynamic BOM"); none existed, and an order's BOM is the resolver's tree
+      // in Order Operations. Its tables and actions are left as they are.
+      const [hist, docs, mats, cl, usedIn, imgData, metaR, variantMembershipsR, drawingsR, cadR, csFieldsR] = await Promise.all([
+        ...basePromises,
         API.post(token, "listCustomSpecFields", {}).catch(() => ({ fields: [], usage: [] })),
         // Drawing Templates phase 1: the Part type row needs the types; opened
         // from somewhere other than the BOM list they may not be loaded yet.
@@ -9229,156 +9223,6 @@
           : el("div", { class: "muted" }, "No history yet — changes will appear here automatically."),
       ]);
 
-      // Configuration section — only for product_family nodes
-      let configSection = null;
-      if (isFamily && familyAttrs) {
-        const attrs = familyAttrs.attributes || [];
-        const LBL = "display:block;font-size:0.8125rem;font-weight:600;color:var(--muted,#8b93a1);margin-bottom:0.2rem";
-        const attrList = el("div", {});
-        function renderAttrs() {
-          attrList.replaceChildren(...attrs.map((attr) => {
-            const valTags = (attr.values || []).map((v) =>
-              el("span", { style: "display:inline-flex;align-items:center;gap:0.25rem;background:var(--subtle,#f1f5f9);border:1px solid var(--border,#e2e8f0);border-radius:4px;padding:1px 6px;font-size:0.75rem;margin-right:3px" }, [
-                v.label,
-                el("button", { type: "button", style: "background:none;border:none;cursor:pointer;color:#e05454;font-size:0.6875rem;padding:0;line-height:1", onclick: async () => {
-                  if (!confirm(`Delete value "${v.label}"?`)) return;
-                  try {
-                    await API.post(token, "deleteFamilyAttributeValue", { value_id: v.id });
-                    attr.values = attr.values.filter((x) => x.id !== v.id);
-                    renderAttrs();
-                  } catch (ex) { alert(ex.message); }
-                } }, "✕"),
-              ]));
-            const addValInput = el("input", { class: "up-text", type: "text", placeholder: "Add value…", style: "width:140px;font-size:0.8125rem;padding:0.2rem 0.4rem;margin-left:4px" });
-            const addValBtn = el("button", { class: "btn btn-xs", type: "button", style: "font-size:0.75rem;margin-left:2px", onclick: async () => {
-              const raw = addValInput.value.trim();
-              if (!raw) return;
-              try {
-                const r = await API.post(token, "addFamilyAttributeValue", { attribute_id: attr.id, value: raw, label: raw });
-                attr.values = [...(attr.values || []), { id: r.id, value: raw, label: raw }];
-                addValInput.value = "";
-                renderAttrs();
-              } catch (ex) { alert(ex.message); }
-            } }, "+ value");
-            const delAttrBtn = el("button", { class: "btn btn-xs", type: "button", style: "font-size:0.6875rem;color:#e05454;border-color:#e0545440;margin-left:4px", onclick: async () => {
-              if (!confirm(`Delete attribute "${attr.display_name}" and all its values?`)) return;
-              try {
-                await API.post(token, "deleteFamilyAttribute", { attribute_id: attr.id });
-                attrs.splice(attrs.indexOf(attr), 1);
-                renderAttrs();
-              } catch (ex) { alert(ex.message); }
-            } }, "✕ attr");
-            return el("div", { style: "margin-bottom:0.55rem;padding:0.4rem 0.6rem;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, [
-              el("div", { style: "display:flex;align-items:center;gap:0.4rem;margin-bottom:0.3rem" }, [
-                el("strong", { style: "font-size:0.8125rem" }, attr.display_name),
-                el("span", { style: "font-size:0.75rem;color:var(--muted,#8b93a1)" }, attr.is_required ? "(required)" : "(optional)"),
-                delAttrBtn,
-              ]),
-              el("div", { style: "display:flex;flex-wrap:wrap;align-items:center;gap:2px" }, [...valTags, addValInput, addValBtn]),
-            ]);
-          }));
-          if (!attrs.length) attrList.replaceChildren(el("div", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1)" }, "No attributes yet."));
-        }
-        renderAttrs();
-
-        const newAttrName = el("input", { class: "up-text", type: "text", placeholder: "name (key)", style: "width:110px;font-size:0.8125rem;padding:0.25rem 0.4rem" });
-        const newAttrLabel = el("input", { class: "up-text", type: "text", placeholder: "display label", style: "width:130px;font-size:0.8125rem;padding:0.25rem 0.4rem" });
-        const newAttrReq = el("input", { type: "checkbox", checked: true, style: "margin-right:2px" });
-        const addAttrBtn = el("button", { class: "btn btn-xs btn-primary", type: "button", style: "font-size:0.75rem", onclick: async () => {
-          const nm = newAttrName.value.trim(); const dl = newAttrLabel.value.trim();
-          if (!nm || !dl) { alert("Both name and label are required."); return; }
-          try {
-            const r = await API.post(token, "addFamilyAttribute", { family_id: componentId, name: nm, display_name: dl, is_required: newAttrReq.checked });
-            attrs.push({ id: r.id, name: nm, display_name: dl, is_required: newAttrReq.checked, values: [] });
-            newAttrName.value = ""; newAttrLabel.value = "";
-            renderAttrs();
-          } catch (ex) { alert(ex.message); }
-        } }, "+ Add attribute");
-
-        function openMaterialiseModal(cfg, tkn, onRefresh) {
-          const pnInput  = el("input", { class: "up-text", type: "text", placeholder: "Part number (auto-generated if blank)", style: "width:100%;box-sizing:border-box", value: cfg.part_number || "" });
-          const nmInput  = el("input", { class: "up-text", type: "text", placeholder: "Name", style: "width:100%;box-sizing:border-box", value: cfg.name || "" });
-          const notesInput = el("textarea", { class: "up-text", rows: "2", placeholder: "Notes (optional)", style: "width:100%;box-sizing:border-box;resize:vertical" });
-          const errSpan  = el("span", { style: "color:#e05454;font-size:0.8125rem;min-height:1.1em;display:block" }, "");
-          const submitBtn = el("button", { class: "btn btn-primary", type: "button", onclick: async () => {
-            submitBtn.disabled = true; errSpan.textContent = "";
-            try {
-              await API.post(tkn, "materialiseConfiguration", {
-                saved_configuration_id: cfg.id,
-                part_number: pnInput.value.trim() || null,
-                name: nmInput.value.trim() || null,
-                notes: notesInput.value.trim() || null,
-              });
-              overlay.remove();
-              onRefresh();
-            } catch (ex) { errSpan.textContent = ex.message; submitBtn.disabled = false; }
-          } }, "Create Stocked Variant");
-          const overlay = el("div", { "data-modal-overlay": "", class: "modal-scrim", onclick: (ev) => { if (ev.target === overlay) overlay.remove(); } }, [
-            el("div", { style: "background:var(--surface,#fff);border-radius:8px;padding:1.25rem;width:min(440px,95vw);display:flex;flex-direction:column;gap:0.6rem", onclick: (ev) => ev.stopPropagation() }, [
-              el("h4", { style: "margin:0;font-size:1rem" }, `Materialise "${cfg.name}" as Stocked Variant`),
-              el("div", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1)" }, Object.entries(cfg.selections || {}).map(([k, v]) => `${k}: ${v}`).join("  ·  ")),
-              el("label", { style: "font-size:0.8125rem;font-weight:600" }, ["Part number", pnInput]),
-              el("label", { style: "font-size:0.8125rem;font-weight:600" }, ["Name", nmInput]),
-              el("label", { style: "font-size:0.8125rem;font-weight:600" }, ["Notes", notesInput]),
-              errSpan,
-              el("div", { style: "display:flex;gap:0.5rem;justify-content:flex-end" }, [
-                el("button", { class: "btn", type: "button", onclick: () => overlay.remove() }, "Cancel"),
-                submitBtn,
-              ]),
-            ]),
-          ]);
-          document.body.appendChild(overlay);
-        }
-
-        const cfgs = familyConfigs?.configurations || [];
-        const refresh = () => openComponentDetail(componentId, token, panel, nodeData, role);
-        const cfgList = cfgs.length
-          ? el("div", {}, cfgs.map((cfg) => el("div", { style: "display:flex;align-items:center;justify-content:space-between;padding:0.3rem 0.5rem;border:1px solid var(--border,#e2e8f0);border-radius:5px;margin-bottom:3px;font-size:0.8125rem" }, [
-              el("span", {}, [el("strong", {}, cfg.name), cfg.part_number ? el("span", { style: "color:var(--muted,#8b93a1);margin-left:0.4rem;font-family:monospace;font-size:0.75rem" }, cfg.part_number) : null,
-                el("span", { style: "color:var(--muted,#8b93a1);margin-left:0.4rem;font-size:0.75rem" }, Object.entries(cfg.selections).map(([k, v]) => `${k}:${v}`).join(", ")),
-              ].filter(Boolean)),
-              el("div", { style: "display:flex;gap:0.3rem;flex-shrink:0" }, [
-                el("button", { class: "btn btn-xs btn-primary", type: "button", style: "font-size:0.6875rem", onclick: () => openMaterialiseModal(cfg, token, refresh) }, "Stock"),
-                el("button", { class: "btn btn-xs", type: "button", style: "font-size:0.6875rem;color:#e05454;border-color:#e0545440", onclick: async () => {
-                  if (!confirm(`Delete configuration "${cfg.name}"?`)) return;
-                  try { await API.post(token, "deleteConfiguration", { configuration_id: cfg.id }); refresh(); } catch (ex) { alert(ex.message); }
-                } }, "Delete"),
-              ]),
-            ])))
-          : el("div", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1)" }, "No saved configurations yet. Configurations will be imported from the order system (PROP-018).");
-
-        const stockedVariants = variantsR?.variants || [];
-        const LIFECYCLE_COLORS = { active: "#2fa564", inactive: "#8b93a1", replaced: "#d97706", flagged: "#e05454" };
-        const variantsList = stockedVariants.length
-          ? el("div", {}, stockedVariants.map((v) => {
-              const lcColor = LIFECYCLE_COLORS[v.lifecycle_status] || "#8b93a1";
-              return el("div", { style: "display:flex;align-items:center;justify-content:space-between;padding:0.3rem 0.5rem;border:1px solid var(--border,#e2e8f0);border-radius:5px;margin-bottom:3px;font-size:0.8125rem" }, [
-                el("span", {}, [
-                  el("strong", {}, v.name),
-                  el("span", { style: "font-family:monospace;font-size:0.75rem;color:var(--muted,#8b93a1);margin-left:0.4rem" }, v.part_number),
-                  v.config_selections ? el("span", { style: "color:var(--muted,#8b93a1);margin-left:0.4rem;font-size:0.75rem" }, Object.entries(v.config_selections).map(([k, vv]) => `${k}:${vv}`).join(", ")) : null,
-                ].filter(Boolean)),
-                el("div", { style: "display:flex;align-items:center;gap:0.35rem;flex-shrink:0" }, [
-                  el("span", { style: `font-size:0.6875rem;padding:1px 6px;border-radius:10px;background:${lcColor}22;color:${lcColor};font-weight:600;text-transform:capitalize` }, v.lifecycle_status || "inactive"),
-                  el("button", { class: "btn btn-xs", type: "button", style: "font-size:0.6875rem", onclick: () => openComponentDetail(v.id, token, panel, v, role) }, "Open →"),
-                ]),
-              ]);
-            }))
-          : el("div", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1)" }, "No stocked variants yet. Click Stock on a configuration above to materialise one.");
-
-        configSection = el("div", { style: "margin-bottom:1rem;border:1px solid #2fa56440;border-radius:6px;padding:0.75rem" }, [
-          el("h4", { style: "margin:0 0 0.5rem;color:#2fa564" }, "Dynamic BOM — Variant Setup"),
-          el("div", { style: "margin-bottom:0.6rem" }, [el("label", { style: LBL }, "Attributes"), attrList]),
-          el("div", { style: "display:flex;flex-wrap:wrap;align-items:center;gap:0.35rem;margin-bottom:0.75rem" }, [
-            newAttrName, newAttrLabel,
-            el("label", { style: "display:flex;align-items:center;gap:0.2rem;font-size:0.75rem;white-space:nowrap" }, [newAttrReq, "Required"]),
-            addAttrBtn,
-          ]),
-          el("div", { style: "margin-bottom:0.75rem" }, [el("label", { style: LBL }, "Saved Configurations"), cfgList]),
-          el("div", {}, [el("label", { style: LBL }, "Stocked Variants (PROP-033)"), variantsList]),
-        ]);
-      }
-
       // Images section (PROP-026) -----------------------------------------------
       const imgStatus = el("span", { style: "font-size:0.75rem;color:#e05454;min-height:1.1em;display:block" }, "");
       const imgGrid = el("div", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;margin-top:0.5rem;min-height:2rem" });
@@ -9892,68 +9736,6 @@
           keysEl,
         ]));
       }
-
-      // ---- Product Families section ----------------------------------------
-      const compFamilies = (compFamiliesR && compFamiliesR.families) || [];
-      const memberFamIds = new Set(compFamilies.map((f) => f.id));
-
-      const refreshFamilySection = () => openComponentDetail(componentId, token, panel, nodeData, role);
-
-      const familyChips = el("div", { style: "display:flex;flex-wrap:wrap;gap:0.3rem;margin-bottom:0.5rem" },
-        compFamilies.length
-          ? compFamilies.map((f) => {
-              const chip = el("span", {
-                style: "display:inline-flex;align-items:center;gap:0.25rem;padding:2px 8px;border-radius:99px;font-size:0.75rem;font-weight:600;background:var(--primary,#2fa564)22;color:var(--primary,#2fa564);border:1px solid var(--primary,#2fa564)44",
-              }, [
-                f.name,
-                ...(role === "rushroom" ? [el("button", {
-                  type: "button",
-                  style: "background:none;border:none;cursor:pointer;font-size:0.8125rem;line-height:1;padding:0;color:inherit;opacity:0.7",
-                  title: `Remove from ${f.name}`,
-                  onclick: async (e) => {
-                    e.stopPropagation();
-                    try { await API.post(token, "removeFamilyMember", { family_id: f.id, component_id: componentId }); refreshFamilySection(); }
-                    catch (ex) { alert(ex.message); }
-                  },
-                }, "×")] : []),
-              ]);
-              return chip;
-            })
-          : [el("span", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1)" }, "Not assigned to any product family")]
-      );
-
-      // Loaded when someone asks to assign, not on every open (2026-12-07).
-      let familyPickerEl = null;
-      if (role === "rushroom") {
-        familyPickerEl = el("button", { class: "btn btn-xs", type: "button", onclick: async () => {
-          familyPickerEl.disabled = true; familyPickerEl.textContent = "Loading…";
-          let available = [];
-          try {
-            const r = await API.post(token, "listProductFamilies", {});
-            available = ((r && r.families) || []).filter((f) => !memberFamIds.has(f.id));
-          } catch (ex) { familyPickerEl.textContent = `Couldn't load: ${ex.message}`; return; }
-          if (!available.length) { familyPickerEl.replaceWith(el("span", { class: "muted", style: "font-size:0.75rem" }, "No other product families")); return; }
-          const sel = el("select", { class: "up-text", style: "font-size:0.8125rem;max-width:220px" }, [
-            el("option", { value: "" }, "+ Assign to family…"),
-            ...available.map((f) => el("option", { value: f.id }, f.name)),
-          ]);
-          sel.onchange = async () => {
-            if (!sel.value) return;
-            sel.disabled = true;
-            try { await API.post(token, "addFamilyMember", { family_id: sel.value, component_id: componentId }); refreshFamilySection(); }
-            catch (ex) { alert(ex.message); sel.disabled = false; sel.value = ""; }
-          };
-          familyPickerEl.replaceWith(sel);
-        } }, "+ Assign to family…");
-      }
-
-      const productFamiliesSection = el("div", { style: "margin-top:1rem" }, [
-        el("div", { style: "display:flex;align-items:center;gap:0.5rem;margin-bottom:0.4rem;flex-wrap:wrap" }, [
-          el("h4", { style: "margin:0" }, "Product Families"),
-          familyPickerEl,
-        ].filter(Boolean)),
-        familyChips,
-      ]);
 
       // --- Component metadata sections (PROP-031) ----------------------------
       const meta = metaR?.metadata || {};
@@ -10568,15 +10350,6 @@
         }).catch((ex) => { reachBox.replaceChildren(el("div", { style: "font-size:0.8125rem;color:#e05454" }, `Couldn't check: ${ex.message}`)); });
       }
 
-      // The PROP-015 Dynamic BOM families: no family exists since the Variants model,
-      // so the block is folded away unless this part is in one. Its picker loads the
-      // families only when asked.
-      const compFamCount = ((compFamiliesR && compFamiliesR.families) || []).length;
-      const oldFamiliesBlock = el("details", { style: "margin-top:1rem", ...(compFamCount ? { open: "open" } : {}) }, [
-        el("summary", { style: "cursor:pointer;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, `Dynamic BOM families (${compFamCount})`),
-        productFamiliesSection,
-      ]);
-
       // --- Tabs ------------------------------------------------------------------
       const cnt = (n) => (n ? ` (${n})` : "");
       const docCount = (docs.documents || []).length;
@@ -10646,14 +10419,12 @@
 
       tabPanels["overview"]   = el("div", { style: "display:none" }, [
         ...(sourceCallout      ? [sourceCallout]      : []),
-        ...(configSection      ? [configSection]      : []),
         ...(propertiesSection  ? [propertiesSection]  : []),
         variantGroupSection,
         ...(contentsSection    ? [contentsSection]    : []),
         usedInSection,
         ...(plannerKeysSection ? [plannerKeysSection] : []),
         ...(reachSection       ? [reachSection]       : []),
-        oldFamiliesBlock,
       ]);
       tabPanels["files"]      = el("div", { style: "display:none" }, [
         ...(drawingTemplateRow ? [drawingTemplateRow] : []),

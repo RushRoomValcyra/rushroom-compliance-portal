@@ -15074,7 +15074,15 @@ Deno.serve(async (req) => {
       const { data: g } = await tdb("bom_components").select("id, part_number, name").eq("id", selfRow.variant_of_id).maybeSingle();
       variantOf = g || null;
     }
-    const component = selfRow ? { id: selfRow.id, attributes: selfRow.attributes || {}, variant_of: variantOf } : null;
+    // Phase C: a generic (it holds a family link) offers Make variants, and lists its variants.
+    const [{ count: familyLinks }, { data: variantRows }] = await Promise.all([
+      tdb("bom_edges").select("id", { count: "exact", head: true }).eq("parent_id", component_id).is("effective_to", null).not("child_group_id", "is", null),
+      tdb("bom_components").select("id, part_number, name, attributes, lifecycle_status").eq("variant_of_id", component_id).order("name"),
+    ]);
+    const component = selfRow ? {
+      id: selfRow.id, attributes: selfRow.attributes || {}, variant_of: variantOf,
+      is_generic: (familyLinks || 0) > 0, variants: variantRows || [],
+    } : null;
     // The register, so the card can edit the part's attributes (phase B).
     const [{ data: regAttrs }, { data: regValues }] = await Promise.all([
       tdb("variant_attributes").select("id, key, label, kind, sort_order"),

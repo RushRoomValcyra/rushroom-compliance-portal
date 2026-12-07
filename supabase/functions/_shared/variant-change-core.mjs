@@ -19,15 +19,28 @@
 //   family_add_member    { group_id, component_id }
 //   family_remove_member { group_id, component_id }
 //   mapping_all_colours  { mapping_id }
+//
+// Phase C (build with it), each saved by one database function (0087):
+//   family_link_set      { parent_id, edge_id?, group_id, slot_sources, quantity?, fitting_stage? }
+//                        a part link becomes a family link, a family link gets new
+//                        sources, or a new family link is added
+//   family_link_remove   { parent_id, edge_id }
+//   make_variants        { generic_id, codes? }
+//                        stocked variants of a generic assembly, every combination
+//                        its families can make that has no variant yet (Matte,
+//                        decision 4: every colour at once)
 
 import { resolvePlannerGraph } from "./planner-resolver-core.mjs";
 import { preAssemblyEligibility } from "./assembly-inputs-core.mjs";
-import { DEFAULT_HANDLE_TYPES, parseStorefrontKey, variantCode } from "./variant-core.mjs";
+import {
+  DEFAULT_HANDLE_TYPES, parseStorefrontKey, pickMember, resolveSlotValues, slotSourceProblems, variantCode,
+} from "./variant-core.mjs";
 
 export const CHANGE_KINDS = [
   "value_add", "value_update", "part_attributes",
   "family_create", "family_attributes", "family_add_member", "family_remove_member",
   "mapping_all_colours",
+  "family_link_set", "family_link_remove", "make_variants",
 ];
 /** Kinds that change the register: admins only (Matte, decision 1). */
 export const ADMIN_KINDS = new Set(["value_add", "value_update"]);
@@ -154,6 +167,7 @@ export function applyVariantChange(input, change) {
   const problems = [];
   const notes = [];
   let writes = [];
+  let variants = null;
   const kind = change?.kind;
   const byId = new Map(rows.components.map((c) => [c.id, c]));
   const groupOf = (id) => rows.groups.find((g) => g.id === id);
@@ -295,10 +309,91 @@ export function applyVariantChange(input, change) {
         rows.base_key = base;
       }
     }
+  } else if (kind === "family_link_set") {
+    const parent = byId.get(change.parent_id);
+    const g = groupOf(change.group_id);
+    const old = change.edge_id ? rows.edges.find((e) => e.id === change.edge_id) : null;
+    if (!live(parent)) problems.push("The assembly was not found or is retired");
+    else if (!g) problems.push("Choose a family");
+    else if (change.edge_id && (!old || old.parent_id !== parent.id)) problems.push("The link was not found under this assembly. Open it again.");
+    else {
+      if (!g.attributes.length) problems.push(`${g.name} varies by nothing yet. Choose what it varies by on the Families tab.`);
+      problems.push(...slotSourceProblems(g.attributes, change.slot_sources, registerSets(rows)));
+      for (const [attr, s] of Object.entries(change.slot_sources || {})) {
+        if (s?.parent && !rows.attributes.some((a) => a.key === s.parent)) problems.push(`${attr}: ${s.parent} is not in the attribute register`);
+      }
+      const quantity = change.quantity == null || change.quantity === "" ? Number(old?.quantity ?? 1) : Number(change.quantity);
+      if (!(quantity > 0)) problems.push("The quantity must be more than zero");
+      const condition = old?.variant_condition ?? null;
+      if (condition == null && rows.edges.some((e) => e.parent_id === parent.id && e.child_group_id === g.id && e.id !== old?.id && e.variant_condition == null)) {
+        problems.push(`${parent.name} already links ${g.name}. Edit that link instead.`);
+      }
+      const above = ancestorsOf(rows, parent.id);
+      const loop = rows.members.filter((m) => m.group_id === g.id).map((m) => byId.get(m.component_id)).find((c) => c && above.has(c.id));
+      if (loop) problems.push(`${loop.name} is in ${g.name} and sits above ${parent.name}: that would make a loop`);
+      const members = rows.members.filter((m) => m.group_id === g.id && live(byId.get(m.component_id)));
+      if (!members.length) notes.push(`${g.name} has no members yet, so every key through ${parent.name} would wait for one`);
+      const stage = change.fitting_stage === undefined ? (old?.fitting_stage ?? null) : (change.fitting_stage || null);
+      if (!problems.length) {
+        // In the old link's place: the resolver walks links in order.
+        const link = {
+          id: `new:${parent.id}:${g.id}`, parent_id: parent.id, child_id: null, child_group_id: g.id,
+          slot_sources: change.slot_sources, variant_condition: condition, quantity, fitting_stage: stage,
+        };
+        rows.edges = old ? rows.edges.map((e) => (e.id === old.id ? link : e)) : [...rows.edges, link];
+        writes = [{ op: "rpc", fn: "variant_set_family_link", args: {
+          p_parent: parent.id, p_edge: old?.id ?? null, p_group: g.id, p_sources: change.slot_sources,
+          p_quantity: quantity, p_stage: change.fitting_stage === undefined ? null : (change.fitting_stage || ""),
+        } }];
+      }
+    }
+  } else if (kind === "family_link_remove") {
+    const parent = byId.get(change.parent_id);
+    const old = rows.edges.find((e) => e.id === change.edge_id);
+    if (!parent) problems.push("The assembly was not found");
+    else if (!old || old.parent_id !== parent.id || !old.child_group_id) problems.push("The family link was not found under this assembly. Open it again.");
+    else {
+      rows.edges = rows.edges.filter((e) => e.id !== old.id);
+      writes = [{ op: "rpc", fn: "variant_set_family_link", args: {
+        p_parent: parent.id, p_edge: old.id, p_group: null, p_sources: null, p_quantity: null, p_stage: null,
+      } }];
+    }
+  } else if (kind === "make_variants") {
+    const plan = planVariants(rows, change.generic_id);
+    problems.push(...plan.problems);
+    const wanted = Array.isArray(change.codes) ? new Set(change.codes) : null;
+    if (wanted) for (const c of wanted) if (!plan.variants.some((v) => v.code === c)) problems.push(`${c} is not a combination this assembly makes`);
+    const make = plan.variants.filter((v) => !v.exists && (!wanted || wanted.has(v.code)));
+    if (!plan.problems.length && !make.length) problems.push("Nothing to make: every combination already has a variant");
+    if (plan.missing.length) {
+      notes.push(`${plan.missing.length} combination${plan.missing.length === 1 ? " waits" : "s wait"} for a family member, so no variant is made for ${plan.missing.length === 1 ? "it" : "them"}`);
+    }
+    if (plan.stray.length) notes.push(`${plan.stray.length} existing variant${plan.stray.length === 1 ? " holds a combination" : "s hold combinations"} the families no longer make`);
+    const gen = byId.get(change.generic_id);
+    if (!problems.length) {
+      const own = rows.edges.filter((e) => e.parent_id === gen.id);
+      for (const v of make) {
+        const id = `new:${v.code}`;
+        rows.components.push({
+          id, part_number: null, name: v.name, type: "sub_assembly", unit_of_measure: gen.unit_of_measure ?? "ea",
+          lifecycle_status: "active", is_stocked: true, attributes: { ...v.attributes }, variant_of_id: gen.id,
+        });
+        for (const e of own) {
+          rows.edges.push({
+            id: `${id}:${e.id}`, parent_id: id, child_id: e.child_group_id ? v.picks[e.id] : e.child_id, child_group_id: null,
+            slot_sources: null, variant_condition: null, quantity: e.quantity, fitting_stage: e.fitting_stage ?? null,
+          });
+        }
+      }
+      writes = [{ op: "rpc", fn: "variant_make_variants", args: {
+        p_generic: gen.id, p_variants: make.map((v) => ({ name: v.name, attributes: v.attributes, picks: v.picks })),
+      } }];
+    }
+    variants = { ...plan, make: make.map((v) => v.code) };
   } else {
     problems.push(`Unknown change: ${kind}`);
   }
-  return { rows, problems: [...new Set(problems)], notes, writes };
+  return { rows, problems: [...new Set(problems)], notes, writes, variants };
 }
 
 /** FNV-1a over a string: the preview's fingerprint. */
@@ -306,6 +401,138 @@ export function fingerprint(text) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return h.toString(16).padStart(8, "0");
+}
+
+/** attribute key → Set of its values that are not retired. */
+function registerSets(rows) {
+  const out = new Map();
+  for (const a of rows.attributes) {
+    out.set(a.key, new Set(rows.values.filter((v) => v.attribute_id === a.id && !v.retired_at).map((v) => v.value)));
+  }
+  return out;
+}
+
+function valueLabel(rows, key, value) {
+  const a = rows.attributes.find((x) => x.key === key);
+  const v = a && rows.values.find((x) => x.attribute_id === a.id && x.value === value);
+  return v?.label || value;
+}
+
+/** Every assembly above `id` (through part links and family links). */
+function ancestorsOf(rows, id) {
+  const seen = new Set([id]);
+  const queue = [id];
+  while (queue.length) {
+    const node = queue.shift();
+    const groups = new Set(rows.members.filter((m) => m.component_id === node).map((m) => m.group_id));
+    for (const e of rows.edges) {
+      if ((e.child_id === node || (e.child_group_id && groups.has(e.child_group_id))) && !seen.has(e.parent_id)) {
+        seen.add(e.parent_id); queue.push(e.parent_id);
+      }
+    }
+  }
+  return seen;
+}
+
+const familyLinksOf = (rows, id) => rows.edges.filter((e) => e.parent_id === id && e.child_group_id);
+
+/**
+ * What Make variants would make for one generic assembly: every combination
+ * the key tokens (and the parent's attributes) can give its family links,
+ * resolved with the resolver's own rules, one entry per distinct combination.
+ *
+ * Returns { problems, variants: [{ code, attributes, picks, name, exists, existing }],
+ *           missing: [{ family, attributes }], stray: [existing variants no combination makes] }
+ */
+export function planVariants(rows, genericId) {
+  const problems = [];
+  const gen = rows.components.find((c) => c.id === genericId);
+  if (!live(gen)) return { problems: ["The assembly was not found or is retired"], variants: [], missing: [], stray: [] };
+  const links = familyLinksOf(rows, gen.id);
+  if (!links.length) return { problems: [`${gen.name} holds no family, so it has no variants. Link a family first.`], variants: [], missing: [], stray: [] };
+  const own = rows.edges.filter((e) => e.parent_id === gen.id);
+  if (own.some((e) => e.variant_condition != null)) {
+    problems.push(`${gen.name} has links with a condition; a stocked variant cannot hold a condition`);
+  }
+  for (const e of own.filter((x) => x.child_id)) {
+    const child = rows.components.find((c) => c.id === e.child_id);
+    if (child && (familyLinksOf(rows, child.id).length || rows.components.some((c) => c.variant_of_id === child.id && live(c)))) {
+      problems.push(`${gen.name} holds ${child.name}, which varies too. A stocked variant must hold only fixed parts.`);
+    }
+  }
+  const register = registerSets(rows);
+  const groups = new Map(rows.groups.map((g) => [g.id, g]));
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  const membersOf = (gid) => rows.members.filter((m) => m.group_id === gid).map((m) => byId.get(m.component_id))
+    .filter(live).map((c) => ({ component_id: c.id, attributes: c.attributes || {} }));
+
+  // The dimensions: the key's tokens the links read, and the parent's attributes.
+  const direct = new Map();   // token → attributes it feeds straight
+  const byRule = new Map();   // token → attributes a rule feeds from it
+  const parentAttrs = new Set();
+  const addTo = (m, k, v) => m.set(k, [...(m.get(k) || []), v]);
+  const ruleTokens = { door_type_from_handle: ["handle_type"], grip_from_handle: ["handle_type", "handle_color"] };
+  for (const e of links) {
+    for (const [attr, s] of Object.entries(e.slot_sources || {})) {
+      if (s?.key) addTo(direct, s.key, attr);
+      else if (s?.rule) for (const t of ruleTokens[s.rule] || []) addTo(byRule, t, attr);
+      else if (s?.parent) parentAttrs.add(s.parent);
+    }
+  }
+  const values = (attr) => [...(register.get(attr) || [])];
+  const dims = [];
+  for (const token of new Set([...direct.keys(), ...byRule.keys()])) {
+    let domain;
+    if (direct.has(token)) domain = [...new Set(direct.get(token).flatMap(values))];
+    else if (token === "handle_type") domain = [...values("handle_type"), null];
+    else domain = [...new Set([...(byRule.get(token) || []).flatMap(values), ...values("handle_colour")]), null];
+    dims.push({ kind: "key", name: token, domain });
+  }
+  for (const attr of parentAttrs) dims.push({ kind: "parent", name: attr, domain: values(attr) });
+  const size = dims.reduce((n, d) => n * Math.max(d.domain.length, 1), 1);
+  if (size > 5000) return { problems: [...problems, `${gen.name} has ${size} combinations to try; that is too many`], variants: [], missing: [], stray: [] };
+
+  const order = [];
+  for (const e of links) for (const a of groups.get(e.child_group_id)?.attributes || []) if (!order.includes(a)) order.push(a);
+  const found = new Map();
+  const missing = new Map();
+  const walk = (i, key, parent) => {
+    if (i < dims.length) {
+      const d = dims[i];
+      for (const v of d.domain) {
+        const k = { ...key }; const p = { ...parent };
+        if (v != null) (d.kind === "key" ? k : p)[d.name] = v;
+        walk(i + 1, k, p);
+      }
+      return;
+    }
+    const attributes = {}; const picks = {};
+    for (const e of links) {
+      const g = groups.get(e.child_group_id);
+      if (!g) return;
+      const { values: vals, missing: gap } = resolveSlotValues(g.attributes, e.slot_sources, { key, parent });
+      if (gap.length) return;   // this combination of tokens is not a key the family reads
+      const m = pickMember(membersOf(g.id), g.attributes, vals);
+      if (!m) { missing.set(`${g.id}:${variantCode(vals)}`, { family: g.name, attributes: vals }); return; }
+      picks[e.id] = m.component_id;
+      Object.assign(attributes, vals);
+    }
+    const code = variantCode(attributes);
+    if (!found.has(code)) found.set(code, { code, attributes, picks });
+  };
+  walk(0, {}, {});
+
+  const existing = rows.components.filter((c) => c.variant_of_id === gen.id && live(c));
+  const variants = [...found.values()].map((v) => {
+    const have = existing.find((c) => variantCode(c.attributes || {}) === v.code);
+    const ordered = Object.fromEntries(order.filter((a) => a in v.attributes).map((a) => [a, v.attributes[a]]));
+    const name = `${gen.name} - ${Object.entries(ordered).map(([a, x]) => valueLabel(rows, a, x)).join(" ")}`;
+    return { ...v, attributes: ordered, name, exists: !!have, existing: have ? { id: have.id, part_number: have.part_number ?? null, name: have.name } : null };
+  }).sort((a, b) => a.code.localeCompare(b.code));
+  const made = new Set(variants.map((v) => v.code));
+  const stray = existing.filter((c) => !made.has(variantCode(c.attributes || {})))
+    .map((c) => ({ id: c.id, part_number: c.part_number ?? null, name: c.name, attributes: c.attributes || {} }));
+  return { problems, variants, missing: [...missing.values()], stray };
 }
 
 /**
@@ -356,6 +583,16 @@ export function previewVariantChange({ rows, change, keys = [] }) {
     change: { ...change },
     problems,
     keys: sigs.sort((x, y) => `${x[0]}:${x[1]}`.localeCompare(`${y[0]}:${y[1]}`)),
+    writes: applied.writes.filter((w) => w.op === "rpc").map((w) => w.args),
   }));
-  return { kind: change?.kind, problems, notes: applied.notes, counts, keys: changed, writes: applied.writes, fingerprint: print };
+  // Make variants: which keys each new article would serve.
+  let variants = null;
+  if (applied.variants) {
+    const serves = (code) => changed.filter((k) => k.added.some((a) => a.id === `new:${code}`)).map((k) => k.source_key);
+    variants = {
+      ...applied.variants,
+      variants: applied.variants.variants.map(({ picks, ...v }) => ({ ...v, keys: v.exists ? [] : serves(v.code) })),
+    };
+  }
+  return { kind: change?.kind, problems, notes: applied.notes, counts, keys: changed, writes: applied.writes, variants, fingerprint: print };
 }

@@ -135,6 +135,10 @@ White onto families (0086, no new table; docs/PLANNER_MAPPINGS.md "Phase 2"): ge
         family links; the White assemblies are their stocked variants; 14 base mappings replace 76 exact ones.
         Ask "is this key mapped?" with mappingLookup (variant-core.mjs), never an exact-key set. Order Operations
         must be on contract v4 before 0086 runs. A generic's cost roll-up leaves out its family parts
+Family links and Make variants (0087, functions only; docs/PLANNER_MAPPINGS.md "Variants page, phase C"): one save is ONE
+        database function: variant_set_family_link() (close the link, open the family link; or remove it) and
+        variant_make_variants() (stocked variants of a generic, every combination its families make, Matte decision 4).
+        Kinds family_link_set / family_link_remove / make_variants in _shared/variant-change-core.mjs, previewed per key
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -163,6 +167,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=518 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=516; drawing-spec-core.mjs ?v=515, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=519 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=516; drawing-spec-core.mjs ?v=515, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

@@ -468,6 +468,44 @@ in `_shared/variant-change-core.mjs` (pure; `tests/variant-change.test.mjs`):
 - Family links and stocked variants (Make a variant) are still made in a
   migration until phase C.
 
+### Variants page, phase C: build with it (2026-12-07, migration 0087)
+
+Matte 2026-12-07: "build phase C". Three more change kinds in
+`_shared/variant-change-core.mjs` (`tests/variant-build.test.mjs`), previewed
+like every phase B change (every live key before and after, open orders, a
+fingerprint the save must match). Each save is ONE database function in
+0087, so it is one transaction:
+
+| kind | where | function |
+|---|---|---|
+| `family_link_set` | BOM editor: **fam** on a part link, **Edit** on a FAMILY row; part panel: **Link a family** | `variant_set_family_link()` |
+| `family_link_remove` | BOM editor: **×** on a FAMILY row | `variant_set_family_link()` with no family |
+| `make_variants` | part panel of a generic: **Make variants** | `variant_make_variants()` |
+
+- **A family link** names, per attribute of the family, where the value comes
+  from: the key (`color`, `handle_type`, `handle_color`), always one value, a rule
+  (`door_type_from_handle`, `grip_from_handle`) or the assembly above. The old
+  link closes (kept in history) and the family link opens in its place, with the
+  same quantity, stage, sort order and In-the-box unless changed. Refused: a
+  source the family does not have, a retired or unknown value, a second
+  unconditional link to the same family, a member that sits above the assembly
+  (a loop). The 0085 slot trigger checks the same underneath.
+- **Make variants** (Matte, decision 4: every colour at once) tries every value
+  of the key tokens the generic's family links read (and the parent attributes
+  they name), resolves each link with the resolver's own rules, and keeps one
+  entry per distinct combination. A combination with no family member waits and
+  is listed; nothing is made for it. Each missing combination becomes a
+  sub-assembly with a new RR- number, `variant_of_id` = the generic, its
+  attributes and `is_stocked`, holding a copy of the generic's links with each
+  family resolved to its member. The preview lists the keys that then take it
+  from the shelf. Refused for a generic with a conditional link, or holding a
+  child that varies too (a stocked variant holds fixed parts only).
+- On today's data every generic (5 doors, 2 drawer sets) already has a variant
+  for each combination it can make (6 per door, 2 per drawer set), so Make
+  variants says "Nothing to make" until a Cashmere or Chinchilla Grey member is
+  added to a family.
+- **Not done:** warehouse places from Order Operations beside existing variants.
+
 ## Operations → PIM article lookup (contract v1)
 
 Order Operations' receiving identifies each delivered article by its article number (its `docs/integrations/gateway-article-lookup.md` is the same contract seen from the caller). `lookupArticle` uses the same endpoint, key and boundary as the resolver above: `POST` to `portal-api` with `Authorization: Bearer <key>` checked against `OPERATIONS_PIM_RESOLVER_KEY`; it does not accept a browser session, and it always looks in the seed Rushroom organization.

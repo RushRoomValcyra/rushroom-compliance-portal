@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v518 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 518", () => {
+test("cache v519 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 519", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -156,7 +156,8 @@ test("cache v518 on both shells (api.js 434); the spec core 515, the rules core 
     //      colour", families in the BOM tree; app.js changed, styles and viewer move with it. variant-core.mjs ?v=516 is new.
     // 517: the Variants page, phase A (read only; Product BOM → Variants), and the part's read-only Variants card.
     // 518: the Variants page, phase B (values, part attributes, families, All colours; previewVariantChange / saveVariantChange).
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "518", `${f}: ${a}`);
+    // 519: the Variants page, phase C (family links in the BOM editor, Make variants; 0087).
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "519", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -198,7 +199,7 @@ test("cache v518 on both shells (api.js 434); the spec core 515, the rules core 
   // 512: Proposed actions for unmapped keys. 513: the fourth and fifth recipes, loose_shelf_top_panel and fixed_led_shelf.
   // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel. 516: colour variants phase 2 (0086).
   // 517: the Variants page, phase A.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=518 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=516; drawing-spec-core\.mjs \?v=515, template-rules-core\.mjs \?v=508/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=519 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=516; drawing-spec-core\.mjs \?v=515, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

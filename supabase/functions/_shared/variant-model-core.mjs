@@ -19,9 +19,9 @@ export function buildRegister(attributes = [], values = []) {
     .map((a) => {
       const vals = values
         .filter((v) => v.attribute_id === a.id)
-        .map((v) => ({ value: v.value, label: v.label, retired: !!v.retired_at, sort_order: v.sort_order ?? 0 }))
+        .map((v) => ({ id: v.id, value: v.value, label: v.label, retired: !!v.retired_at, sort_order: v.sort_order ?? 0 }))
         .sort((x, y) => Number(x.retired) - Number(y.retired) || x.sort_order - y.sort_order || x.value.localeCompare(y.value));
-      return { key: a.key, label: a.label, kind: a.kind, values: vals };
+      return { id: a.id, key: a.key, label: a.label, kind: a.kind, values: vals };
     });
 }
 
@@ -145,6 +145,11 @@ export function buildVariantModel({ attributes, values, groups, members, compone
     register,
     families,
     generics: buildGenerics(components),
+    // Parts that can join a family (phase B): active and carrying attributes.
+    candidates: components
+      .filter((c) => !RETIRED.has(c.lifecycle_status) && Object.keys(c.attributes || {}).length)
+      .map((c) => ({ id: c.id, part_number: c.part_number, name: c.name, attributes: c.attributes }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
     totals: {
       attributes: register.length,
       families: families.length,

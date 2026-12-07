@@ -89,6 +89,8 @@ import {
 import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-structure.ts";
 import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-component.ts";
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
+import { VARIANT_EDIT_ACTIONS, handleVariantEdit } from "./handlers/variant-edit.ts";
+import { buildRegister } from "../_shared/variant-model-core.mjs";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
 import { loadVariantModel, missingVariants } from "./handlers/variant-coverage.ts";
@@ -8567,6 +8569,11 @@ Deno.serve(async (req) => {
     return await handleImpactAction(action, body, { role, tdb });
   }
 
+  // --- The Variants page, phase B: one change, previewed then saved — role-checked inside --
+  if (VARIANT_EDIT_ACTIONS.has(action)) {
+    return await handleVariantEdit(action, body, { role, isAdmin, tdb, session, organizationId, fetchStorefrontKeys });
+  }
+
   // --- BOM: proposed actions for unmapped storefront keys — role-checked inside --
   if (KEY_PROPOSAL_ACTIONS.has(action)) {
     const { data: who } = session.uid ? await db.from("users").select("name").eq("id", session.uid).maybeSingle() : { data: null };
@@ -15045,7 +15052,8 @@ Deno.serve(async (req) => {
     const keys = [...seen.values()].filter((k) => covers(k.source_type, k.source_key)?.match === "base");
     try {
       const model = await loadVariantModel(tdb, keys);
-      return json({ ...model, keys_checked: keys.length, storefront_ok: storefront.ok });
+      // Phase B: the register is changed by admins only (Matte 2026-12-06).
+      return json({ ...model, keys_checked: keys.length, storefront_ok: storefront.ok, can_edit_register: isAdmin });
     } catch (ex) {
       return json({ error: ex instanceof Error ? ex.message : String(ex) }, 400);
     }
@@ -15067,7 +15075,13 @@ Deno.serve(async (req) => {
       variantOf = g || null;
     }
     const component = selfRow ? { id: selfRow.id, attributes: selfRow.attributes || {}, variant_of: variantOf } : null;
-    if (!myMemberships || myMemberships.length === 0) return json({ memberships: [], component });
+    // The register, so the card can edit the part's attributes (phase B).
+    const [{ data: regAttrs }, { data: regValues }] = await Promise.all([
+      tdb("variant_attributes").select("id, key, label, kind, sort_order"),
+      tdb("variant_attribute_values").select("id, attribute_id, value, label, sort_order, retired_at"),
+    ]);
+    const register = buildRegister(regAttrs || [], regValues || []);
+    if (!myMemberships || myMemberships.length === 0) return json({ memberships: [], component, register });
     const groupIds = myMemberships.map((m: any) => m.group_id);
     // Fetch group metadata
     const { data: groups } = await tdb("component_variant_groups")
@@ -15091,7 +15105,7 @@ Deno.serve(async (req) => {
         .map((m: any) => ({ ...compMap[m.component_id], variant_value: m.variant_value, sort_order: m.sort_order }))
         .filter((m: any) => m.id),
     }));
-    return json({ memberships, component });
+    return json({ memberships, component, register });
   }
 
   // ==========================================================================

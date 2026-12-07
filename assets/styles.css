@@ -1547,3 +1547,12 @@ select option { color: #16202e; background: #ffffff; }
 .var-open { color: var(--muted, #8b93a1); }
 .var-legend { display: inline-block; padding: 1px 8px; border-radius: 4px; margin-right: 0.25rem; }
 .var-badge-needed { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e0545418; color: #b42323; font-size: var(--fs-xs); font-weight: 600; }
+.var-remove { margin-left: 0.4rem; border: none; background: none; color: var(--muted, #8b93a1); font-size: var(--fs-xs); cursor: pointer; text-decoration: underline; padding: 0; }
+.var-remove:hover { color: #b42323; }
+.var-dialog .var-form { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; }
+.var-dialog .var-field { display: flex; flex-direction: column; gap: 0.2rem; font-size: var(--fs-sm); min-width: 12rem; }
+.var-dialog .var-field > span { color: var(--muted, #8b93a1); font-size: var(--fs-xs); }
+.var-dialog .var-check { font-size: var(--fs-sm); display: inline-flex; align-items: center; gap: 0.25rem; }
+.var-problems { border: 1px solid #e0545455; background: #e0545410; border-radius: 6px; padding: 0.5rem 0.75rem; font-size: var(--fs-sm); }
+.var-problems ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+.var-warn { color: #b42323; }

@@ -1,0 +1,361 @@
+// The Variants page, phase B: maintain the model (docs/PLANNER_MAPPINGS.md
+// "Variants page, phase B"). Design: Claude Doc "Variants settings in the
+// Gateway: design" (https://claude.ai/artifact/N6jcSxhjBgE336YVwuEDVj),
+// decided by Matte 2026-12-06.
+//
+// Pure functions. One change at a time, each previewed end to end before it
+// is saved: every live storefront key is resolved before and after the change
+// with the resolver itself (contract v4), and the keys whose result changes
+// are listed. The save recomputes the same preview and refuses when its
+// fingerprint differs from the one the person saw, so nothing reaches an order
+// line that was not on screen (the parity rule of 0086).
+//
+// Change kinds:
+//   value_add            { attribute_key, value, label, sort_order? }      admin
+//   value_update         { value_id, label?, sort_order?, retired? }      admin
+//   part_attributes      { component_id, attributes }
+//   family_create        { name, attributes }
+//   family_attributes    { group_id, attributes }
+//   family_add_member    { group_id, component_id }
+//   family_remove_member { group_id, component_id }
+//   mapping_all_colours  { mapping_id }
+
+import { resolvePlannerGraph } from "./planner-resolver-core.mjs";
+import { preAssemblyEligibility } from "./assembly-inputs-core.mjs";
+import { DEFAULT_HANDLE_TYPES, parseStorefrontKey, variantCode } from "./variant-core.mjs";
+
+export const CHANGE_KINDS = [
+  "value_add", "value_update", "part_attributes",
+  "family_create", "family_attributes", "family_add_member", "family_remove_member",
+  "mapping_all_colours",
+];
+/** Kinds that change the register: admins only (Matte, decision 1). */
+export const ADMIN_KINDS = new Set(["value_add", "value_update"]);
+
+const RETIRED = new Set(["inactive", "replaced"]);
+const WORD = /^[a-z][a-z_]*$/;
+/** The key's tokens and the part attribute each one must agree with. */
+const TOKEN_ROLE = { color: "panel_colour", handle_color: "handle_colour" };
+
+const live = (c) => c && !RETIRED.has(c.lifecycle_status);
+const clone = (rows) => ({
+  mappings: rows.mappings.map((r) => ({ ...r })),
+  components: rows.components.map((r) => ({ ...r, attributes: { ...(r.attributes || {}) } })),
+  edges: rows.edges,
+  groups: rows.groups.map((r) => ({ ...r, attributes: [...(r.attributes || [])] })),
+  members: rows.members.map((r) => ({ ...r })),
+  attributes: rows.attributes,
+  values: rows.values.map((r) => ({ ...r })),
+});
+
+/** What the resolver reads, from raw rows (the same shape loadVariantGraph builds). */
+export function graphFromRows(rows) {
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  const families = rows.groups.map((g) => ({
+    id: g.id, name: g.name, attributes: g.attributes || [],
+    members: rows.members.filter((m) => m.group_id === g.id).map((m) => byId.get(m.component_id))
+      .filter(live).map((c) => ({ component_id: c.id, attributes: c.attributes || {} })),
+  }));
+  const handleAttr = rows.attributes.find((a) => a.key === "handle_type");
+  const types = handleAttr ? rows.values.filter((v) => v.attribute_id === handleAttr.id).map((v) => v.value) : [];
+  const preAssemblyIds = new Set(preAssemblyEligibility({ components: rows.components, edges: rows.edges }).keys());
+  return {
+    mappings: rows.mappings.filter((m) => m.is_active !== false),
+    components: rows.components, edges: rows.edges, families,
+    handleTypes: types.length ? types : DEFAULT_HANDLE_TYPES, preAssemblyIds,
+  };
+}
+
+/** One key's result: builds (with its articles) or blocks (with why). */
+export function keyResult(graph, key) {
+  const r = resolvePlannerGraph({
+    requirements: [{ source_type: key.source_type, source_key: key.source_key, quantity: 1 }],
+    mappings: graph.mappings, components: graph.components, edges: graph.edges,
+    maxDepth: 12, maxExpansions: 5000, contractVersion: 4,
+    preAssemblyIds: graph.preAssemblyIds, families: graph.families, handleTypes: graph.handleTypes,
+  });
+  const blocks = (r.unresolved_requirements || []).map((u) => ({
+    reason: u.reason, family_name: u.family_name ?? null, attributes: u.attributes ?? null,
+  }));
+  const articles = (r.bom_entries || []).map((e) => ({
+    id: e.pim_component_id, part_number: e.part_number ?? null, name: e.component_name, quantity: Number(e.quantity),
+  }));
+  const signature = blocks.length
+    ? "blocks:" + blocks.map((b) => `${b.reason}:${b.family_name ?? ""}:${variantCode(b.attributes || {})}`).sort().join("|")
+    : "builds:" + articles.map((a) => `${a.id}x${a.quantity}`).sort().join("|");
+  return { status: blocks.length ? "blocks" : "builds", blocks, articles, signature };
+}
+
+/** Parts in a result whose colour disagrees with the key's own tokens. */
+export function wrongColours(graph, key, result) {
+  const parsed = parseStorefrontKey(key.source_key, { handleTypes: graph.handleTypes });
+  if (!parsed || result.status !== "builds") return [];
+  const byId = new Map(graph.components.map((c) => [c.id, c]));
+  const out = [];
+  for (const a of result.articles) {
+    const attrs = byId.get(a.id)?.attributes || {};
+    for (const [token, role] of Object.entries(TOKEN_ROLE)) {
+      const want = parsed.attributes[token];
+      if (want && attrs[role] && attrs[role] !== want) out.push({ id: a.id, name: a.name, role, has: attrs[role], key_wants: want });
+    }
+  }
+  return out;
+}
+
+const memberCode = (c, attrs) => variantCode(c?.attributes || {}, attrs);
+
+/** Members of a family that would share one combination, by code. */
+function clashes(rows, group) {
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  const seen = new Map();
+  const out = [];
+  if (!(group.attributes || []).length) return out;
+  for (const m of rows.members.filter((x) => x.group_id === group.id)) {
+    const c = byId.get(m.component_id);
+    const code = memberCode(c, group.attributes);
+    if (seen.has(code)) out.push(`${seen.get(code).name} and ${c?.name ?? m.component_id} have the same ${code.replace(/;/g, ", ")}`);
+    else seen.set(code, c || { name: m.component_id });
+  }
+  return out;
+}
+
+function missingFamilyAttributes(rows, group) {
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  const out = [];
+  for (const m of rows.members.filter((x) => x.group_id === group.id)) {
+    const c = byId.get(m.component_id);
+    for (const k of group.attributes || []) {
+      if (!(c?.attributes && k in c.attributes)) out.push(`${c?.name ?? m.component_id} has no ${k} yet`);
+    }
+  }
+  return out;
+}
+
+function registerProblems(rows, attrs, { allowRetired = {} } = {}) {
+  const out = [];
+  for (const [k, v] of Object.entries(attrs || {})) {
+    const a = rows.attributes.find((x) => x.key === k);
+    if (!a) { out.push(`${k} is not in the attribute register`); continue; }
+    if (typeof v !== "string" || !WORD.test(v)) { out.push(`${k} must be a value from the register`); continue; }
+    const val = rows.values.find((x) => x.attribute_id === a.id && x.value === v);
+    if (!val) out.push(`${v} is not a value of ${k}`);
+    else if (val.retired_at && allowRetired[k] !== v) out.push(`${v} is retired`);
+  }
+  return out;
+}
+
+/**
+ * The change applied to a copy of the rows, with the reasons it would be
+ * refused. Also returns `writes`, the database rows the save makes, so the
+ * handler only carries them out. Never touches the input.
+ */
+export function applyVariantChange(input, change) {
+  const rows = clone(input);
+  const problems = [];
+  const notes = [];
+  let writes = [];
+  const kind = change?.kind;
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  const groupOf = (id) => rows.groups.find((g) => g.id === id);
+
+  if (kind === "value_add") {
+    const a = rows.attributes.find((x) => x.key === change.attribute_key);
+    const value = String(change.value ?? "").trim();
+    const label = String(change.label ?? "").trim();
+    if (!a) problems.push(`${change.attribute_key} is not in the attribute register`);
+    if (!WORD.test(value)) problems.push("The value is lower case letters and _ only (the storefront's token, e.g. cashmere)");
+    if (!label) problems.push("Give the value a label");
+    if (a && rows.values.some((v) => v.attribute_id === a.id && v.value === value)) problems.push(`${value} is already a value of ${a.key}`);
+    if (!problems.length) {
+      const row = { id: `new:${value}`, attribute_id: a.id, value, label, sort_order: Number(change.sort_order) || 0, retired_at: null };
+      rows.values.push(row);
+      writes = [{ table: "variant_attribute_values", op: "insert", row: { attribute_id: a.id, value, label, sort_order: row.sort_order } }];
+      const fams = rows.groups.filter((g) => (g.attributes || []).includes(a.key));
+      notes.push(fams.length
+        ? `${fams.length} famil${fams.length === 1 ? "y varies" : "ies vary"} by ${a.key}. None has an article in ${label} yet: Coverage shows the gaps.`
+        : `No family varies by ${a.key} yet.`);
+    }
+  } else if (kind === "value_update") {
+    const v = rows.values.find((x) => x.id === change.value_id);
+    if (!v) problems.push("Value not found");
+    else {
+      const a = rows.attributes.find((x) => x.id === v.attribute_id);
+      const patch = {};
+      if (change.label !== undefined) {
+        const label = String(change.label ?? "").trim();
+        if (!label) problems.push("Give the value a label"); else patch.label = label;
+      }
+      if (change.sort_order !== undefined) patch.sort_order = Number(change.sort_order) || 0;
+      if (change.retired !== undefined) {
+        const retire = !!change.retired;
+        if (retire && !v.retired_at) {
+          const users = rows.components.filter((c) => live(c) && c.attributes?.[a.key] === v.value);
+          if (users.length) problems.push(`${users.length} active part${users.length === 1 ? "" : "s"} carry ${v.value}: ${users.slice(0, 5).map((c) => c.name).join(", ")}${users.length > 5 ? " …" : ""}. Change their ${a.key} or retire them first.`);
+          const fixed = rows.edges.filter((e) => e.child_group_id && Object.values(e.slot_sources || {}).some((s) => s && s.fixed === v.value));
+          if (fixed.length) problems.push(`${fixed.length} family link${fixed.length === 1 ? "" : "s"} fix ${a.key} to ${v.value}`);
+          patch.retired_at = "now";
+        } else if (!retire && v.retired_at) patch.retired_at = null;
+      }
+      if (!Object.keys(patch).length) problems.push("Nothing to change");
+      if (!problems.length) {
+        Object.assign(v, patch.retired_at === "now" ? { ...patch, retired_at: "retired" } : patch);
+        writes = [{ table: "variant_attribute_values", op: "update", id: v.id, patch }];
+      }
+    }
+  } else if (kind === "part_attributes") {
+    const c = byId.get(change.component_id);
+    const attrs = change.attributes && typeof change.attributes === "object" && !Array.isArray(change.attributes) ? change.attributes : null;
+    if (!c) problems.push("Part not found");
+    else if (!attrs) problems.push("attributes must be an object");
+    else {
+      const clean = Object.fromEntries(Object.entries(attrs).filter(([, v]) => v !== "" && v != null));
+      // A retired value the part already carries may stay; a new one may not.
+      problems.push(...registerProblems(rows, clean, { allowRetired: c.attributes || {} }));
+      if (c.variant_of_id && !Object.keys(clean).length) problems.push(`${c.name} is a stocked variant: it needs the combination it holds`);
+      if (c.variant_of_id && rows.components.some((o) => o.id !== c.id && o.variant_of_id === c.variant_of_id && variantCode(o.attributes || {}) === variantCode(clean))) {
+        problems.push("Another stocked variant of the same assembly already has these values");
+      }
+      if (variantCode(clean) === variantCode(c.attributes || {})) problems.push("Nothing to change");
+      c.attributes = clean;
+      for (const g of rows.groups.filter((g) => rows.members.some((m) => m.group_id === g.id && m.component_id === c.id))) {
+        problems.push(...missingFamilyAttributes(rows, g).filter((p) => p.startsWith(c.name)).map((p) => `${g.name}: ${p}`));
+        problems.push(...clashes(rows, g).map((p) => `${g.name}: ${p}`));
+      }
+      if (!problems.length) writes = [{ table: "bom_components", op: "update", id: c.id, patch: { attributes: clean }, history: { component: input.components.find((x) => x.id === c.id), before: input.components.find((x) => x.id === c.id)?.attributes || {}, after: clean } }];
+    }
+  } else if (kind === "family_create" || kind === "family_attributes") {
+    const attrs = Array.isArray(change.attributes) ? [...new Set(change.attributes.map(String))] : null;
+    if (!attrs || !attrs.length) problems.push("Choose at least one attribute the family varies by");
+    for (const k of attrs || []) if (!rows.attributes.some((a) => a.key === k)) problems.push(`${k} is not in the attribute register`);
+    if (kind === "family_create") {
+      const name = String(change.name ?? "").trim();
+      if (!name) problems.push("Give the family a name");
+      if (rows.groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) problems.push(`A family named ${name} exists`);
+      if (!problems.length) {
+        rows.groups.push({ id: `new:${name}`, name, attributes: attrs });
+        writes = [{ table: "component_variant_groups", op: "insert", row: { name, attributes: attrs, variant_attribute: attrs.join(", ") } }];
+      }
+    } else {
+      const g = groupOf(change.group_id);
+      if (!g) problems.push("Family not found");
+      else {
+        if (attrs && variantCode(Object.fromEntries(attrs.map((k) => [k, 1]))) === variantCode(Object.fromEntries((g.attributes || []).map((k) => [k, 1])))) problems.push("Nothing to change");
+        const used = rows.edges.filter((e) => e.child_group_id === g.id);
+        if (used.length) problems.push(`${used.length} assembl${used.length === 1 ? "y links" : "ies link"} this family with a source per attribute; change the links first (phase C)`);
+        g.attributes = attrs || [];
+        problems.push(...missingFamilyAttributes(rows, g), ...clashes(rows, g));
+        if (!problems.length) writes = [{ table: "component_variant_groups", op: "update", id: g.id, patch: { attributes: attrs, variant_attribute: attrs.join(", ") } }];
+      }
+    }
+  } else if (kind === "family_add_member") {
+    const g = groupOf(change.group_id);
+    const c = byId.get(change.component_id);
+    if (!g) problems.push("Family not found");
+    if (!c) problems.push("Part not found");
+    if (g && c) {
+      if (!live(c)) problems.push(`${c.name} is ${c.lifecycle_status}`);
+      if (rows.members.some((m) => m.group_id === g.id && m.component_id === c.id)) problems.push(`${c.name} is already in ${g.name}`);
+      if (!(g.attributes || []).length) problems.push(`${g.name} varies by nothing yet`);
+      rows.members.push({ id: `new:${c.id}`, group_id: g.id, component_id: c.id });
+      problems.push(...missingFamilyAttributes(rows, g).filter((p) => p.startsWith(c.name)), ...clashes(rows, g));
+      if (!problems.length) {
+        const sort = 10 * (rows.members.filter((m) => m.group_id === g.id).length);
+        writes = [{ table: "component_variant_members", op: "insert", row: { group_id: g.id, component_id: c.id, variant_value: "", sort_order: sort } }];
+      }
+    }
+  } else if (kind === "family_remove_member") {
+    const g = groupOf(change.group_id);
+    const m = rows.members.find((x) => x.group_id === change.group_id && x.component_id === change.component_id);
+    if (!g) problems.push("Family not found");
+    if (!m) problems.push("Not a member of this family");
+    if (g && m) {
+      rows.members = rows.members.filter((x) => x !== m);
+      writes = [{ table: "component_variant_members", op: "delete", match: { group_id: g.id, component_id: m.component_id } }];
+    }
+  } else if (kind === "mapping_all_colours") {
+    const m = rows.mappings.find((x) => x.id === change.mapping_id && x.is_active !== false);
+    const handleTypes = graphFromRows(input).handleTypes;
+    if (!m) problems.push("Active mapping not found");
+    else if ((m.match ?? "exact") !== "exact") problems.push("This mapping already covers all colours");
+    else {
+      const parsed = parseStorefrontKey(m.source_key, { handleTypes });
+      if (!parsed || parsed.base === m.source_key) problems.push("This key carries no colour or handle, so there is nothing to widen");
+      else {
+        const base = parsed.base;
+        const other = rows.mappings.find((x) => x.is_active !== false && x.match === "base" && x.source_type === m.source_type && x.source_key === base);
+        if (other && other.target_component_id !== m.target_component_id) problems.push(`${base} is already mapped for all colours to another assembly`);
+        const covered = rows.mappings.filter((x) => x.is_active !== false && (x.match ?? "exact") === "exact" && x.id !== m.id && x.source_type === m.source_type && parseStorefrontKey(x.source_key, { handleTypes })?.base === base);
+        if (covered.length) notes.push(`${covered.length} other colour${covered.length === 1 ? " keeps its" : "s keep their"} own mapping (an exact mapping wins): ${covered.slice(0, 4).map((x) => x.source_key).join(", ")}${covered.length > 4 ? " …" : ""}`);
+        m.is_active = false;
+        if (!other) rows.mappings.push({ ...m, id: `new:${base}`, source_key: base, match: "base", is_active: true });
+        if (!problems.length) writes = [
+          { table: "planner_mappings", op: "supersede", id: m.id },
+          ...(other ? [] : [{ table: "planner_mappings", op: "insert_base", row: { source_type: m.source_type, source_key: base, match: "base", target_component_id: m.target_component_id, quantity_rule: m.quantity_rule, fixed_quantity: m.fixed_quantity, supersedes_id: m.id } }]),
+        ];
+        rows.base_key = base;
+      }
+    }
+  } else {
+    problems.push(`Unknown change: ${kind}`);
+  }
+  return { rows, problems: [...new Set(problems)], notes, writes };
+}
+
+/** FNV-1a over a string: the preview's fingerprint. */
+export function fingerprint(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, "0");
+}
+
+/**
+ * The preview: every live key resolved before and after. Lists only the keys
+ * whose result changes, and refuses a change that would give any key a part in
+ * a colour the key did not ask for.
+ *
+ * @param rows   { mappings, components, edges, groups, members, attributes, values }
+ * @param change one of CHANGE_KINDS
+ * @param keys   [{ source_type, source_key }] the live storefront keys
+ */
+export function previewVariantChange({ rows, change, keys = [] }) {
+  const applied = applyVariantChange(rows, change);
+  const before = graphFromRows(rows);
+  const after = graphFromRows(applied.rows);
+  const all = new Map(keys.map((k) => [`${k.source_type}:${k.source_key}`, k]));
+  const changed = [];
+  const sigs = [];
+  const counts = { checked: all.size, same: 0, now_builds: 0, now_blocks: 0, changes: 0, recoloured: 0, wrong_colour: 0 };
+  for (const k of all.values()) {
+    const b = keyResult(before, k);
+    const a = keyResult(after, k);
+    // The same parts can still change colour when a part is re-coloured.
+    const wrongBefore = new Set(wrongColours(before, k, b).map((w) => `${w.id}:${w.role}`));
+    const wrong = wrongColours(after, k, a).filter((w) => !wrongBefore.has(`${w.id}:${w.role}`));
+    if (a.signature === b.signature && !wrong.length) { counts.same++; continue; }
+    const effect = a.signature === b.signature ? "recoloured"
+      : b.status === "blocks" && a.status === "builds" ? "now_builds"
+      : b.status === "builds" && a.status === "blocks" ? "now_blocks" : "changes";
+    counts[effect]++;
+    if (wrong.length) counts.wrong_colour++;
+    const gone = new Set(b.articles.map((x) => x.id));
+    const kept = new Set(a.articles.map((x) => x.id));
+    sigs.push([k.source_type, k.source_key, a.signature]);
+    changed.push({
+      source_type: k.source_type, source_key: k.source_key, effect,
+      before: { status: b.status, blocks: b.blocks },
+      after: { status: a.status, blocks: a.blocks },
+      added: a.articles.filter((x) => !gone.has(x.id)),
+      removed: b.articles.filter((x) => !kept.has(x.id)),
+      wrong_colour: wrong,
+    });
+  }
+  changed.sort((x, y) => `${x.effect}:${x.source_key}`.localeCompare(`${y.effect}:${y.source_key}`));
+  const problems = [...applied.problems];
+  if (counts.wrong_colour) problems.push(`${counts.wrong_colour} key${counts.wrong_colour === 1 ? " would get a part" : "s would get parts"} in another colour than the key asks for`);
+  const print = fingerprint(JSON.stringify({
+    change: { ...change },
+    problems,
+    keys: sigs.sort((x, y) => `${x[0]}:${x[1]}`.localeCompare(`${y[0]}:${y[1]}`)),
+  }));
+  return { kind: change?.kind, problems, notes: applied.notes, counts, keys: changed, writes: applied.writes, fingerprint: print };
+}

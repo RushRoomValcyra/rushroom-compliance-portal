@@ -85,7 +85,11 @@ test("wiring: portal-api serves listVariantModel; the page and read-only groups 
   const app = read("assets/app.js");
   assert.match(app, /"listVariantModel"/);
   assert.match(app, /id: "variants", label: "Variants"/);
-  // Phase A: the old Variant groups card no longer writes free-text values.
-  assert.doesNotMatch(app, /"createVariantGroup"/);
-  assert.doesNotMatch(app, /"addVariantMember"/);
+  // The old PROP-035 Variant groups card and its free-text actions are gone
+  // (Matte 2026-12-07): families change only through saveVariantChange.
+  for (const gone of ["createVariantGroup", "listVariantGroups", "deleteVariantGroup", "addVariantMember", "removeVariantMember"]) {
+    assert.doesNotMatch(app, new RegExp(`"${gone}"`));
+    assert.doesNotMatch(api, new RegExp(`action === "${gone}"`));
+  }
+  assert.doesNotMatch(app, /group\.variant_attribute/);
 });

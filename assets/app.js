@@ -10401,14 +10401,13 @@
         ]);
       }
 
-      // --- Variant Groups section (PROP-035) ------------------------------------
+      // --- Variants section (register, 0085) ------------------------------------
       const variantMemberships = variantMembershipsR?.memberships || [];
       const variantGroupContainer = el("div", {});
 
-      // Read only since the Variants page, phase A (Matte 2026-12-06): this card
-      // wrote a free-text variant value the resolver never reads. A part's
-      // attributes and families come from the register (0085) and are shown
-      // here as they are; the Variants page under Product BOM shows the whole model.
+      // The part's attributes, families and stocked variants from the register
+      // (0085). The old PROP-035 Variant groups card is gone (Matte 2026-12-07);
+      // the Variants page under Product BOM shows the whole model.
       async function renderVariantGroups() {
         let memberships = variantMemberships, self = variantMembershipsR?.component || null, register = variantMembershipsR?.register || [];
         try {
@@ -10434,7 +10433,7 @@
           rows.push(el("div", { style: "margin-bottom:0.6rem;border:1px solid var(--border,#e2e8f0);border-radius:6px;padding:0.6rem 0.75rem" }, [
             el("div", { style: "margin-bottom:0.35rem" }, [
               el("span", { style: "font-size:0.8125rem;font-weight:600" }, group.name),
-              el("span", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin-left:0.4rem" }, `· varies by ${attrs.length ? attrs.join(", ") : group.variant_attribute}`),
+              el("span", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin-left:0.4rem" }, `· varies by ${attrs.join(", ")}`),
             ]),
             el("div", { style: "display:flex;flex-direction:column;gap:0.25rem" }, siblings.map((sib) => {
               const isSelf = sib.id === componentId;

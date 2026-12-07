@@ -14962,73 +14962,10 @@ Deno.serve(async (req) => {
     return json({ variants });
   }
 
-  // ==========================================================================
-  // PROP-035: Component Variant Groups — colour/finish/size siblings
-  // ==========================================================================
-
-  if (action === "createVariantGroup") {
-    if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
-    const { name, variant_attribute, notes } = body;
-    if (!name) return json({ error: "name required" }, 400);
-    const { data, error } = await tdb("component_variant_groups").insert({
-      name: String(name).trim(),
-      variant_attribute: variant_attribute ? String(variant_attribute).trim() : "Color",
-      notes: notes ? String(notes).trim() : null,
-      created_by: session.uid || null,
-    }).select("id").maybeSingle();
-    if (error) return json({ error: error.message }, 400);
-    return json({ id: data.id });
-  }
-
-  if (action === "listVariantGroups") {
-    if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
-    const { data: groups, error } = await tdb("component_variant_groups")
-      .select("id, name, variant_attribute, notes, created_at").order("name");
-    if (error) return json({ error: error.message }, 400);
-    const groupIds = (groups || []).map((g: any) => g.id);
-    let memberCounts: Record<string, number> = {};
-    if (groupIds.length) {
-      const { data: members } = await tdb("component_variant_members")
-        .select("group_id").in("group_id", groupIds);
-      (members || []).forEach((m: any) => { memberCounts[m.group_id] = (memberCounts[m.group_id] || 0) + 1; });
-    }
-    return json({ groups: (groups || []).map((g: any) => ({ ...g, member_count: memberCounts[g.id] || 0 })) });
-  }
-
-  if (action === "deleteVariantGroup") {
-    if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
-    const { group_id } = body;
-    if (!group_id) return json({ error: "group_id required" }, 400);
-    const { error } = await tdb("component_variant_groups").delete().eq("id", group_id);
-    if (error) return json({ error: error.message }, 400);
-    return json({ ok: true });
-  }
-
-  if (action === "addVariantMember") {
-    if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
-    const { group_id, component_id, variant_value, sort_order } = body;
-    if (!group_id || !component_id || !variant_value) return json({ error: "group_id, component_id and variant_value required" }, 400);
-    // Validate group belongs to this org
-    const { data: grp } = await tdb("component_variant_groups").select("id").eq("id", group_id).maybeSingle();
-    if (!grp) return json({ error: "Group not found" }, 404);
-    const { error } = await tdb("component_variant_members").insert({
-      group_id, component_id,
-      variant_value: String(variant_value).trim(),
-      sort_order: sort_order != null ? Number(sort_order) : 0,
-    });
-    if (error) return json({ error: error.message }, 400);
-    return json({ ok: true });
-  }
-
-  if (action === "removeVariantMember") {
-    if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
-    const { group_id, component_id } = body;
-    if (!group_id || !component_id) return json({ error: "group_id and component_id required" }, 400);
-    const { error } = await tdb("component_variant_members").delete()
-      .eq("group_id", group_id).eq("component_id", component_id);
-    if (error) return json({ error: error.message }, 400);
-    return json({ ok: true });
-  }
+  // PROP-035's free-text group actions (createVariantGroup, listVariantGroups,
+  // deleteVariantGroup, addVariantMember, removeVariantMember) are gone since
+  // 2026-12-07 (Matte): families are changed on the Variants page, through
+  // previewVariantChange / saveVariantChange, which show the impact first.
 
   // The Variants page, phase A (read only; docs/PLANNER_MAPPINGS.md "Variants
   // page", decided by Matte 2026-12-06). Coverage marks a gap red when a key the

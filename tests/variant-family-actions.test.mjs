@@ -208,3 +208,79 @@ test("wiring: the grid reads value ids and the page offers the three actions", (
   const app = read("assets/app.js");
   for (const k of ["family_add_colour", "family_phase_out", "family_create_missing"]) assert.ok(app.includes(`kind: "${k}"`), k);
 });
+
+// Retire (Dec 7, decision 6): a colour that is phased out, once no open order holds it.
+function withCashmere() {
+  const r = rows();
+  r.offers.find((o) => o.id === "o2").status = "phasing_out";
+  r.components.push(
+    C("pcc", "M Door - Cashmere", { panel_colour: "cashmere", door_type: "cutout" }),
+    C("pcf", "M Flat Door - Cashmere", { panel_colour: "cashmere", door_type: "flat" }),
+    // A stocked variant of the generic in Cashmere, holding the panel.
+    C("vc", "Prepared Door - Cashmere Cutout Silver", { panel_colour: "cashmere", door_type: "cutout", handle_type: "cutout", handle_colour: "silver" },
+      { type: "sub_assembly", is_stocked: true, variant_of_id: "gen" }),
+  );
+  r.members.push({ id: "m5", group_id: "fp", component_id: "pcc" }, { id: "m6", group_id: "fp", component_id: "pcf" });
+  r.edges.push({ id: "e5", parent_id: "vc", child_id: "pcc", quantity: 1 }, { id: "e6", parent_id: "vc", child_id: "hcs", quantity: 1 });
+  return r;
+}
+
+test("Retire is admin only and listed", () => {
+  assert.ok(CHANGE_KINDS.includes("family_retire"));
+  assert.ok(ADMIN_KINDS.has("family_retire"));
+});
+
+test("Retire: the family's articles in the colour go inactive, keys in it wait, one rpc saves it", () => {
+  const p = previewVariantChange({ rows: withCashmere(), keys, change: { kind: "family_retire", family_id: "fam", value_id: "cashmere" } });
+  assert.deepEqual(p.problems, []);
+  assert.deepEqual(p.family.retire.articles.map((a) => a.id).sort(), ["pcc", "pcf", "vc"]);
+  assert.deepEqual(p.family.offer, { value_id: "cashmere", status: "retired", from: "phasing_out" });
+  // The two Cashmere keys built before; now they wait. White keys are untouched.
+  assert.deepEqual(p.keys.map((k) => [k.source_key, k.effect]).sort(), [
+    ["door_color_cashmere_handle_cutout_color_silver", "now_blocks"],
+    ["door_color_cashmere_handle_knob_color_silver", "now_blocks"],
+  ]);
+  const w = p.writes[0];
+  assert.equal(w.fn, "variant_family_retire");
+  assert.deepEqual({ ...w.args, p_articles: [...w.args.p_articles].sort() }, { p_family: "fam", p_value: "cashmere", p_articles: ["pcc", "pcf", "vc"] });
+});
+
+test("Retire is refused for an offered colour, a retired one, and while an assembly holds an article by a plain link", () => {
+  const active = previewVariantChange({ rows: rows(), keys, change: { kind: "family_retire", family_id: "fam", value_id: "white" } });
+  assert.match(active.problems.join(" "), /Phase out Snow White first/);
+  const r = withCashmere();
+  r.components.push(C("kit", "Showroom kit", {}, { type: "sub_assembly" }));
+  r.edges.push({ id: "e9", parent_id: "kit", child_id: "pcf", quantity: 1 });
+  const held = previewVariantChange({ rows: r, keys, change: { kind: "family_retire", family_id: "fam", value_id: "cashmere" } });
+  assert.match(held.problems.join(" "), /RR-kit holds RR-pcf by a plain link/);
+  const s = withCashmere();
+  s.offers.find((o) => o.id === "o2").status = "retired";
+  assert.match(previewVariantChange({ rows: s, keys, change: { kind: "family_retire", family_id: "fam", value_id: "cashmere" } }).problems.join(" "), /already retired/);
+  assert.match(previewVariantChange({ rows: s, keys, change: { kind: "family_add_colour", family_id: "fam", value_id: "cashmere" } }).problems.join(" "), /not built yet/);
+});
+
+test("Retire keeps an article another family still sells in the colour", () => {
+  const r = withCashmere();
+  r.families.push({ id: "fam2", code: "hall", name: "Hall", status: "active" });
+  r.family_groups.push({ id: "fg3", family_id: "fam2", group_id: "fp" });
+  r.offers.push({ id: "o9", family_id: "fam2", attribute_value_id: "cashmere", status: "active" });
+  const p = previewVariantChange({ rows: r, keys, change: { kind: "family_retire", family_id: "fam", value_id: "cashmere" } });
+  assert.deepEqual(p.family.retire.kept.map((k) => k.id).sort(), ["pcc", "pcf", "vc"]);
+  assert.deepEqual(p.family.retire.articles, []);
+  assert.equal(p.keys.length, 0);
+});
+
+test("0090: one function retires it, checks the rules again, and is closed to the browser; the handler asks Order Operations", () => {
+  const sql = read("supabase/migrations/0090_family_retire_colour.sql");
+  assert.match(sql, /CREATE OR REPLACE FUNCTION variant_family_retire\(/);
+  for (const t of ["phase out % first", "another family still sells", "by a plain link", "lifecycle_status = 'inactive'"]) assert.ok(sql.includes(t), t);
+  assert.match(sql, /REVOKE ALL ON FUNCTION variant_family_retire\(uuid, uuid, uuid, uuid\[\], uuid\) FROM PUBLIC, anon, authenticated/);
+  assert.doesNotMatch(sql, /CREATE TABLE|ADD COLUMN/i);
+  const edit = read("supabase/functions/portal-api/handlers/variant-edit.ts");
+  assert.match(edit, /family_retire/);
+  assert.match(edit, /gatherComponentsImpact/);
+  assert.match(edit, /Open orders still hold it/);
+  const app = read("assets/app.js");
+  assert.ok(app.includes('kind: "family_retire"'));
+  assert.ok(app.includes('kind: "make_variants", generic_id: generic.id, codes: [...chosen]'));
+});

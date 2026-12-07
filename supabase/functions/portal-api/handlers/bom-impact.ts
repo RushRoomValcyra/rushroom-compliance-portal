@@ -207,6 +207,22 @@ export async function gatherKeysImpact(keys: { source_type: string; source_key: 
   return { orders: { status: "ok", incomplete: false, open_lines: open, lines_without_bom: 0, lines } };
 }
 
+/**
+ * The open order lines that hold any of these components, asked in turns of
+ * ORDER_IDS_MAX. Retire (variant_family_retire) is refused while one does.
+ */
+export async function gatherComponentsImpact(ids: string[], names: Record<string, any> = {}) {
+  const lines: any[] = [];
+  let open = 0;
+  for (let i = 0; i < ids.length; i += ORDER_IDS_MAX) {
+    const orders: any = await ordersHolding(ids.slice(i, i + ORDER_IDS_MAX), names);
+    if (orders.status !== "ok") return { orders };
+    open = Math.max(open, orders.open_lines);
+    for (const l of orders.lines) if (l.components.length) lines.push(l);
+  }
+  return { orders: { status: "ok", incomplete: false, open_lines: open, lines_without_bom: 0, lines } };
+}
+
 export async function handleImpactAction(action: string, body: any, ctx: { role: string; tdb: Tdb }): Promise<Response> {
   if (ctx.role !== "rushroom") return json({ error: "Not authorised" }, 403);
   if (action === "previewKeyImpact" && Array.isArray(body?.keys)) {

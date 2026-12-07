@@ -210,7 +210,7 @@ test("cache v528 on both shells (api.js 434); the spec core 515, the rules core 
   // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel. 516: colour variants phase 2 (0086).
   // 517: the Variants page, phase A.
   // 520: the seventh recipe, drawer_front. 522: the part and assembly card simplified. 523: the eighth and ninth recipes, universal_plinth and edge_drilled_shelf. 524: the card opens with one call.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=527 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=525; drawing-spec-core\.mjs \?v=522, template-rules-core\.mjs \?v=508/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=528 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=525; drawing-spec-core\.mjs \?v=522, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

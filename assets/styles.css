@@ -1539,7 +1539,7 @@ select option { color: #16202e; background: #ffffff; }
 .var-chips { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
 .var-chip { display: inline-block; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border, #e2e8f0); font-size: var(--fs-xs); background: var(--bg-soft, #f6f7f9); }
 .var-retired { opacity: 0.55; }
-.var-grid { width: auto; }
+.var-grid { width: 100%; table-layout: fixed; }
 .var-grid th, .var-grid td { white-space: nowrap; }
 .var-badge-needed { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e0545418; color: #b42323; font-size: var(--fs-xs); font-weight: 600; }
 .var-remove { margin-left: 0.4rem; border: none; background: none; color: var(--muted, #8b93a1); font-size: var(--fs-xs); cursor: pointer; text-decoration: underline; padding: 0; }
@@ -1559,7 +1559,7 @@ select option { color: #16202e; background: #ffffff; }
 .variants-page .var-click { cursor: pointer; }
 .variants-page .var-click:hover, .variants-page .var-click:focus { background: var(--bg-soft, #f6f7f9); outline: none; }
 .variants-page .var-grid-scroll { overflow-x: auto; max-width: 100%; }
-.variants-page .var-grid th:first-child { position: sticky; left: 0; background: var(--bg, #fff); z-index: 1; text-align: left; }
+.variants-page .var-grid th:first-child { position: sticky; left: 0; background: var(--bg); z-index: 1; text-align: left; }
 .var-cell a { color: inherit; text-decoration: none; }
 .var-cell a:hover { text-decoration: underline; }
 /* Variants at scale, phase 3: actions on the family grid */
@@ -1612,10 +1612,15 @@ select option { color: #16202e; background: #ffffff; }
 .var-row-detail { font-weight: 400; font-size: var(--fs-xs); color: #5b635d; }
 .var-grid-foot { font-size: var(--fs-xs); margin: 0.5rem 0 0; }
 .var-cell { font-size: var(--fs-xs); white-space: nowrap; }
-.var-cell a { display: inline-flex; align-items: center; gap: 0.35rem; }
-.var-cell > .var-dot, .var-cell > .var-st-text { vertical-align: middle; }
-.var-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 0.35rem; box-sizing: border-box; }
-.var-cell a .var-dot { margin-right: 0; }
+/* Every cell has the same box (a link or a span), top-aligned with the part's name. */
+.var-grid thead th { background: none; }
+.variants-page .var-grid thead th:first-child { background: var(--bg); }
+.var-grid th, .var-grid td { text-align: left; vertical-align: top; }
+.var-grid .var-col-part { width: 16rem; }
+.var-grid tbody tr:last-child > th, .var-grid tbody tr:last-child > td { border-bottom: 0; }
+.var-grid td.var-cell { overflow: hidden; text-overflow: ellipsis; }
+.var-st { display: inline-flex; align-items: center; gap: 0.4rem; line-height: 1.4; padding-top: 0.15rem; }
+.var-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; box-sizing: border-box; flex: none; }
 .var-st-ready .var-dot { background: #2f8a43; }
 .var-st-supplier .var-dot, .var-st-cost .var-dot { background: #d08a00; }
 .var-st-supplier, .var-st-cost { color: #8a5a00; }

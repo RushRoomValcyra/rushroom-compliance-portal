@@ -13738,9 +13738,9 @@
       function cellEl(c) {
         const cls = `var-cell var-st-${c.state}`;
         const text = [el("span", { class: "var-dot", "aria-hidden": "true" }), el("span", { class: "var-st-text" }, STATE_TEXT[c.state])];
-        if (c.member) return el("td", { class: cls }, el("a", { href: partHref(c.member.id), target: "_blank", rel: "noopener",
+        if (c.member) return el("td", { class: cls }, el("a", { class: "var-st", href: partHref(c.member.id), target: "_blank", rel: "noopener",
           title: `${c.member.part_number || ""} ${c.member.name}`.trim() + (c.member.is_stocked ? " · stocked" : "") }, text));
-        const td = el("td", { class: cls, title: c.state === "missing" ? "No article in this combination yet" : "" }, text);
+        const td = el("td", { class: cls, title: c.state === "missing" ? "No article in this combination yet" : "" }, el("span", { class: "var-st" }, text));
         if (c.state === "missing") neededSlots.push({ td, c });
         return td;
       }
@@ -13762,7 +13762,9 @@
         })]);
         gridBody.replaceChildren(
           rows.length
-            ? el("div", { class: "var-grid-scroll" }, el("table", { class: "data-table var-grid" }, [
+            ? el("div", { class: "var-grid-scroll" }, el("table", { class: "data-table var-grid", style: `min-width:${16 + 11 * t.cols.length}rem` }, [
+              // Part column fixed, the colours share the rest evenly (Matte 2026-12-07: "aligned to the left").
+              el("colgroup", {}, [el("col", { class: "var-col-part" }), ...t.cols.map(() => el("col", {}))]),
               el("thead", {}, head),
               el("tbody", {}, shown.map((r) => el("tr", {}, [
                 el("th", {}, [r.geo.name, r.rest.length ? el("div", { class: "var-row-detail" }, r.rest.map((k) => detailText(k, r.combo[k])).join(" · ")) : null].filter(Boolean)),

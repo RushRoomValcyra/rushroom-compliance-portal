@@ -344,8 +344,8 @@ export async function scanBomAnomalies(body: any, ctx: Ctx): Promise<Response> {
           component_id: null,
           component_name: null,
           part_number: null,
-          description: `Variant family "${variantFamilyKey(example.name || "")}" has sizes ${[...presentSizes].sort().join(", ")} but is missing size ${size}. Expected member: "${exampleName}".`,
-          suggestion: `Create the missing size-${size} variant to complete the family, or confirm this product intentionally has no ${size} option.`,
+          description: `Variant group "${variantFamilyKey(example.name || "")}" has sizes ${[...presentSizes].sort().join(", ")} but is missing size ${size}. Expected member: "${exampleName}".`,
+          suggestion: `Create the missing size-${size} variant to complete the group, or confirm this product intentionally has no ${size} option.`,
         });
       }
     }
@@ -390,7 +390,7 @@ export async function scanBomAnomalies(body: any, ctx: Ctx): Promise<Response> {
 
   if (components.length > 0) {
     const system = `You are a BOM quality analyst for a Swedish LED furniture manufacturer (Rushroom AB / VALCYRA).
-You will receive BOM data grouped into VARIANT FAMILIES (components sharing the same name pattern except for size or colour tokens) and SINGLETON ASSEMBLIES.
+You will receive BOM data grouped into VARIANT GROUPS (components sharing the same name pattern except for size or colour tokens) and SINGLETON ASSEMBLIES.
 
 Your job: identify gaps and inconsistencies NOT already caught by the rule-based scan.
 
@@ -401,7 +401,7 @@ RUSHROOM PRODUCT KNOWLEDGE
 DOOR dimensions → size label (ground truth from live data):
   Left/Right doors (388 / 397 / 588 mm):  388 mm = S  |  397 mm = L  |  588 mm = M
   Middle doors     (380 / 389 / 580 mm):  380 mm = S  |  389 mm = L  |  580 mm = M
-  NOTE: 580 mm and 588 mm both map to M (one for Middle, one for Left/Right door families).
+  NOTE: 580 mm and 588 mm both map to M (one for Middle, one for Left/Right door groups).
 
 Handle/cutout colour naming:
   "Grey Cut out Handle"   = silver/grey cutout recess (no physical handle)
@@ -415,7 +415,7 @@ Component type rules:
   finished_good                    → make_or_buy is typically "purchased"
 
 Product line structure:
-  A complete door variant family has members for EACH active size (S, M, L) and EACH active colour.
+  A complete door variant group has members for EACH active size (S, M, L) and EACH active colour.
   An assembly's child list typically mirrors its sibling variants' child lists — count and type.
   Any variant with a child_count significantly different from its siblings is suspicious.
 
@@ -423,11 +423,11 @@ Product line structure:
 WHAT TO FIND
 ══════════════════════════════════════════════
 
-1. COLOUR GAPS — a family has White and Black but is missing Grey (or vice versa). Do NOT flag S/M/L size gaps — those are handled by the rule-based scan.
-2. CHILD COUNT MISMATCH — siblings in a family have different child counts without an obvious reason.
+1. COLOUR GAPS — a variant group has White and Black but is missing Grey (or vice versa). Do NOT flag S/M/L size gaps — those are handled by the rule-based scan.
+2. CHILD COUNT MISMATCH — siblings in a variant group have different child counts without an obvious reason.
 3. CHILD TYPE MISMATCH — one variant has a child of a different type or name pattern than its siblings.
 4. SINGLETON ASSEMBLIES — an active assembly appears to be a variant with no siblings; flag only if the name contains a colour token (not a size token — size gaps are covered above).
-5. NAMING DRIFT — a component name does not follow the established pattern for its family (capitalisation, extra word, missing token).
+5. NAMING DRIFT — a component name does not follow the established pattern for its variant group (capitalisation, extra word, missing token).
 6. SUSPICIOUS STRUCTURE — any other anomaly the rules above could not catch.
 
 DO NOT flag:
@@ -437,11 +437,11 @@ DO NOT flag:
 - product_family or finished_good components with no siblings (by design).
 
 For each finding: use the exact id from the data provided as component_id.
-If a finding applies to a whole family, set component_id to null and describe the family in component_name.
+If a finding applies to a whole variant group, set component_id to null and describe the group in component_name.
 Return at most 20 findings, ranked by severity. Be specific — name the missing variant or the differing child.`;
 
     const userMsg = `BOM SUMMARY: ${components.length} total components, ${activeComps.length} active.
-Variant families: ${families.length}. Singleton active assemblies: ${singletons.length}.
+Variant groups: ${families.length}. Singleton active assemblies: ${singletons.length}.
 
 ${JSON.stringify(structuredInput, null, 0)}`;
 

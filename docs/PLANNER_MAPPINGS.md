@@ -655,3 +655,21 @@ so the Families tab covers them all.
 - The `variant_attribute` column stays (the variant change core still fills it), so
   no migration. `listComponentVariants` stays: the Overview section reads it.
 - `tests/variants-page.test.mjs` fails if an action or the fallback comes back. v521.
+
+### "Variant group", not "family" (2026-12-07, no migration)
+
+Matte 2026-12-07: "A family is a PRODUCT FAMILY. That means a common group of products that has the
+same expression and or features. What we are looking at is for me a GROUP. Which can have members."
+Approved by Matte ("yes").
+
+- Everything a person reads now says **variant group**: the Variants page (tab, New variant group,
+  intro, summary), the part card, the BOM editor (the GROUP badge, the `group` button, Link a variant
+  group), the impact and save messages from `variant-change-core.mjs`, `variant-core.mjs` and
+  `variant-edit.ts`, the BOM Mapping Check, the AI BOM review's labels and prompt (variant groups
+  of same-pattern names), and the BOM check's key groups.
+- **"Family" is kept for product families** (the `product_family` component type and Dynamic BOM).
+- Tables, columns, change kinds and JSON fields keep their names (`component_variant_groups`,
+  `family_link_set`, `family_name` …), so no data changes and Order Operations' contract is the same.
+- The Variants page intro no longer says links "are made in a migration until phase C".
+- `tests/variants-page.test.mjs` fails if the old words come back. v525.
+

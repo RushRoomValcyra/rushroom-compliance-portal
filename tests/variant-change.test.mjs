@@ -116,7 +116,7 @@ test("re-colouring a member changes what the keys get, and a part in another col
 test("a value is added once, never twice, and retiring one in use is refused", () => {
   let p = applyVariantChange(rows(), { kind: "value_add", attribute_key: "panel_colour", value: "chinchilla_grey", label: "Chinchilla Grey" });
   assert.deepEqual(p.problems, []);
-  assert.match(p.notes[0], /1 family varies by panel_colour/);
+  assert.match(p.notes[0], /1 variant group varies by panel_colour/);
   p = applyVariantChange(rows(), { kind: "value_add", attribute_key: "panel_colour", value: "white", label: "x" });
   assert.match(p.problems.join(), /already a value/);
   p = applyVariantChange(rows(), { kind: "value_add", attribute_key: "panel_colour", value: "Cash Mere", label: "x" });
@@ -133,7 +133,7 @@ test("a value is added once, never twice, and retiring one in use is refused", (
 
 test("a family linked by an assembly keeps its attributes until the link changes", () => {
   const p = applyVariantChange(rows(), { kind: "family_attributes", group_id: "f", attributes: ["panel_colour", "handle_type"] });
-  assert.match(p.problems.join(), /link this family|links this family/);
+  assert.match(p.problems.join(), /link this variant group|links this variant group/);
   const q = applyVariantChange(rows(), { kind: "family_create", name: "Shelf", attributes: ["panel_colour"] });
   assert.deepEqual(q.problems, []);
   assert.equal(q.writes[0].row.name, "Shelf");

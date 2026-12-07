@@ -120,7 +120,7 @@ test("Make variants makes every missing combination, and the knob key then takes
   assert.equal(w.fn, "variant_make_variants");
   assert.equal(w.args.p_variants.length, 1);
   assert.deepEqual(w.args.p_variants[0].attributes, { panel_colour: "white", door_type: "flat", handle_type: "knob", handle_colour: "silver" });
-  assert.match(p.notes.join(" "), /wait for a family member/);
+  assert.match(p.notes.join(" "), /wait for a group member/);
 });
 
 test("the new variant holds the same parts the generic resolves to (parity)", () => {
@@ -137,7 +137,7 @@ test("nothing to make when every combination is stocked, and a plain assembly ha
   const p = previewVariantChange({ rows: r, change: { kind: "make_variants", generic_id: "gen" }, keys });
   assert.match(p.problems.join(" "), /Nothing to make/);
   const q = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "plain" }, keys });
-  assert.match(q.problems.join(" "), /holds no family/);
+  assert.match(q.problems.join(" "), /holds no variant group/);
 });
 
 test("Make variants refuses a generic with a conditional link or a varying child", () => {
@@ -194,7 +194,7 @@ test("removing a family link previews the keys that lose the part", () => {
   assert.ok(p.keys.length >= 1);
   assert.equal(p.writes[0].args.p_group, null);
   const notFamily = previewVariantChange({ rows: rows(), keys, change: { kind: "family_link_remove", parent_id: "gen", edge_id: "e2" } });
-  assert.match(notFamily.problems.join(" "), /family link was not found/);
+  assert.match(notFamily.problems.join(" "), /variant group link was not found/);
 });
 
 test("the fingerprint covers what the database function would make", () => {

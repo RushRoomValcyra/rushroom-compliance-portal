@@ -186,8 +186,8 @@ export function applyVariantChange(input, change) {
       writes = [{ table: "variant_attribute_values", op: "insert", row: { attribute_id: a.id, value, label, sort_order: row.sort_order } }];
       const fams = rows.groups.filter((g) => (g.attributes || []).includes(a.key));
       notes.push(fams.length
-        ? `${fams.length} famil${fams.length === 1 ? "y varies" : "ies vary"} by ${a.key}. None has an article in ${label} yet: Coverage shows the gaps.`
-        : `No family varies by ${a.key} yet.`);
+        ? `${fams.length} variant group${fams.length === 1 ? " varies" : "s vary"} by ${a.key}. None has an article in ${label} yet: Coverage shows the gaps.`
+        : `No variant group varies by ${a.key} yet.`);
     }
   } else if (kind === "value_update") {
     const v = rows.values.find((x) => x.id === change.value_id);
@@ -206,7 +206,7 @@ export function applyVariantChange(input, change) {
           const users = rows.components.filter((c) => live(c) && c.attributes?.[a.key] === v.value);
           if (users.length) problems.push(`${users.length} active part${users.length === 1 ? "" : "s"} carry ${v.value}: ${users.slice(0, 5).map((c) => c.name).join(", ")}${users.length > 5 ? " …" : ""}. Change their ${a.key} or retire them first.`);
           const fixed = rows.edges.filter((e) => e.child_group_id && Object.values(e.slot_sources || {}).some((s) => s && s.fixed === v.value));
-          if (fixed.length) problems.push(`${fixed.length} family link${fixed.length === 1 ? "" : "s"} fix ${a.key} to ${v.value}`);
+          if (fixed.length) problems.push(`${fixed.length} variant group link${fixed.length === 1 ? "" : "s"} fix ${a.key} to ${v.value}`);
           patch.retired_at = "now";
         } else if (!retire && v.retired_at) patch.retired_at = null;
       }
@@ -239,23 +239,23 @@ export function applyVariantChange(input, change) {
     }
   } else if (kind === "family_create" || kind === "family_attributes") {
     const attrs = Array.isArray(change.attributes) ? [...new Set(change.attributes.map(String))] : null;
-    if (!attrs || !attrs.length) problems.push("Choose at least one attribute the family varies by");
+    if (!attrs || !attrs.length) problems.push("Choose at least one attribute the variant group varies by");
     for (const k of attrs || []) if (!rows.attributes.some((a) => a.key === k)) problems.push(`${k} is not in the attribute register`);
     if (kind === "family_create") {
       const name = String(change.name ?? "").trim();
-      if (!name) problems.push("Give the family a name");
-      if (rows.groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) problems.push(`A family named ${name} exists`);
+      if (!name) problems.push("Give the variant group a name");
+      if (rows.groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) problems.push(`A variant group named ${name} exists`);
       if (!problems.length) {
         rows.groups.push({ id: `new:${name}`, name, attributes: attrs });
         writes = [{ table: "component_variant_groups", op: "insert", row: { name, attributes: attrs, variant_attribute: attrs.join(", ") } }];
       }
     } else {
       const g = groupOf(change.group_id);
-      if (!g) problems.push("Family not found");
+      if (!g) problems.push("Variant group not found");
       else {
         if (attrs && variantCode(Object.fromEntries(attrs.map((k) => [k, 1]))) === variantCode(Object.fromEntries((g.attributes || []).map((k) => [k, 1])))) problems.push("Nothing to change");
         const used = rows.edges.filter((e) => e.child_group_id === g.id);
-        if (used.length) problems.push(`${used.length} assembl${used.length === 1 ? "y links" : "ies link"} this family with a source per attribute; change the links first (phase C)`);
+        if (used.length) problems.push(`${used.length} assembl${used.length === 1 ? "y links" : "ies link"} this variant group with a source per attribute; change the links first`);
         g.attributes = attrs || [];
         problems.push(...missingFamilyAttributes(rows, g), ...clashes(rows, g));
         if (!problems.length) writes = [{ table: "component_variant_groups", op: "update", id: g.id, patch: { attributes: attrs, variant_attribute: attrs.join(", ") } }];
@@ -264,7 +264,7 @@ export function applyVariantChange(input, change) {
   } else if (kind === "family_add_member") {
     const g = groupOf(change.group_id);
     const c = byId.get(change.component_id);
-    if (!g) problems.push("Family not found");
+    if (!g) problems.push("Variant group not found");
     if (!c) problems.push("Part not found");
     if (g && c) {
       if (!live(c)) problems.push(`${c.name} is ${c.lifecycle_status}`);
@@ -280,8 +280,8 @@ export function applyVariantChange(input, change) {
   } else if (kind === "family_remove_member") {
     const g = groupOf(change.group_id);
     const m = rows.members.find((x) => x.group_id === change.group_id && x.component_id === change.component_id);
-    if (!g) problems.push("Family not found");
-    if (!m) problems.push("Not a member of this family");
+    if (!g) problems.push("Variant group not found");
+    if (!m) problems.push("Not a member of this variant group");
     if (g && m) {
       rows.members = rows.members.filter((x) => x !== m);
       writes = [{ table: "component_variant_members", op: "delete", match: { group_id: g.id, component_id: m.component_id } }];
@@ -314,10 +314,10 @@ export function applyVariantChange(input, change) {
     const g = groupOf(change.group_id);
     const old = change.edge_id ? rows.edges.find((e) => e.id === change.edge_id) : null;
     if (!live(parent)) problems.push("The assembly was not found or is retired");
-    else if (!g) problems.push("Choose a family");
+    else if (!g) problems.push("Choose a variant group");
     else if (change.edge_id && (!old || old.parent_id !== parent.id)) problems.push("The link was not found under this assembly. Open it again.");
     else {
-      if (!g.attributes.length) problems.push(`${g.name} varies by nothing yet. Choose what it varies by on the Families tab.`);
+      if (!g.attributes.length) problems.push(`${g.name} varies by nothing yet. Choose what it varies by on the Variant groups tab.`);
       problems.push(...slotSourceProblems(g.attributes, change.slot_sources, registerSets(rows)));
       for (const [attr, s] of Object.entries(change.slot_sources || {})) {
         if (s?.parent && !rows.attributes.some((a) => a.key === s.parent)) problems.push(`${attr}: ${s.parent} is not in the attribute register`);
@@ -351,7 +351,7 @@ export function applyVariantChange(input, change) {
     const parent = byId.get(change.parent_id);
     const old = rows.edges.find((e) => e.id === change.edge_id);
     if (!parent) problems.push("The assembly was not found");
-    else if (!old || old.parent_id !== parent.id || !old.child_group_id) problems.push("The family link was not found under this assembly. Open it again.");
+    else if (!old || old.parent_id !== parent.id || !old.child_group_id) problems.push("The variant group link was not found under this assembly. Open it again.");
     else {
       rows.edges = rows.edges.filter((e) => e.id !== old.id);
       writes = [{ op: "rpc", fn: "variant_set_family_link", args: {
@@ -366,9 +366,9 @@ export function applyVariantChange(input, change) {
     const make = plan.variants.filter((v) => !v.exists && (!wanted || wanted.has(v.code)));
     if (!plan.problems.length && !make.length) problems.push("Nothing to make: every combination already has a variant");
     if (plan.missing.length) {
-      notes.push(`${plan.missing.length} combination${plan.missing.length === 1 ? " waits" : "s wait"} for a family member, so no variant is made for ${plan.missing.length === 1 ? "it" : "them"}`);
+      notes.push(`${plan.missing.length} combination${plan.missing.length === 1 ? " waits" : "s wait"} for a group member, so no variant is made for ${plan.missing.length === 1 ? "it" : "them"}`);
     }
-    if (plan.stray.length) notes.push(`${plan.stray.length} existing variant${plan.stray.length === 1 ? " holds a combination" : "s hold combinations"} the families no longer make`);
+    if (plan.stray.length) notes.push(`${plan.stray.length} existing variant${plan.stray.length === 1 ? " holds a combination" : "s hold combinations"} the variant groups no longer make`);
     const gen = byId.get(change.generic_id);
     if (!problems.length) {
       const own = rows.edges.filter((e) => e.parent_id === gen.id);
@@ -449,7 +449,7 @@ export function planVariants(rows, genericId) {
   const gen = rows.components.find((c) => c.id === genericId);
   if (!live(gen)) return { problems: ["The assembly was not found or is retired"], variants: [], missing: [], stray: [] };
   const links = familyLinksOf(rows, gen.id);
-  if (!links.length) return { problems: [`${gen.name} holds no family, so it has no variants. Link a family first.`], variants: [], missing: [], stray: [] };
+  if (!links.length) return { problems: [`${gen.name} holds no variant group, so it has no variants. Link a variant group first.`], variants: [], missing: [], stray: [] };
   const own = rows.edges.filter((e) => e.parent_id === gen.id);
   if (own.some((e) => e.variant_condition != null)) {
     problems.push(`${gen.name} has links with a condition; a stocked variant cannot hold a condition`);

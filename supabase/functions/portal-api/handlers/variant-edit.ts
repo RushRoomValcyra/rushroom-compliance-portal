@@ -10,7 +10,12 @@
 // attributes, one member per combination), so a bug here cannot break them.
 // Every write reaches bom_change_log through its triggers, so Order Operations
 // flags the open lines a change touches.
+//
+// Phase C (family links, Make variants) saves through one database function
+// per save (0087: variant_set_family_link, variant_make_variants), so each is
+// one transaction.
 import { json } from "../../_shared/http.ts";
+import { db } from "../../_shared/env.ts";
 import { ADMIN_KINDS, CHANGE_KINDS, previewVariantChange } from "../../_shared/variant-change-core.mjs";
 import { gatherKeysImpact } from "./bom-impact.ts";
 
@@ -78,9 +83,14 @@ async function carryOut(tdb: Tdb, writes: any[], ctx: { session: any; organizati
     for (const u of undo.reverse()) { try { await u(); } catch { /* best effort */ } }
     throw new Error(message);
   };
-  const created: Record<string, string> = {};
+  const created: Record<string, any> = {};
   for (const w of writes) {
-    if (w.op === "insert") {
+    if (w.op === "rpc") {
+      // One database function is the whole save (0087); nothing to undo here.
+      const { data, error } = await db.rpc(w.fn, { p_org: ctx.organizationId, ...w.args, p_user: ctx.session.uid ?? null });
+      if (error) await fail(error.message);
+      created[w.fn] = data;
+    } else if (w.op === "insert") {
       const { data, error } = await tdb(w.table).insert(w.row).select("id").maybeSingle();
       if (error) await fail(error.message);
       created[w.table] = data?.id;
@@ -136,8 +146,11 @@ async function carryOut(tdb: Tdb, writes: any[], ctx: { session: any; organizati
 }
 
 const ruleWords = (m: string) => {
-  const hit = /variant_(?:register|attributes|family|slot): (.*)$/.exec(m);
-  return hit ? hit[1] : m;
+  const hit = /(?:variant_(?:register|attributes|family|slot)|BOM_RULE): (.*)$/.exec(m);
+  if (hit) return hit[1];
+  if (m.includes("BOM cycle detected")) return "That would make a loop: the assembly sits inside the family.";
+  if (m.includes("bom_edges_family_unconditional_unique")) return "The assembly already links that family. Open the tree again.";
+  return m;
 };
 
 export async function handleVariantEdit(action: string, body: any, ctx: {

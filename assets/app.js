@@ -5443,14 +5443,13 @@
           nameBlock,
         ]);
 
-        // 0085: a family link and the family's members are shown, not edited
-        // here: the family row says which attributes pick the member, and a
-        // member row opens its part. Families are changed by migration for now.
+        // 0085: a family link and the family's members. The family row says
+        // which attributes pick the member; since phase C (0087) it is edited
+        // here (sources, quantity) or removed, each with its impact first. A
+        // member row opens its part; members are kept on BOM → Variants.
         if (n.type === "variant_family" || familyMember) {
           const isFam = n.type === "variant_family";
-          const picks = isFam && slotSources
-            ? Object.entries(slotSources).map(([k, v]) => `${k} ← ${v && v.key ? `key ${v.key}` : v && v.rule ? `rule ${v.rule}` : v && v.value ? v.value : "?"}`).join(", ")
-            : "";
+          const picks = isFam && slotSources ? slotSourceWords(slotSources) : "";
           wrap.append(el("div", {
             style: `display:grid;grid-template-columns:6rem 1fr 4rem 5rem 7rem 15rem;gap:0.5rem;align-items:center;padding:0.3rem 0.5rem;border-left:3px ${isFam ? "dotted #7c3aed" : "solid transparent"};border-radius:3px;margin-bottom:1px;cursor:default${isFam ? ";background:#7c3aed0d" : ""}`,
             ondblclick: isFam ? null : (ev) => { ev.stopPropagation(); openComponentDetail(n.id, token, detailPanel, n, role); },
@@ -5471,7 +5470,18 @@
             el("span", { style: "text-align:center;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, familyMember ? "or" : `×${edgeQty}`),
             el("span", { style: "text-align:center;font-size:0.75rem;color:var(--muted,#8b93a1)" }, familyMember ? "" : (edgeStage || "—")),
             el("div", { style: "display:flex;justify-content:center" }, familyMember ? lifecycleBadge(n.lifecycle_status) : ""),
-            el("div", {}, ""),
+            isFam && parentNode && role === "rushroom" ? el("div", { "data-row-control": "", style: "display:flex;gap:0.2rem;flex-shrink:0;flex-wrap:nowrap" }, [
+              el("button", { class: "btn btn-xs", type: "button", title: "Change how the member is picked, or the quantity", style: "font-size:0.6875rem",
+                onclick: (ev) => { ev.stopPropagation(); familyLinkDialog(token, { parent: parentNode, edge: { id: edgeId, child_group_id: n.family_id, slot_sources: slotSources, quantity: edgeQty, fitting_stage: edgeStage }, onSaved: onRefresh }); } }, "Edit"),
+              el("button", { class: "btn btn-sm", type: "button", title: "Remove the family from this assembly",
+                style: "padding:1px 6px;font-size:0.875rem;font-weight:700;color:#e05454;border-color:#e0545440;line-height:1",
+                onclick: (ev) => {
+                  ev.stopPropagation();
+                  variantChangeDialog(token, { title: `Remove ${n.name} from ${parentNode.name}`, saveLabel: "Remove",
+                    intro: "The link closes (kept in history). Every key through this assembly loses the part it picked.",
+                    change: () => ({ kind: "family_link_remove", parent_id: parentNode.id, edge_id: edgeId }), onSaved: onRefresh });
+                } }, "×"),
+            ]) : el("div", {}, ""),
           ]));
           return;
         }
@@ -5509,6 +5519,11 @@
                   })
                 : openAddChildModal(n, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom }),
             }, "+child") : null,
+            isTreeRow && !edgeRef && role === "rushroom" ? el("button", {
+              class: "btn btn-xs", type: "button", title: "Pick this from a family instead: the member is chosen per order (Variants, phase C)",
+              style: "font-size:0.6875rem",
+              onclick: (ev) => { ev.stopPropagation(); familyLinkDialog(token, { parent: parentNode, edge: { id: edgeId, child: n, quantity: edgeQty, fitting_stage: edgeStage }, onSaved: onRefresh }); },
+            }, "fam") : null,
             isTreeRow ? el("button", {
               class: "btn btn-sm", type: "button", title: "Move under another row",
               style: "padding:1px 5px;font-size:0.6875rem",
@@ -10439,6 +10454,21 @@
             intro: "Values come from the register. A part in a family keeps every attribute the family varies by.",
             change: () => ({ kind: "part_attributes", component_id: componentId, attributes: pick.read() }) });
         } })));
+        if (self?.is_generic) {
+          const vs = (self.variants || []).filter((v) => !["inactive", "replaced"].includes(v.lifecycle_status));
+          rows.push(el("div", { style: "margin:0.5rem 0;font-size:0.8125rem" }, [
+            el("span", { style: "font-weight:600;margin-right:0.4rem" }, "Generic"),
+            el("span", { class: "muted" }, vs.length ? `${vs.length} stocked variant${vs.length === 1 ? "" : "s"}` : "no stocked variants yet"),
+          ]));
+          if (vs.length) rows.push(el("div", { style: "display:flex;flex-direction:column;gap:0.2rem;margin-bottom:0.4rem" }, vs.map((v) => el("div", { style: "display:flex;gap:0.5rem;align-items:center;font-size:0.75rem" }, [
+            el("button", { type: "button", style: "background:none;border:none;padding:0;color:#2fa564;cursor:pointer;font-size:0.75rem;text-decoration:underline", onclick: () => openComponentDetail(v.id, token, panel, v, role) }, v.part_number),
+            chipRow(v.attributes),
+          ]))));
+        }
+        if (role === "rushroom") rows.push(el("div", { style: "margin:0.25rem 0;display:flex;gap:0.4rem;flex-wrap:wrap" }, [
+          ["sub_assembly", "phantom_assembly"].includes(nodeData?.type) ? actionBtn("Link a family", "link", { onClick: () => familyLinkDialog(token, { parent: { id: componentId, name: nodeData?.name || "" }, onSaved: renderVariantGroups }) }) : null,
+          self?.is_generic ? actionBtn("Make variants", "layers", { onClick: () => makeVariantsDialog(token, { generic: { id: componentId, name: nodeData?.name || "" }, onSaved: renderVariantGroups }) }) : null,
+        ].filter(Boolean)));
         rows.push(el("div", { class: "muted", style: "font-size:0.75rem" }, "Families and coverage: Product BOM → Variants."));
         variantGroupContainer.replaceChildren(...rows);
       }
@@ -12920,7 +12950,7 @@
   // storefront key before and after; Save sends the preview's fingerprint back,
   // and the server refuses when anything moved since. `form` (optional) holds
   // the inputs, and `change()` reads them into one change.
-  function variantChangeDialog(token, { title, intro, form, change, saveLabel = "Save", onSaved }) {
+  function variantChangeDialog(token, { title, intro, form, change, saveLabel = "Save", onSaved, extra }) {
     const status = el("p", { class: "up-status", role: "status", "aria-live": "polite", style: "margin:0.5rem 0" }, "");
     const result = el("div", {});
     let current = null, fingerprint = null;
@@ -12939,6 +12969,7 @@
         el("strong", {}, "Can't be saved"), el("ul", {}, p.problems.map((x) => el("li", {}, x))),
       ]));
       for (const n of p.notes || []) rows.push(el("p", { class: "muted", style: "margin:0.25rem 0" }, n));
+      if (extra) { const x = extra(p); if (x) rows.push(x); }
       const c = p.counts;
       rows.push(el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" }, p.keys.length
         ? `${p.keys.length} of ${c.checked} live storefront keys change: ${["now_builds", "now_blocks", "changes", "recoloured"].filter((k) => c[k]).map((k) => `${c[k]} ${effectText[k]}`).join(", ")}.`
@@ -13027,6 +13058,124 @@
       return cb;
     });
     return { box, read: () => checks.filter((c) => c.checked).map((c) => c.value) };
+  }
+
+  // A family link's sources in words: "panel_colour ← key color, door_type ← rule …".
+  function slotSourceWords(sources) {
+    return Object.entries(sources || {}).map(([k, v]) => {
+      const [kind, name] = Object.entries(v || {})[0] || ["?", ""];
+      return `${k} ← ${kind === "fixed" ? name : `${kind} ${name}`}`;
+    }).join(", ");
+  }
+
+  const SLOT_KEY_TOKENS = [["color", "the key's colour"], ["handle_type", "the key's handle type"], ["handle_color", "the key's handle colour"]];
+  const SLOT_RULE_NAMES = [["door_type_from_handle", "door type from the handle (cutout or flat)"], ["grip_from_handle", "drawer grip from the handle"]];
+  // A first guess per attribute, as 0086 linked the White doors and drawers.
+  const SLOT_GUESS = { panel_colour: { key: "color" }, handle_type: { key: "handle_type" }, handle_colour: { key: "handle_color" },
+    door_type: { rule: "door_type_from_handle" }, grip_colour: { rule: "grip_from_handle" } };
+
+  // One row per attribute of the family: where its value comes from.
+  function slotSourcesForm(register, attrs, current = {}) {
+    const box = el("div", { class: "var-form" });
+    const reads = [];
+    for (const attr of attrs) {
+      const reg = register.find((r) => r.key === attr);
+      const start = current[attr] || SLOT_GUESS[attr] || { fixed: (reg?.values.find((v) => !v.retired) || {}).value || "" };
+      const [kind0, name0] = Object.entries(start)[0];
+      const kindSel = el("select", { class: "up-text", "aria-label": `${attr}: source` },
+        [["key", "From the key"], ["fixed", "Always"], ["rule", "By a rule"], ["parent", "From the assembly above"]]
+          .map(([v, l]) => el("option", { value: v, ...(v === kind0 ? { selected: "" } : {}) }, l)));
+      const nameSel = el("select", { class: "up-text", "aria-label": `${attr}: value` });
+      const fill = (kind, chosen) => {
+        const opts = kind === "key" ? SLOT_KEY_TOKENS
+          : kind === "rule" ? SLOT_RULE_NAMES
+          : kind === "parent" ? register.map((r) => [r.key, r.label])
+          : (reg?.values || []).filter((v) => !v.retired || v.value === chosen).map((v) => [v.value, v.label]);
+        nameSel.replaceChildren(...opts.map(([v, l]) => el("option", { value: v, ...(v === chosen ? { selected: "" } : {}) }, l)));
+      };
+      fill(kind0, name0);
+      kindSel.addEventListener("change", () => fill(kindSel.value, null));
+      box.append(el("div", { class: "var-field" }, [el("span", {}, reg?.label || attr), el("div", { style: "display:flex;gap:0.35rem" }, [kindSel, nameSel])]));
+      reads.push(() => [attr, { [kindSel.value]: nameSel.value }]);
+    }
+    return { box, read: () => Object.fromEntries(reads.map((r) => r())) };
+  }
+
+  // Phase C: link a family, turn a part link into one, or change a family
+  // link's sources. edge = { id, child?, child_group_id?, slot_sources?, quantity, fitting_stage }.
+  async function familyLinkDialog(token, { parent, edge = null, onSaved }) {
+    let model;
+    try { model = await API.post(token, "listVariantModel", {}); }
+    catch (ex) { alert(`Couldn't load the families: ${ex.message}`); return; }
+    const families = [...(model.families || [])].filter((f) => f.attributes.length).sort((a, b) => a.name.localeCompare(b.name));
+    if (!families.length) { alert("No family varies by anything yet. Make one on BOM → Variants."); return; }
+    // A part link: start on a family the part is in.
+    const inFamily = edge?.child ? families.find((f) => (f.members || []).some((m) => m.id === edge.child.id)) : null;
+    const start = edge?.child_group_id || inFamily?.id || families[0].id;
+    const famSel = el("select", { class: "up-text", "aria-label": "Family" },
+      families.map((f) => el("option", { value: f.id, ...(f.id === start ? { selected: "" } : {}) }, `${f.name} (by ${f.attributes.join(", ")})`)));
+    const qty = el("input", { class: "up-text", type: "number", min: "0.001", step: "any", value: String(edge?.quantity ?? 1), style: "width:6rem" });
+    const stage = el("select", { class: "up-text", "aria-label": "Fitting stage" },
+      [["", "—"], ["hub", "hub"], ["site", "site"]].map(([v, l]) => el("option", { value: v, ...((edge?.fitting_stage || "") === v ? { selected: "" } : {}) }, l)));
+    const sourcesBox = el("div", {});
+    let sources = null;
+    const drawSources = () => {
+      const f = families.find((x) => x.id === famSel.value);
+      sources = slotSourcesForm(model.register || [], f.attributes, f.id === edge?.child_group_id ? edge.slot_sources || {} : {});
+      sourcesBox.replaceChildren(el("p", { class: "muted", style: "margin:0.5rem 0 0.25rem" }, "Where each attribute's value comes from, per order:"), sources.box);
+    };
+    famSel.addEventListener("change", drawSources);
+    drawSources();
+    const form = el("div", {}, [
+      el("div", { class: "var-form" }, [
+        el("label", { class: "var-field" }, [el("span", {}, "Family"), famSel]),
+        el("label", { class: "var-field" }, [el("span", {}, "Quantity"), qty]),
+        el("label", { class: "var-field" }, [el("span", {}, "Fitting stage"), stage]),
+      ]),
+      sourcesBox,
+    ]);
+    const title = edge?.child ? `Pick ${edge.child.name} from a family` : edge ? "Family link" : `Link a family to ${parent.name}`;
+    variantChangeDialog(token, {
+      title, form, onSaved,
+      intro: edge?.child
+        ? `The link to ${edge.child.name} in ${parent.name} closes (kept in history), and a family link opens in its place: each order picks the member.`
+        : "Each order picks the family member whose attributes match. Check the impact before saving.",
+      change: () => ({ kind: "family_link_set", parent_id: parent.id, edge_id: edge?.id || null, group_id: famSel.value,
+        slot_sources: sources.read(), quantity: Number(qty.value), fitting_stage: stage.value }),
+    });
+  }
+
+  // Phase C: stocked variants of a generic assembly, every combination at once
+  // (Matte, decision 4). The dialog checks straight away.
+  function makeVariantsDialog(token, { generic, onSaved }) {
+    const extra = (p) => {
+      const plan = p.variants;
+      if (!plan) return null;
+      const make = plan.variants.filter((v) => !v.exists);
+      return el("div", {}, [
+        el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" },
+          `${plan.variants.length} combination${plan.variants.length === 1 ? "" : "s"}: ${plan.variants.length - make.length} stocked already, ${make.length} to make.`),
+        plan.variants.length ? el("div", { class: "table-wrap", style: "max-height:30vh;overflow:auto" }, el("table", { class: "data-table" }, [
+          el("thead", {}, el("tr", {}, ["Variant", "Attributes", "State"].map((h) => el("th", {}, h)))),
+          el("tbody", {}, plan.variants.map((v) => el("tr", {}, [
+            el("td", {}, v.exists ? `${v.existing.part_number || ""} ${v.existing.name}`.trim() : v.name),
+            el("td", { style: "font-size:var(--fs-xs)" }, Object.values(v.attributes).join(" · ")),
+            el("td", { style: "font-size:var(--fs-xs)" }, v.exists ? "stocked" : `new, new RR- number${v.keys.length ? `; ${v.keys.length} key${v.keys.length === 1 ? "" : "s"} take it from the shelf` : ""}`),
+          ]))),
+        ])) : null,
+        plan.missing.length ? el("details", { style: "margin-top:0.4rem;font-size:var(--fs-xs)" }, [
+          el("summary", {}, `${plan.missing.length} combination${plan.missing.length === 1 ? "" : "s"} wait for a family member`),
+          el("ul", {}, plan.missing.map((m) => el("li", {}, `${m.family}: ${Object.values(m.attributes).join(", ")}`))),
+        ]) : null,
+        plan.stray.length ? el("p", { class: "var-warn", style: "font-size:var(--fs-xs)" },
+          `Holds a combination the families no longer make: ${plan.stray.map((s) => s.part_number || s.name).join(", ")}`) : null,
+      ].filter(Boolean));
+    };
+    variantChangeDialog(token, {
+      title: `Make variants of ${generic.name}`, saveLabel: "Make variants", extra, onSaved,
+      intro: "Every combination the families can make gets a stocked article: a new RR- number holding the generic's parts with each family resolved to its member. The resolver then takes it from the shelf for exactly that combination.",
+      change: () => ({ kind: "make_variants", generic_id: generic.id }),
+    });
   }
 
   async function variantsView(token) {

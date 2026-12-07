@@ -131,9 +131,9 @@ test("part type on parts: picker, properties row, list badge, chips, bulk bar, C
   assert.match(sel, /!t\.retired_at/);
   assert.match(app, /let partTypes = \[\];/);
   assert.match(app, /role === "rushroom"\s*\? API\.post\(token, "listPartTypes", \{\}\)\.catch\(\(\) => \(\{ part_types: \[\] \}\)\)/);
-  // 2026-12-07: the part type is "Drawing template" on the card's Files tab, with its own Save.
+  // 2026-12-07: the part type is "Drawing template" on the card's CAD & Drawings tab, with its own Save.
   assert.match(app, /lbl\("Drawing template \(part type\)"\)/);
-  assert.match(app, /tabPanels\["files"\]\s*= el\("div", \{ style: "display:none" \}, \[\s*\.\.\.\(drawingTemplateRow/);
+  assert.match(app, /tabPanels\["drawings"\]\s*= el\("div", \{ style: "display:none" \}, \[\s*\.\.\.\(drawingTemplateRow/);
   assert.match(app, /API\.post\(token, "setComponentPartType", \{ component_id: componentId, part_type_id: ptSel\.value \|\| null \}\)/);
   assert.match(app, /class: "dtpl-badge"/);
   assert.match(app, /class: "dtpl-type-chips"/);

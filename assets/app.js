@@ -9566,7 +9566,7 @@
         const statusColWrapper = el("div", {}, [lbl("Lifecycle status"), statusSel, replNoteArea, flagReasonArea, lifecycleImpact]);
         const categoryColWrapper = el("div", {}, [lbl("Category"), catSel]);
         // The part type picks the drawing rules (Drawing Templates) and nothing
-        // else, so it sits on Files beside the drawings, as "Drawing template",
+        // else, so it sits on CAD & Drawings beside the drawings, as "Drawing template",
         // with its own Save (2026-12-07; it read as a second Category here).
         const ptSave = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: "disabled" }, "Save");
         const ptErr = el("span", { style: "font-size:0.75rem;color:#e05454" }, "");
@@ -10172,8 +10172,9 @@
       renderSourcingRead();
 
       // --- The card's layout (2026-12-07, docs/COMPONENT_CARD.md) ----------------
-      // Seven tabs instead of fourteen: Overview (what it is, what it holds, where
-      // it goes), Files, Specifications, Quality, Regulatory, Cost & sourcing,
+      // Nine tabs instead of fourteen: Overview (what it is, what it holds, where
+      // it goes), CAD & Drawings, Files, Specifications, Quality, Regulatory,
+      // Manufacturing, Cost & sourcing,
       // History. Old tab ids still open the tab that now holds them.
       // Stale-source callout for materialised stocked variants (PROP-033)
       let sourceCallout = null;
@@ -10355,22 +10356,26 @@
       const docCount = (docs.documents || []).length;
       const imgCount = ((imgData && imgData.images) || []).length;
       const cadCount = cadR && cadR.cad_model ? 1 : 0;
-      const filesCount = docCount + partDrawings.length + imgCount + cadCount;
+      const filesCount = docCount + imgCount;
+      const cadDrawingCount = partDrawings.length + cadCount;
       const matCount = (mats.materials || []).length;
       const TAB_DEFS = [
         { id: "overview",    label: "Overview" },
+        // Matte 2026-12-07: CAD & Drawings and Manufacturing each have their own tab.
+        { id: "drawings",    label: `${role === "rushroom" ? "CAD & Drawings" : "Drawings"}${cnt(cadDrawingCount)}` },
         { id: "files",       label: `Files${cnt(filesCount)}` },
         { id: "specs",       label: "Specifications" },
         { id: "quality",     label: "Quality" },
         { id: "regulatory",  label: `Regulatory${cnt(matCount)}` },
         // PROP-072 cost and the hub's work are Rushroom only; procurement shows to all.
+        ...(role === "rushroom" ? [{ id: "manufacturing", label: "Manufacturing" }] : []),
         { id: "sourcing",    label: role === "rushroom" ? "Cost & sourcing" : "Sourcing" },
         { id: "history",     label: "History" },
       ];
       // Links and callers that name a tab of the old card land on the one holding it now.
       const TAB_MOVED = {
-        relations: "overview", documents: "files", drawings: "files", cad: "files", images: "files",
-        materials: "regulatory", cost: "sourcing", manufacturing: "sourcing", versions: "history", changelog: "history",
+        relations: "overview", documents: "files", cad: "drawings", images: "files",
+        materials: "regulatory", cost: "sourcing", versions: "history", changelog: "history",
       };
       const tabPanels = {};
       const tabButtons = [];
@@ -10426,10 +10431,12 @@
         ...(plannerKeysSection ? [plannerKeysSection] : []),
         ...(reachSection       ? [reachSection]       : []),
       ]);
-      tabPanels["files"]      = el("div", { style: "display:none" }, [
+      tabPanels["drawings"]   = el("div", { style: "display:none" }, [
         ...(drawingTemplateRow ? [drawingTemplateRow] : []),
         drawingsSection,
         ...(cadSection ? [el("div", { style: "margin-top:1.25rem" }, [el("h4", { style: "margin:0 0 0.4rem" }, "CAD"), cadSection])] : []),
+      ]);
+      tabPanels["files"]      = el("div", { style: "display:none" }, [
         docsSection,
         el("div", { style: "margin-top:1.25rem" }, [el("h4", { style: "margin:0" }, "Images"), imagesSection]),
       ]);
@@ -10439,13 +10446,12 @@
       tabPanels["sourcing"]   = el("div", { style: "display:none" }, [
         sourcingContainer,
         ...(costHost ? [costHost] : []),
-        ...(role === "rushroom" ? [el("div", { style: "margin-top:1.25rem;padding:0.9rem;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, [
-          el("h4", { style: "margin:0 0 0.3rem" }, "Manufacturing"),
-          el("p", { style: "margin:0;font-size:0.8125rem;color:var(--muted,#8b93a1)" },
-            "How this is made and worked on at the hub. Order Operations reads it: pre-assemblies are built ahead of orders. The side panel work for each customer order is set in Order Operations."),
-          preAssemblyRow(componentId, token),
-          operationsRow(componentId, token),
-        ])] : []),
+      ]);
+      if (role === "rushroom") tabPanels["manufacturing"] = el("div", { style: "display:none" }, [
+        el("p", { style: "margin:0 0 0.5rem;font-size:0.8125rem;color:var(--muted,#8b93a1)" },
+          "How this is made and worked on at the hub. Order Operations reads it: pre-assemblies are built ahead of orders. The side panel work for each customer order is set in Order Operations."),
+        preAssemblyRow(componentId, token),
+        operationsRow(componentId, token),
       ]);
       tabPanels["history"]    = el("div", { style: "display:none" }, [changelogSection, versionsSection]);
       activateDetailTab(openOn || "overview");

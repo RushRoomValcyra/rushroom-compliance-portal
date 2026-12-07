@@ -17,7 +17,7 @@
 import { json } from "../../_shared/http.ts";
 import { db } from "../../_shared/env.ts";
 import { ADMIN_KINDS, CHANGE_KINDS, previewVariantChange } from "../../_shared/variant-change-core.mjs";
-import { gatherKeysImpact } from "./bom-impact.ts";
+import { gatherComponentsImpact, gatherKeysImpact } from "./bom-impact.ts";
 
 export const VARIANT_EDIT_ACTIONS = new Set(["previewVariantChange", "saveVariantChange"]);
 
@@ -169,12 +169,41 @@ export async function handleVariantEdit(action: string, body: any, ctx: {
   try {
     const p: any = await preview(ctx.tdb, change, ctx.fetchStorefrontKeys);
     const { writes, ...shown } = p;
+    // Retire (Dec 7, decision 6): refused while an open order line holds one of
+    // the articles, or a key in the colour. Asked on the preview and again on the
+    // save, and refused too when Order Operations cannot answer.
+    let retireOrders: any = null;
+    if (change.kind === "family_retire" && !shown.problems.length) {
+      const articles = shown.family?.retire?.articles || [];
+      const names = Object.fromEntries(articles.map((a: any) => [a.id, { name: a.name, part_number: a.part_number }]));
+      const [byPart, byKey] = await Promise.all([
+        articles.length ? gatherComponentsImpact(articles.map((a: any) => a.id), names) : Promise.resolve({ orders: { status: "ok", lines: [] } }),
+        shown.keys.length ? gatherKeysImpact(shown.keys.map((k: any) => ({ source_type: k.source_type, source_key: k.source_key }))) : Promise.resolve({ orders: { status: "ok", lines: [] } }),
+      ]);
+      const bad = [byPart.orders, byKey.orders].find((o: any) => o.status !== "ok");
+      if (bad) {
+        shown.problems = [...shown.problems, bad.status === "not_connected"
+          ? "Order Operations is not connected, so open orders cannot be checked. Retire needs that check"
+          : `Open orders could not be checked (${bad.error || "no answer"}). Try again`];
+        retireOrders = bad;
+      } else {
+        const seen = new Map<string, any>();
+        for (const l of [...byPart.orders.lines, ...byKey.orders.lines]) seen.set(`${l.order_id}:${l.order_number}`, l);
+        const lines = [...seen.values()];
+        retireOrders = { status: "ok", incomplete: false, lines };
+        if (lines.length) {
+          const numbers = [...new Set(lines.map((l: any) => l.order_number))];
+          shown.problems = [...shown.problems, `Open orders still hold it: ${numbers.slice(0, 8).join(", ")}${numbers.length > 8 ? ` and ${numbers.length - 8} more` : ""}. Retire it once they have shipped`];
+        }
+      }
+    }
     if (action === "previewVariantChange") {
       const touched = shown.keys.length ? shown.keys : (shown.family?.keys_using || []);
-      const orders = touched.length ? (await gatherKeysImpact(touched.map((k: any) => ({ source_type: k.source_type, source_key: k.source_key })))).orders : null;
+      const orders = retireOrders
+        || (touched.length ? (await gatherKeysImpact(touched.map((k: any) => ({ source_type: k.source_type, source_key: k.source_key })))).orders : null);
       return json({ ...shown, orders, admin_only: adminOnly, can_save: !shown.problems.length && (!adminOnly || ctx.isAdmin) });
     }
-    if (adminOnly && !ctx.isAdmin) return json({ error: change.kind.startsWith("family_") ? "Only an admin adds or phases out a family's colours" : "Only an admin changes the attribute register" }, 403);
+    if (adminOnly && !ctx.isAdmin) return json({ error: change.kind.startsWith("family_") ? "Only an admin adds, phases out or retires a family's colours" : "Only an admin changes the attribute register" }, 403);
     if (shown.problems.length) return json({ error: shown.problems.join(". "), problems: shown.problems }, 400);
     if (String(body?.fingerprint ?? "") !== shown.fingerprint) {
       return json({ error: "Something changed since the preview. Look at the new preview before saving.", stale: true }, 409);

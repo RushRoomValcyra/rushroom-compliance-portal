@@ -4,6 +4,12 @@
 //   family_add_colour     { family_id, value_id, status?: "planned"|"active", cells? }   admin
 //   family_phase_out      { family_id, value_id }                                       admin
 //   family_create_missing { family_id, value_id?, cells? }
+//   family_retire         { family_id, value_id }                                       admin
+//                         the offer becomes retired and the family's articles in the
+//                         value go inactive (the 0083 trigger closes the links they
+//                         hold). Only from planned or phasing out, and refused while
+//                         an open order line holds one of them (Dec 7, decision 6:
+//                         the handler asks Order Operations).
 //
 // A cell is one geometry (variant group) × one combination of the attributes it
 // varies by. Which cells a geometry has: every combination of its OTHER
@@ -24,8 +30,9 @@ const RETIRED = new Set(["inactive", "replaced"]);
 const live = (c) => c && !RETIRED.has(c.lifecycle_status);
 const OFFERED = new Set(["planned", "active"]);
 
-export const FAMILY_KINDS = ["family_add_colour", "family_phase_out", "family_create_missing"];
-export const FAMILY_ADMIN_KINDS = new Set(["family_add_colour", "family_phase_out"]);
+export const FAMILY_KINDS = ["family_add_colour", "family_phase_out", "family_create_missing", "family_retire"];
+export const FAMILY_ADMIN_KINDS = new Set(["family_add_colour", "family_phase_out", "family_retire"]);
+const STILL_SOLD = new Set(["planned", "active", "phasing_out"]);
 
 function label(rows, key, value) {
   const a = rows.attributes.find((x) => x.key === key);
@@ -148,6 +155,57 @@ export function planFamilyCells(rows, familyId, { valueId = null, override = nul
 }
 
 /**
+ * What retiring a value in a family takes out of use: the live members of the
+ * family's geometries that carry it, and the live stocked variants carrying it
+ * whose generic links one of those geometries. An article that another family
+ * still sells in the value (planned, active or phasing out) stays.
+ *
+ * @returns { articles: [{ id, part_number, name, where }], kept: [{ id, part_number, name, family }],
+ *            holders: [{ holder, article }] }  holders = live assemblies, not retired with them,
+ *            that hold one of the articles by a plain link
+ */
+export function planRetire(rows, familyId, value) {
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  const famGroups = new Set((rows.family_groups || []).filter((fg) => fg.family_id === familyId).map((fg) => fg.group_id));
+  // Other families that still sell the value, and their geometries.
+  const otherSelling = new Set((rows.offers || [])
+    .filter((o) => o.family_id !== familyId && o.attribute_value_id === value.id && STILL_SOLD.has(o.status)).map((o) => o.family_id));
+  const familyName = new Map((rows.families || []).map((f) => [f.id, f.name]));
+  const otherGroup = new Map();   // group → a family that still sells the value
+  for (const fg of rows.family_groups || []) if (otherSelling.has(fg.family_id) && !otherGroup.has(fg.group_id)) otherGroup.set(fg.group_id, fg.family_id);
+  const carries = (c) => live(c) && c.attributes?.[value.key] === value.value;
+
+  const articles = new Map();
+  const kept = new Map();
+  const groupName = new Map(rows.groups.map((g) => [g.id, g.name]));
+  for (const m of rows.members) {
+    if (!famGroups.has(m.group_id)) continue;
+    const c = byId.get(m.component_id);
+    if (!carries(c)) continue;
+    const other = rows.members.filter((x) => x.component_id === c.id).map((x) => otherGroup.get(x.group_id)).find(Boolean);
+    if (other) kept.set(c.id, { id: c.id, part_number: c.part_number ?? null, name: c.name, family: familyName.get(other) || "another family" });
+    else articles.set(c.id, { id: c.id, part_number: c.part_number ?? null, name: c.name, where: groupName.get(m.group_id) });
+  }
+  for (const c of rows.components) {
+    if (!c.variant_of_id || !carries(c) || articles.has(c.id)) continue;
+    const linked = rows.edges.filter((e) => e.parent_id === c.variant_of_id && e.child_group_id).map((e) => e.child_group_id);
+    if (!linked.some((g) => famGroups.has(g))) continue;
+    const other = linked.map((g) => otherGroup.get(g)).find(Boolean);
+    const gen = byId.get(c.variant_of_id);
+    if (other) kept.set(c.id, { id: c.id, part_number: c.part_number ?? null, name: c.name, family: familyName.get(other) || "another family" });
+    else articles.set(c.id, { id: c.id, part_number: c.part_number ?? null, name: c.name, where: `stocked variant of ${gen?.name || "a generic"}` });
+  }
+  const holders = [];
+  for (const e of rows.edges) {
+    if (!e.child_id || !articles.has(e.child_id) || articles.has(e.parent_id)) continue;
+    const parent = byId.get(e.parent_id);
+    if (!live(parent)) continue;
+    holders.push({ holder: { id: parent.id, part_number: parent.part_number ?? null, name: parent.name }, article: articles.get(e.child_id) });
+  }
+  return { articles: [...articles.values()], kept: [...kept.values()], holders };
+}
+
+/**
  * One family change applied to a copy of the rows (the caller's clone), with
  * the rpc write that saves it. Mutates `rows`.
  */
@@ -171,7 +229,8 @@ export function applyFamilyChange(rows, change) {
     const used = (rows.family_groups || []).filter((fg) => fg.family_id === family.id)
       .some((fg) => (rows.groups.find((g) => g.id === fg.group_id)?.attributes || []).includes(value?.key));
     if (value && !used) problems.push(`No geometry in ${family.name} varies by ${value.attribute_label || value.key}`);
-    if (current && current.status === status) notes.push(`${family.name} already offers ${value.label} as ${status}`);
+    if (current?.status === "retired") problems.push(`${value.label} was retired in ${family.name}. Bringing a retired colour back is not built yet`);
+    else if (current && current.status === status) notes.push(`${family.name} already offers ${value.label} as ${status}`);
     else offer = { value_id: value?.id, status };
     createAll = change.create !== false;
   } else if (change.kind === "family_phase_out") {
@@ -181,6 +240,12 @@ export function applyFamilyChange(rows, change) {
       offer = { value_id: value.id, status: "phasing_out" };
       notes.push(`Nothing is deleted. Keys in ${value.label} keep building and open orders keep their articles. Stop selling it on the storefront too.`);
     }
+  } else if (change.kind === "family_retire") {
+    if (!value) problems.push("Choose a value to retire");
+    else if (!current) problems.push(`${family.name} does not offer ${value.label}`);
+    else if (current.status === "retired") problems.push(`${value.label} is already retired in ${family.name}`);
+    else if (current.status === "active") problems.push(`Phase out ${value.label} first, so the storefront stops selling it, and retire it once its orders have shipped`);
+    else offer = { value_id: value.id, status: "retired" };
   } else if (change.kind === "family_create_missing") {
     if (value && (!current || !OFFERED.has(current.status))) problems.push(`${family.name} does not offer ${value.label}; add the colour first`);
     createAll = true;
@@ -196,10 +261,28 @@ export function applyFamilyChange(rows, change) {
     make = plan.missing.filter((c) => !wanted || wanted.has(`${c.group_id}|${c.code}`));
     if (change.kind === "family_create_missing" && !make.length && !problems.length) problems.push("Nothing to create: every offered cell has an article");
   }
+  let retire = null;
+  if (change.kind === "family_retire" && offer && !problems.length) {
+    retire = planRetire(rows, family.id, value);
+    for (const h of retire.holders) {
+      problems.push(`${h.holder.part_number || h.holder.name} holds ${h.article.part_number || h.article.name} by a plain link. Replace it there first`);
+    }
+    if (retire.kept.length) notes.push(`${retire.kept.length} article${retire.kept.length === 1 ? " stays" : "s stay"} in use: another family still sells ${value.label}`);
+    if (retire.articles.length) notes.push(`${retire.articles.length} article${retire.articles.length === 1 ? " goes" : "s go"} inactive. The links they hold close (kept in history), and costs stay for history.`);
+  }
   if (!offer && !make.length && !problems.length) problems.push("Nothing to save");
 
   const from = current?.status ?? null;
-  if (!problems.length) {
+  if (!problems.length && retire) {
+    current.status = "retired";
+    const gone = new Set(retire.articles.map((a) => a.id));
+    for (const c of rows.components) if (gone.has(c.id)) c.lifecycle_status = "inactive";
+    // The 0083 trigger closes the links a retired part holds.
+    rows.edges = rows.edges.filter((e) => !gone.has(e.parent_id));
+    writes = [{ op: "rpc", fn: "variant_family_retire", args: {
+      p_family: family.id, p_value: value.id, p_articles: retire.articles.map((a) => a.id),
+    } }];
+  } else if (!problems.length) {
     if (offer) {
       if (current) current.status = offer.status;
       else (rows.offers ||= []).push({ id: `new:offer`, family_id: family.id, attribute_value_id: offer.value_id, status: offer.status });
@@ -228,6 +311,7 @@ export function applyFamilyChange(rows, change) {
       create: make.map(({ group_id, group_name, code, attributes, name, template_name, template_part_number }) =>
         ({ group_id, group_name, code, attributes, name, template_name, template_part_number })),
       skipped: plan ? plan.missing.length - make.length : 0,
+      retire: retire ? { articles: retire.articles, kept: retire.kept } : null,
     },
   };
 }

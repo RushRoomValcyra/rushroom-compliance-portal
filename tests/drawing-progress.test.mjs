@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v527 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 527", () => {
+test("cache v528 on both shells (api.js 434); the spec core 515, the rules core 508; CLAUDE.md at 528", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -164,8 +164,8 @@ test("cache v527 on both shells (api.js 434); the spec core 515, the rules core 
     // 524: the card opens with one getComponentSummary call: app.js changed, styles and viewer move with it.
     // 525: "family" renamed "variant group" on the Variants page, the part card and the BOM editor: app.js changed, styles and viewer move with it.
     // 526: product families, the family grid and the gaps list on BOM → Variants (0088).
-    // 527: Add colour, Create missing and Phase out on the family grid (0089): app.js and styles.css changed, viewer moves with them.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "527", `${f}: ${a}`);
+    // 528: Retire on the family grid and Make variants with ticked combinations (0090): app.js changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "528", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }

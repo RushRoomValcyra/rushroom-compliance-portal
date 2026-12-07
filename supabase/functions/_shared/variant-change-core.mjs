@@ -25,10 +25,14 @@
 //                        a part link becomes a family link, a family link gets new
 //                        sources, or a new family link is added
 //   family_link_remove   { parent_id, edge_id }
-//   make_variants        { generic_id, codes? }
-//                        stocked variants of a generic assembly, every combination
-//                        its families can make that has no variant yet (Matte,
-//                        decision 4: every colour at once)
+//   make_variants        { generic_id, codes }
+//                        stocked variants of a generic assembly: only the
+//                        combinations ticked as stocked (Matte, Dec 7 decision 5,
+//                        which replaces Dec 6 decision 4 "every colour at once").
+//                        Without codes the preview lists the combinations and
+//                        saves nothing. Colours come from the product families'
+//                        offers (planned or active) where a family offers the
+//                        attribute, else from the register.
 
 import { resolvePlannerGraph } from "./planner-resolver-core.mjs";
 import { preAssemblyEligibility } from "./assembly-inputs-core.mjs";
@@ -372,10 +376,19 @@ export function applyVariantChange(input, change) {
   } else if (kind === "make_variants") {
     const plan = planVariants(rows, change.generic_id);
     problems.push(...plan.problems);
-    const wanted = Array.isArray(change.codes) ? new Set(change.codes) : null;
-    if (wanted) for (const c of wanted) if (!plan.variants.some((v) => v.code === c)) problems.push(`${c} is not a combination this assembly makes`);
-    const make = plan.variants.filter((v) => !v.exists && (!wanted || wanted.has(v.code)));
-    if (!plan.problems.length && !make.length) problems.push("Nothing to make: every combination already has a variant");
+    // Stocked combinations only (Dec 7, decision 5): the person ticks them.
+    const wanted = new Set(Array.isArray(change.codes) ? change.codes.map(String) : []);
+    for (const c of wanted) {
+      const v = plan.variants.find((x) => x.code === c);
+      if (!v) problems.push(`${c.replace(/;/g, ", ")} is not a combination this assembly makes`);
+      else if (v.exists) problems.push(`${v.existing.part_number || v.existing.name} already holds ${c.replace(/;/g, ", ")}`);
+    }
+    const make = plan.variants.filter((v) => !v.exists && wanted.has(v.code));
+    if (!plan.problems.length && !problems.length && !make.length) {
+      problems.push(plan.variants.every((v) => v.exists)
+        ? "Nothing to make: every combination already has a variant"
+        : "Tick the combinations you stock. Make variants makes only those.");
+    }
     if (plan.missing.length) {
       notes.push(`${plan.missing.length} combination${plan.missing.length === 1 ? " waits" : "s wait"} for a group member, so no variant is made for ${plan.missing.length === 1 ? "it" : "them"}`);
     }
@@ -449,6 +462,30 @@ function ancestorsOf(rows, id) {
   return seen;
 }
 
+/**
+ * attribute → Set of values offered (planned or active) by the product
+ * families that use any of these variant groups. An attribute no such family
+ * offers is left out, so the caller falls back to the register.
+ */
+export function offeredForGroups(rows, groupIds) {
+  const fams = new Set((rows.family_groups || []).filter((fg) => groupIds.includes(fg.group_id)).map((fg) => fg.family_id));
+  const out = new Map();
+  if (!fams.size) return out;
+  const attrKey = new Map((rows.attributes || []).map((a) => [a.id, a.key]));
+  const valueOf = new Map((rows.values || []).map((v) => [v.id, v]));
+  const seen = new Map();   // attribute → values in any status (the family speaks for it)
+  for (const o of rows.offers || []) {
+    if (!fams.has(o.family_id)) continue;
+    const v = valueOf.get(o.attribute_value_id);
+    const k = v && attrKey.get(v.attribute_id);
+    if (!k) continue;
+    if (!seen.has(k)) seen.set(k, new Set());
+    if ((o.status === "planned" || o.status === "active") && !v.retired_at) seen.get(k).add(v.value);
+  }
+  for (const [k, set] of seen) out.set(k, set);
+  return out;
+}
+
 const familyLinksOf = (rows, id) => rows.edges.filter((e) => e.parent_id === id && e.child_group_id);
 
 /**
@@ -494,7 +531,10 @@ export function planVariants(rows, genericId) {
       else if (s?.parent) parentAttrs.add(s.parent);
     }
   }
-  const values = (attr) => [...(register.get(attr) || [])];
+  // The colours a product family offers (planned or active), where a family
+  // that uses these groups offers the attribute at all; else the register.
+  const offered = offeredForGroups(rows, links.map((e) => e.child_group_id));
+  const values = (attr) => [...(offered.get(attr) || register.get(attr) || [])];
   const dims = [];
   for (const token of new Set([...direct.keys(), ...byRule.keys()])) {
     let domain;

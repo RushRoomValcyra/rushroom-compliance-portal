@@ -12923,7 +12923,7 @@
   // storefront key before and after; Save sends the preview's fingerprint back,
   // and the server refuses when anything moved since. `form` (optional) holds
   // the inputs, and `change()` reads them into one change.
-  function variantChangeDialog(token, { title, intro, form, change, saveLabel = "Save", onSaved, extra }) {
+  function variantChangeDialog(token, { title, intro, form, change, saveLabel = "Save", onSaved, extra, checkFirst = false }) {
     const status = el("p", { class: "up-status", role: "status", "aria-live": "polite", style: "margin:0.5rem 0" }, "");
     const result = el("div", {});
     let current = null, fingerprint = null;
@@ -12942,7 +12942,7 @@
         el("strong", {}, "Can't be saved"), el("ul", {}, p.problems.map((x) => el("li", {}, x))),
       ]));
       for (const n of p.notes || []) rows.push(el("p", { class: "muted", style: "margin:0.25rem 0" }, n));
-      if (extra) { const x = extra(p); if (x) rows.push(x); }
+      if (extra) { const x = extra(p, { stale, check }); if (x) rows.push(x); }
       const c = p.counts;
       rows.push(el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" }, p.keys.length
         ? `${p.keys.length} of ${c.checked} live storefront keys change: ${["now_builds", "now_blocks", "changes", "recoloured"].filter((k) => c[k]).map((k) => `${c[k]} ${effectText[k]}`).join(", ")}.`
@@ -12982,8 +12982,9 @@
       } catch (ex) { status.textContent = ex.message; }
     }
     checkBtn.onclick = check;
-    // Any edit to the form makes the preview stale.
-    if (form) form.addEventListener("input", () => { saveBtn.disabled = true; fingerprint = null; });
+    // Any edit to the form (or to a choice in the preview) makes the preview stale.
+    function stale() { saveBtn.disabled = true; fingerprint = null; }
+    if (form) form.addEventListener("input", stale);
     const body = el("div", { class: "var-dialog" }, [
       intro ? el("p", { class: "muted", style: "margin-top:0" }, intro) : null,
       form || null,
@@ -13003,7 +13004,7 @@
         if (/changed since the preview/.test(ex.message)) check();
       }
     };
-    if (!form) check();
+    if (!form || checkFirst) check();
     return close;
   }
 
@@ -13118,23 +13119,53 @@
     });
   }
 
-  // Phase C: stocked variants of a generic assembly, every combination at once
-  // (Matte, decision 4). The dialog checks straight away.
+  // Phase C: stocked variants of a generic assembly. Only the combinations
+  // the person ticks as stocked are made (Dec 7, decision 5; it replaces Dec 6
+  // decision 4, every colour at once). The first check lists them; ticking
+  // makes the preview stale, and Check impact previews exactly those.
   function makeVariantsDialog(token, { generic, onSaved }) {
-    const extra = (p) => {
+    const chosen = new Set();
+    let filter = "";
+    const extra = (p, { stale, check }) => {
       const plan = p.variants;
       if (!plan) return null;
-      const make = plan.variants.filter((v) => !v.exists);
-      return el("div", {}, [
-        el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" },
-          `${plan.variants.length} combination${plan.variants.length === 1 ? "" : "s"}: ${plan.variants.length - make.length} stocked already, ${make.length} to make.`),
-        plan.variants.length ? el("div", { class: "table-wrap", style: "max-height:30vh;overflow:auto" }, el("table", { class: "data-table" }, [
-          el("thead", {}, el("tr", {}, ["Variant", "Attributes", "State"].map((h) => el("th", {}, h)))),
-          el("tbody", {}, plan.variants.map((v) => el("tr", {}, [
+      const open = plan.variants.filter((v) => !v.exists);
+      const words = (v) => `${v.name} ${Object.values(v.attributes).join(" ")}`.toLowerCase();
+      const LIMIT = 200;
+      const tbody = el("tbody", {});
+      const count = el("span", { class: "muted", style: "font-size:var(--fs-xs)" });
+      const draw = () => {
+        const shown = plan.variants.filter((v) => !filter || words(v).includes(filter));
+        count.textContent = `${chosen.size} ticked${shown.length < plan.variants.length ? ` · ${shown.length} of ${plan.variants.length} shown` : ""}`;
+        tbody.replaceChildren(...shown.slice(0, LIMIT).map((v) => {
+          const cb = v.exists ? null : el("input", { type: "checkbox", "aria-label": `Stock ${v.name}`, ...(chosen.has(v.code) ? { checked: "" } : {}) });
+          if (cb) cb.addEventListener("change", () => { cb.checked ? chosen.add(v.code) : chosen.delete(v.code); stale(); draw(); });
+          return el("tr", {}, [
+            el("td", {}, cb || "✓"),
             el("td", {}, v.exists ? `${v.existing.part_number || ""} ${v.existing.name}`.trim() : v.name),
             el("td", { style: "font-size:var(--fs-xs)" }, Object.values(v.attributes).join(" · ")),
-            el("td", { style: "font-size:var(--fs-xs)" }, v.exists ? "stocked" : `new, new RR- number${v.keys.length ? `; ${v.keys.length} key${v.keys.length === 1 ? "" : "s"} take it from the shelf` : ""}`),
-          ]))),
+            el("td", { style: "font-size:var(--fs-xs)" }, v.exists ? "stocked"
+              : chosen.has(v.code) ? `new, new RR- number${v.keys.length ? `; ${v.keys.length} key${v.keys.length === 1 ? "" : "s"} take it from the shelf` : ""}` : "not stocked"),
+          ]);
+        }));
+        if (shown.length > LIMIT) tbody.append(el("tr", {}, el("td", { colspan: "4", class: "muted" }, `${shown.length - LIMIT} more: narrow the search`)));
+      };
+      draw();
+      const search = el("input", { class: "up-text", type: "search", placeholder: "Search combinations", "aria-label": "Search combinations", value: filter, style: "max-width:16rem" });
+      search.addEventListener("input", () => { filter = search.value.trim().toLowerCase(); draw(); });
+      const tickShown = el("button", { class: "btn btn-sm", type: "button" }, "Tick shown");
+      tickShown.onclick = () => { for (const v of open) if (!filter || words(v).includes(filter)) chosen.add(v.code); stale(); draw(); };
+      const clear = el("button", { class: "btn btn-sm", type: "button" }, "Clear");
+      clear.onclick = () => { chosen.clear(); stale(); draw(); };
+      const recheck = el("button", { class: "btn btn-sm", type: "button" }, "Check the ticked ones");
+      recheck.onclick = check;
+      return el("div", {}, [
+        el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" },
+          `${plan.variants.length} combination${plan.variants.length === 1 ? "" : "s"} in the colours the family offers: ${plan.variants.length - open.length} stocked already, ${open.length} not. Tick the ones you stock.`),
+        open.length ? el("div", { style: "display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;margin:0.25rem 0" }, [search, tickShown, clear, recheck, count]) : null,
+        plan.variants.length ? el("div", { class: "table-wrap", style: "max-height:30vh;overflow:auto" }, el("table", { class: "data-table" }, [
+          el("thead", {}, el("tr", {}, ["Stock", "Variant", "Attributes", "State"].map((h) => el("th", {}, h)))),
+          tbody,
         ])) : null,
         plan.missing.length ? el("details", { style: "margin-top:0.4rem;font-size:var(--fs-xs)" }, [
           el("summary", {}, `${plan.missing.length} combination${plan.missing.length === 1 ? "" : "s"} wait for a group member`),
@@ -13145,9 +13176,9 @@
       ].filter(Boolean));
     };
     variantChangeDialog(token, {
-      title: `Make variants of ${generic.name}`, saveLabel: "Make variants", extra, onSaved,
-      intro: "Every combination the variant groups can make gets a stocked article: a new RR- number holding the generic's parts with each group resolved to its member. The resolver then takes it from the shelf for exactly that combination.",
-      change: () => ({ kind: "make_variants", generic_id: generic.id }),
+      title: `Make variants of ${generic.name}`, saveLabel: "Make the ticked variants", extra, onSaved, checkFirst: true,
+      intro: "A stocked variant is an article built ahead and held on the shelf: a new RR- number holding the generic's parts with each group resolved to its member. Make only the combinations you stock; every other combination is still built per order from the generic.",
+      change: () => ({ kind: "make_variants", generic_id: generic.id, codes: [...chosen] }),
     });
   }
 
@@ -13412,6 +13443,18 @@
         el("td", { style: "font-size:var(--fs-xs)" }, String(c.keys.length)),
       ]))),
     ])));
+    if (f.retire) {
+      if (f.retire.articles.length) out.push(el("div", { class: "table-wrap", style: "max-height:30vh;overflow:auto;margin:0.5rem 0" }, el("table", { class: "data-table" }, [
+        el("thead", {}, el("tr", {}, ["Goes inactive", "Where"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, f.retire.articles.map((a) => el("tr", {}, [
+          el("td", {}, `${a.part_number || ""} ${a.name}`.trim()),
+          el("td", { style: "font-size:var(--fs-xs)" }, a.where || ""),
+        ]))),
+      ])));
+      else out.push(el("p", { class: "muted", style: "margin:0.25rem 0" }, `No live article in ${f.value?.label} goes inactive.`));
+      if (f.retire.kept.length) out.push(el("p", { class: "muted", style: "margin:0.25rem 0;font-size:var(--fs-xs)" },
+        `Stays in use (another family still sells it): ${f.retire.kept.map((k) => `${k.part_number || k.name} (${k.family})`).join(", ")}`));
+    }
     if (f.keys_using) out.push(el("p", { style: "margin:0.25rem 0;font-size:var(--fs-sm)" }, f.keys_using.length
       ? `${f.keys_using.length} live key${f.keys_using.length === 1 ? " still builds" : "s still build"} articles in ${f.value?.label}. They keep building; remove the colour from the storefront so new orders stop.`
       : `No live key builds an article in ${f.value?.label}.`));
@@ -13448,8 +13491,16 @@
   function familyPhaseOut(token, family, offer, onSaved) {
     variantChangeDialog(token, {
       title: `Phase out ${offer.label} in ${family.name}`, saveLabel: "Phase out", onSaved, extra: familyPlanExtra,
-      intro: "The colour stops being offered for this family. No article is deleted, keys in the colour keep building, and open orders keep their articles. Retiring comes later, once no open order line holds it.",
+      intro: "The colour stops being offered for this family. No article is deleted, keys in the colour keep building, and open orders keep their articles. Retire it once no open order line holds it: Retire then appears on the colour.",
       change: () => ({ kind: "family_phase_out", family_id: family.id, value_id: offer.value_id }),
+    });
+  }
+
+  function familyRetire(token, family, offer, onSaved) {
+    variantChangeDialog(token, {
+      title: `Retire ${offer.label} in ${family.name}`, saveLabel: "Retire", onSaved, extra: familyPlanExtra,
+      intro: "The family's articles in this colour go inactive, so no order picks them, and keys in the colour wait for an article. Nothing is deleted: links close and stay in history, and costs stay. Refused while an open order line still holds one of them.",
+      change: () => ({ kind: "family_retire", family_id: family.id, value_id: offer.value_id }),
     });
   }
 
@@ -13477,6 +13528,11 @@
           chip.append(el("button", { class: "var-chip-act", type: "button", title: `Phase out ${o.label}`, "aria-label": `Phase out ${o.label}`,
             onclick: () => familyPhaseOut(token, g.family, o, reload) }, "×"));
         }
+        // Retire (admins, Dec 7 decision 6): once phased out, when no open order holds it.
+        if (admin && o.value_id && o.status === "phasing_out") {
+          chip.append(el("button", { class: "var-chip-act", type: "button", title: `Retire ${o.label}`, "aria-label": `Retire ${o.label}`,
+            onclick: () => familyRetire(token, g.family, o, reload) }, "Retire"));
+        }
         return chip;
       }));
       const familyActions = el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;margin:0 0 0.75rem" }, [
@@ -13494,7 +13550,11 @@
       const tables = [...sections.entries()].map(([col, geos]) => {
         const offered = g.offers.filter((o) => o.attribute === col && o.status !== "retired").map((o) => o.value);
         const extra = new Set();
-        for (const geo of geos) for (const m of geo.members) { const v = m.attributes?.[col]; if (v && !offered.includes(v)) extra.add(v); }
+        // A value no offer lists still gets a column while a live article carries it.
+        for (const geo of geos) for (const m of geo.members) {
+          const v = m.attributes?.[col];
+          if (v && !offered.includes(v) && m.lifecycle_status !== "inactive" && m.lifecycle_status !== "replaced" && m.lifecycle_status !== "retired") extra.add(v);
+        }
         const cols = col ? [...offered, ...extra] : [null];
         const rows = [];
         for (const geo of geos) {

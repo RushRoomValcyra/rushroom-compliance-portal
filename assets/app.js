@@ -13311,9 +13311,14 @@
     return { note, summary, familiesTab, attributesTab };
   }
 
+  // BOM → Variants (redesign approved by Matte 2026-12-07, mockup
+  // https://claude.ai/artifact/B8vd86Jai6sQooaDRnYj5G): one page at a time with
+  // a breadcrumb, no row of sub-tabs. Product families is the home; Variant
+  // groups, Attributes and the articles that need work sit under More.
   async function variantsView(token) {
     const wrap = el("div", { class: "variants-page" });
     const refresh = () => variantsView(token).then((v) => wrap.replaceWith(v));
+    const needs = variantNeedsLoader(token);
     let modelP = null;
     const fromModel = (pick) => {
       const m = el("div", {}, el("div", { class: "loading" }, "Loading the variant model…"));
@@ -13324,13 +13329,62 @@
     };
     const familiesTab = () => fromModel("familiesTab");
     const attributesTab = () => fromModel("attributesTab");
-    wrap.replaceChildren(subTabs("variants", [
-      { id: "product-families", label: "Product families", icon: "grid", build: () => productFamiliesTab(token) },
-      { id: "gaps", label: "Gaps", icon: "gauge", build: () => variantGapsTab(token) },
-      { id: "families", label: "Variant groups", icon: "layers", build: familiesTab },
-      { id: "attributes", label: "Attributes", icon: "tag", build: attributesTab },
-    ]));
+    // The pages under More. Ids are the persisted keys from the old sub-tabs.
+    const PAGES = [
+      { id: "gaps", label: "Articles that need work", build: () => variantGapsTab(token) },
+      { id: "families", label: "Variant groups", build: familiesTab },
+      { id: "attributes", label: "Attributes", build: attributesTab },
+    ];
+    const nav = {
+      // Product BOM › Variants › … ; every step but the last goes back to Product families.
+      crumbs(trail) {
+        const home = () => nav.families();
+        const parts = [el("span", {}, "Product BOM"), el("button", { class: "var-crumb-link", type: "button", onclick: home }, "Variants")];
+        trail.forEach((t, i) => parts.push(i === trail.length - 1
+          ? el("span", { class: "var-crumb-here", "aria-current": "page" }, t)
+          : el("button", { class: "var-crumb-link", type: "button", onclick: home }, t)));
+        return el("nav", { class: "var-crumbs", "aria-label": "Breadcrumb" }, parts.flatMap((p, i) => i ? [el("span", { class: "var-crumb-sep", "aria-hidden": "true" }, "›"), p] : [p]));
+      },
+      more: () => PAGES.map((p) => ({ label: p.label, onClick: () => nav.page(p.id) })),
+      families() { paneSubTab.variants = "product-families"; wrap.replaceChildren(productFamiliesTab(token, nav, needs)); window.scrollTo?.(0, 0); },
+      family(id) { wrap.replaceChildren(productFamilyGrid(token, id, needs, nav)); window.scrollTo?.(0, 0); },
+      page(id) {
+        const p = PAGES.find((x) => x.id === id);
+        if (!p) return nav.families();
+        paneSubTab.variants = id;
+        wrap.replaceChildren(nav.crumbs(["Product families", p.label]),
+          el("div", { class: "var-head" }, [el("h1", { class: "var-title" }, p.label), varMenu("More", nav.more().filter((m) => m.label !== p.label))]),
+          p.build());
+        window.scrollTo?.(0, 0);
+      },
+    };
+    if (PAGES.some((p) => p.id === paneSubTab.variants)) nav.page(paneSubTab.variants);
+    else nav.families();
     return wrap;
+  }
+
+  // A small "More ▾" menu: a button that opens a list of actions under it.
+  function varMenu(label, items, opts = {}) {
+    const list = items.filter(Boolean);
+    const box = el("span", { class: "var-menu" });
+    if (!list.length) return box;
+    const pop = el("div", { class: "var-menu-pop", role: "menu", hidden: "" });
+    const close = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); };
+    const outside = (ev) => { if (!box.contains(ev.target)) close(); };
+    const btn = el("button", { class: opts.chip ? "var-offer-btn" : "btn btn-sm", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
+      onclick: (ev) => {
+        ev.stopPropagation();
+        if (!pop.hidden) return close();
+        pop.hidden = false; btn.setAttribute("aria-expanded", "true");
+        document.addEventListener("click", outside, true);
+        pop.querySelector("button")?.focus();
+      },
+      onkeydown: (ev) => { if (ev.key === "Escape") close(); } }, opts.content || [el("span", {}, label), el("span", { class: "var-caret", "aria-hidden": "true" }, "▾")]);
+    if (opts.title) btn.title = opts.title;
+    for (const it of list) pop.append(el("button", { type: "button", role: "menuitem", class: it.danger ? "var-menu-danger" : "",
+      onclick: () => { close(); it.onClick(); }, onkeydown: (ev) => { if (ev.key === "Escape") { close(); btn.focus(); } } }, it.label));
+    box.append(btn, pop);
+    return box;
   }
 
   // --- Variants at scale (0088, Matte 2026-12-07): product families -----------
@@ -13339,17 +13393,23 @@
   // beside the page instead of before it. Cells open the part in a new tab.
   const FAMILY_STATUS_LABEL = { draft: "Draft", active: "Active", phasing_out: "Phasing out", retired: "Retired" };
   const OFFER_STATUS_LABEL = { planned: "Planned", active: "Offered", phasing_out: "Phasing out", retired: "Retired" };
+  // What the family page says beside a choice: "Sold", not "Offered".
+  const OFFER_WORD = { planned: "Planned", active: "Sold", phasing_out: "Phasing out", retired: "Retired" };
+  // Screen colours for the swatches only (the catalogue's hex on valcyra.com); an unknown value is grey.
+  const SWATCH = { white: "#F7F7F7", cashmere: "#CAC3BB", chinchilla_grey: "#A4A5A0", silver: "#C0C0C0", black: "#262626", gold: "#C6AA7E" };
   const attrCode = (attrs, keys) => keys.map((k) => `${k}=${attrs?.[k] ?? ""}`).join(";");
   const plainValue = (v) => String(v ?? "").replace(/_/g, " ");
+  const sentence = (s) => { const t = plainValue(s); return t ? t[0].toUpperCase() + t.slice(1) : t; };
   const partHref = (id) => `?part=${encodeURIComponent(id)}`;
+  const familyStatusBadge = (s, labels = FAMILY_STATUS_LABEL) => el("span", { class: `var-status var-status-${s}` }, labels[s] || s);
   function pager(total, offset, limit, go) {
     if (total <= limit) return el("p", { class: "muted var-pager" }, `${total} in all`);
     const last = Math.max(0, Math.floor((total - 1) / limit) * limit);
     return el("div", { class: "var-pager" }, [
-      actionBtn("Previous", null, { disabled: offset === 0, onClick: () => go(Math.max(0, offset - limit)) }),
+      offset > 0 ? actionBtn(`‹ Previous ${limit}`, null, { onClick: () => go(Math.max(0, offset - limit)) }) : null,
       el("span", { class: "muted" }, `${offset + 1}–${Math.min(total, offset + limit)} of ${total}`),
-      actionBtn("Next", null, { disabled: offset >= last, onClick: () => go(offset + limit) }),
-    ]);
+      offset < last ? actionBtn(`Next ${Math.min(limit, total - offset - limit)} ›`, null, { onClick: () => go(offset + limit) }) : null,
+    ].filter(Boolean));
   }
   // Starts the resolver check once per page view and shares it between the list and the grids.
   function variantNeedsLoader(token) {
@@ -13358,69 +13418,106 @@
     load.reset = () => { p = null; };
     return load;
   }
+  // A row of buttons where one is chosen (Needs work | Active | Draft | All).
+  function varToggle(options, value, onChange) {
+    const bar = el("div", { class: "var-toggle", role: "group" });
+    const draw = (v) => bar.replaceChildren(...options.map((o) => el("button", { type: "button", class: o.id === v ? "on" : "", "aria-pressed": o.id === v ? "true" : "false",
+      onclick: () => { draw(o.id); onChange(o.id); } }, o.label)));
+    draw(value);
+    bar.set = draw;
+    return bar;
+  }
 
-  function productFamiliesTab(token) {
+  function newProductFamily(token, onSaved) {
+    const name = el("input", { class: "up-text", type: "text", "aria-label": "Name", placeholder: "VALCYRA Sideboard" });
+    const desc = el("textarea", { class: "up-text", rows: "2", "aria-label": "Description" });
+    const err = el("p", { class: "error", hidden: "" });
+    let close = () => {};
+    const save = actionBtn("Create the family", null, { primary: true, onClick: async () => {
+      if (!name.value.trim()) { err.hidden = false; err.textContent = "Give the family a name."; return; }
+      save.disabled = true;
+      try {
+        const r = await API.post(token, "createProductFamily", { name: name.value.trim(), description: desc.value.trim() || undefined });
+        close(); onSaved(r.id);
+      } catch (ex) { err.hidden = false; err.textContent = ex.message; save.disabled = false; }
+    } });
+    close = openModal("New product family", el("div", { class: "var-dialog" }, [
+      el("p", { class: "muted", style: "margin-top:0" }, "A family starts as a draft with no parts and no colours, so no storefront key and no order changes. Its code is made from the name and never changes."),
+      el("div", { class: "var-form" }, [
+        el("label", { class: "var-field" }, [el("span", {}, "Name"), name]),
+        el("label", { class: "var-field", style: "flex:1 1 100%" }, [el("span", {}, "Description"), desc]),
+      ]),
+      err, el("div", { style: "margin-top:0.75rem" }, save),
+    ]));
+    name.focus();
+  }
+
+  function productFamiliesTab(token, nav, needs) {
     const box = el("div", {});
-    const needs = variantNeedsLoader(token);
-    const state = { search: "", status: "", gaps_only: false, offset: 0 };
-    const LIMIT = 50;
-    const search = el("input", { class: "up-text", type: "search", placeholder: "Search families", "aria-label": "Search families" });
-    const status = el("select", { class: "up-text", "aria-label": "Status" }, [
-      el("option", { value: "" }, "Any status"),
-      ...Object.entries(FAMILY_STATUS_LABEL).map(([v, l]) => el("option", { value: v }, l)),
-    ]);
-    const gaps = el("input", { type: "checkbox" });
-    const bar = el("div", { class: "var-toolbar" }, [search, status, el("label", { class: "var-check" }, [gaps, " Only families with gaps"])]);
+    const state = { search: "", show: "all", offset: 0 };
+    const LIMIT = 25;
+    const SHOW = { work: { gaps_only: true }, active: { status: "active" }, draft: { status: "draft" }, all: {} };
+    const search = el("input", { class: "up-text", type: "search", placeholder: "Find a family", "aria-label": "Find a family" });
+    const toggle = varToggle([
+      { id: "work", label: "Needs work" }, { id: "active", label: "Active" }, { id: "draft", label: "Draft" }, { id: "all", label: "All" },
+    ], state.show, (v) => { state.show = v; state.offset = 0; load(); });
+    const bar = el("div", { class: "var-toolbar" }, [search, toggle]);
     const list = el("div", {});
     let timer = null, seq = 0;
     search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { state.search = search.value.trim(); state.offset = 0; load(); }, 250); };
-    status.onchange = () => { state.status = status.value; state.offset = 0; load(); };
-    gaps.onchange = () => { state.gaps_only = gaps.checked; state.offset = 0; load(); };
 
     async function load() {
       const mine = ++seq;
       list.replaceChildren(el("div", { class: "loading" }, "Loading product families…"));
       let page;
       try {
-        page = await API.post(token, "listProductFamilyPage", { search: state.search || undefined, status: state.status || undefined, gaps_only: state.gaps_only, limit: LIMIT, offset: state.offset });
+        page = await API.post(token, "listProductFamilyPage", { search: state.search || undefined, ...SHOW[state.show], limit: LIMIT, offset: state.offset });
       } catch (ex) { if (mine === seq) list.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
       if (mine !== seq) return;
-      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.status || state.gaps_only ? "No product family matches." : "No product families yet.")); return; }
-      const neededCells = new Map();
+      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.show !== "all" ? "No product family matches." : "No product families yet.")); return; }
+      const workCells = new Map();
       const rows = page.rows.map((f) => {
-        const needed = el("td", { class: "muted" }, "…");
-        neededCells.set(f.id, needed);
-        return el("tr", { class: "var-click", tabindex: "0", onclick: () => openFamily(f), onkeydown: (ev) => { if (ev.key === "Enter") openFamily(f); } }, [
+        const workParts = [f.no_supplier_no ? `${f.no_supplier_no} no supplier no.` : null, f.no_cost ? `${f.no_cost} no cost` : null].filter(Boolean);
+        const work = el("td", { class: workParts.length ? "var-warn" : "muted" }, workParts.join(" · ") || "Nothing");
+        workCells.set(f.id, { td: work, parts: workParts });
+        return el("tr", { class: "var-click", tabindex: "0", onclick: () => nav.family(f.id), onkeydown: (ev) => { if (ev.key === "Enter") nav.family(f.id); } }, [
           el("td", {}, [el("strong", {}, f.name), el("div", { class: "muted", style: "font-size:var(--fs-xs)" }, f.code)]),
-          el("td", {}, FAMILY_STATUS_LABEL[f.status] || f.status),
-          el("td", {}, String(f.geometries)),
-          el("td", {}, `${f.offers_active}${f.offers_planned ? ` + ${f.offers_planned} planned` : ""}`),
+          el("td", {}, familyStatusBadge(f.status)),
+          el("td", {}, [`${f.offers_active} sold`, f.offers_planned ? ` · ${f.offers_planned} planned` : ""].join("")),
           el("td", {}, String(f.articles)),
-          el("td", { class: f.no_supplier_no ? "var-warn" : "" }, String(f.no_supplier_no)),
-          el("td", { class: f.no_cost ? "var-warn" : "" }, String(f.no_cost)),
-          needed,
+          work,
         ]);
       });
       list.replaceChildren(
-        el("table", { class: "data-table" }, [
-          el("thead", {}, el("tr", {}, ["Product family", "Status", "Geometries", "Colours", "Articles", "No supplier no.", "No cost", "Needed now"].map((h) => el("th", {}, h)))),
+        el("table", { class: "data-table var-families" }, [
+          el("thead", {}, el("tr", {}, ["Family", "Status", "Choices", "Parts", "Needs work"].map((h) => el("th", {}, h)))),
           el("tbody", {}, rows),
         ]),
         pager(page.total, state.offset, LIMIT, (o) => { state.offset = o; load(); }),
       );
+      // Keys waiting for a missing article come from the resolver, after the page is drawn.
       const n = await needs();
-      if (mine !== seq) return;
-      for (const [id, td] of neededCells) {
-        const c = n ? (n.by_family?.[id] || 0) : null;
-        td.textContent = c == null ? "?" : String(c);
-        td.className = c ? "var-warn" : "";
-        if (c == null) td.title = "The resolver check could not run";
+      if (mine !== seq || !n) return;
+      for (const [id, w] of workCells) {
+        const c = n.by_family?.[id] || 0;
+        if (!c) continue;
+        w.parts.unshift(`${c} needed now`);
+        w.td.textContent = w.parts.join(" · ");
+        w.td.className = "var-warn";
+        w.td.title = "Combinations a live storefront key waits for";
       }
     }
-    function openFamily(f) {
-      box.replaceChildren(productFamilyGrid(token, f.id, needs, () => { box.replaceChildren(bar, list); }));
-    }
-    box.replaceChildren(bar, list);
+    box.replaceChildren(
+      nav.crumbs(["Product families"]),
+      el("div", { class: "var-head" }, [
+        el("h1", { class: "var-title" }, "Product families"),
+        el("div", { class: "var-head-actions" }, [
+          varMenu("More", nav.more()),
+          actionBtn("New product family", null, { primary: true, onClick: () => newProductFamily(token, (id) => nav.family(id)) }),
+        ]),
+      ]),
+      bar, list,
+    );
     load();
     return box;
   }
@@ -13504,42 +13601,28 @@
     });
   }
 
-  // One family: geometries as rows (split by their other attributes), the
-  // column attribute's offered values as columns. A cell is the article an
-  // order gets (and whether it is ready to buy), a combination a live key
-  // waits for, a planned colour, or open.
-  function productFamilyGrid(token, familyId, needs, back) {
+  // One family (redesign, Matte 2026-12-07): what it sells, four numbers in
+  // plain words, then one grid at a time: geometries as rows, the column
+  // attribute's offered values as columns, each cell a plain status. A cell
+  // opens the article; nothing on the grid changes data by itself.
+  function productFamilyGrid(token, familyId, needs, nav) {
     const box = el("div", {}, el("div", { class: "loading" }, "Loading the family…"));
     // After a save: the resolver check and the grid are read again.
-    const reload = () => { needs.reset?.(); box.replaceWith(productFamilyGrid(token, familyId, needs, back)); };
+    const reload = () => { needs.reset?.(); box.replaceWith(productFamilyGrid(token, familyId, needs, nav)); };
     (async () => {
       let g;
       try { g = await API.post(token, "getProductFamilyGrid", { family_id: familyId }); }
-      catch (ex) { box.replaceChildren(actionBtn("Product families", null, { onClick: back }), el("p", { class: "error" }, ex.message)); return; }
+      catch (ex) { box.replaceChildren(nav.crumbs(["Product families", "…"]), el("p", { class: "error" }, ex.message)); return; }
+      const f = g.family;
+      const admin = API.isAdmin();
       const label = new Map(g.offers.map((o) => [`${o.attribute}=${o.value}`, o.label]));
       const valueText = (k, v) => label.get(`${k}=${v}`) || plainValue(v);
       const offerOf = new Map(g.offers.map((o) => [`${o.attribute}=${o.value}`, o]));
-      const admin = API.isAdmin();
-      const offerChips = el("div", { class: "var-chips", style: "margin:0.25rem 0 0.75rem" }, g.offers.map((o) => {
-        const chip = el("span", { class: `var-chip var-offer-${o.status}`, title: `${o.attribute} · ${OFFER_STATUS_LABEL[o.status] || o.status}` },
-          `${o.label}${o.status === "active" ? "" : ` (${(OFFER_STATUS_LABEL[o.status] || o.status).toLowerCase()})`}`);
-        // Phase out (admins, Dec 7 decision 8): on an offered or planned colour.
-        if (admin && o.value_id && (o.status === "active" || o.status === "planned")) {
-          chip.append(el("button", { class: "var-chip-act", type: "button", title: `Phase out ${o.label}`, "aria-label": `Phase out ${o.label}`,
-            onclick: () => familyPhaseOut(token, g.family, o, reload) }, "×"));
-        }
-        // Retire (admins, Dec 7 decision 6): once phased out, when no open order holds it.
-        if (admin && o.value_id && o.status === "phasing_out") {
-          chip.append(el("button", { class: "var-chip-act", type: "button", title: `Retire ${o.label}`, "aria-label": `Retire ${o.label}`,
-            onclick: () => familyRetire(token, g.family, o, reload) }, "Retire"));
-        }
-        return chip;
-      }));
-      const familyActions = el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;margin:0 0 0.75rem" }, [
-        admin ? actionBtn("Add colour", null, { onClick: () => familyAddColour(token, g, reload) }) : null,
-        actionBtn("Create missing articles", null, { onClick: () => familyCreateMissing(token, g, null, reload) }),
-      ].filter(Boolean));
-      // One table per column attribute: panels go by panel colour, handles by handle colour.
+      const attrLabel = new Map((g.register || []).map((a) => [a.key, a.label]));
+      const attrName = (k) => attrLabel.get(k) || sentence(k);
+      const live = (m) => !["inactive", "replaced", "retired"].includes(m.lifecycle_status);
+
+      // One grid per column attribute: panels go by panel colour, handles by handle colour.
       const sections = new Map();
       for (const geo of g.geometries) {
         const col = geo.column_attribute || geo.attributes[0] || null;
@@ -13547,13 +13630,13 @@
         sections.get(col).push(geo);
       }
       const neededSlots = [];
-      const tables = [...sections.entries()].map(([col, geos]) => {
+      const grids = [...sections.entries()].map(([col, geos]) => {
         const offered = g.offers.filter((o) => o.attribute === col && o.status !== "retired").map((o) => o.value);
         const extra = new Set();
         // A value no offer lists still gets a column while a live article carries it.
         for (const geo of geos) for (const m of geo.members) {
           const v = m.attributes?.[col];
-          if (v && !offered.includes(v) && m.lifecycle_status !== "inactive" && m.lifecycle_status !== "replaced" && m.lifecycle_status !== "retired") extra.add(v);
+          if (v && !offered.includes(v) && live(m)) extra.add(v);
         }
         const cols = col ? [...offered, ...extra] : [null];
         const rows = [];
@@ -13563,80 +13646,187 @@
           for (const m of geo.members) combos.set(attrCode(m.attributes, rest), Object.fromEntries(rest.map((k) => [k, m.attributes?.[k]])));
           if (!combos.size) combos.set("", {});
           const sorted = [...combos.values()].sort((a, b) => attrCode(a, rest).localeCompare(attrCode(b, rest)));
-          for (const combo of sorted) rows.push({ geo, rest, combo });
-        }
-        const cellFor = (row, v) => {
-          const want = { ...row.combo, ...(col ? { [col]: v } : {}) };
-          const keys = row.geo.attributes;
-          const code = attrCode(want, keys);
-          const member = row.geo.members.find((m) => attrCode(m.attributes, keys) === code && m.lifecycle_status !== "retired")
-            || row.geo.members.find((m) => attrCode(m.attributes, keys) === code);
-          if (member) {
-            const retired = member.lifecycle_status === "retired" || member.lifecycle_status === "inactive";
-            const gap = !member.has_supplier_no ? "No supplier no." : !member.has_cost ? "No cost" : null;
-            return el("td", { class: `var-cell ${retired ? "var-open var-retired" : gap ? "var-gap" : "var-member"}`, title: `${member.name}${member.is_stocked ? " · stocked" : ""}${gap ? ` · ${gap}` : ""}` },
-              el("a", { href: partHref(member.id), target: "_blank", rel: "noopener" }, [member.part_number || "—", gap ? el("div", { class: "var-cell-note" }, gap) : null].filter(Boolean)));
+          for (const combo of sorted) {
+            const cells = cols.map((v) => {
+              const want = { ...combo, ...(col ? { [col]: v } : {}) };
+              const code = attrCode(want, geo.attributes);
+              const member = geo.members.find((m) => attrCode(m.attributes, geo.attributes) === code && m.lifecycle_status !== "retired")
+                || geo.members.find((m) => attrCode(m.attributes, geo.attributes) === code);
+              const offer = v == null ? null : offerOf.get(`${col}=${v}`);
+              // A cell asks for work when its colour is sold or planned, or its article is live.
+              const wanted = v == null || (!!offer && (offer.status === "active" || offer.status === "planned"));
+              let state;
+              if (member) state = !live(member) ? "retired" : !member.has_supplier_no ? "supplier" : !member.has_cost ? "cost" : "ready";
+              else state = wanted ? "missing" : "none";
+              return { v, offer, member, state, code, group: geo.id, keys: geo.attributes };
+            });
+            rows.push({ geo, rest, combo, cells, work: cells.some((c) => c.state === "supplier" || c.state === "cost" || c.state === "missing") });
           }
-          const td = el("td", { class: "var-cell var-open" }, offerOf.get(`${col}=${v}`)?.status === "planned" ? "Planned" : "—");
-          neededSlots.push({ td, group: row.geo.id, code, keys });
-          return td;
-        };
-        return { col, cols, rows, cellFor };
+        }
+        return { col, cols, rows };
       });
+      const allCells = grids.flatMap((t) => t.rows.flatMap((r) => r.cells));
+      const main = grids.find((t) => t.col === "panel_colour") || [...grids].sort((a, b) => b.rows.length - a.rows.length)[0] || null;
+
+      // --- The four numbers ---
+      const mainOffers = main ? g.offers.filter((o) => o.attribute === main.col) : [];
+      const sold = mainOffers.filter((o) => o.status === "active");
+      const madeIn = main ? main.rows.reduce((n, r) => n + r.cells.filter((c) => c.member && live(c.member) && sold.some((o) => o.value === c.v)).length, 0) : 0;
+      const missingBy = new Map();
+      for (const c of allCells) if (c.state === "missing" && c.offer?.value_id) missingBy.set(c.offer, (missingBy.get(c.offer) || 0) + 1);
+      const missingTotal = [...missingBy.values()].reduce((a, b) => a + b, 0);
+      const [topOffer, topMissing] = [...missingBy.entries()].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+      const liveMembers = g.geometries.flatMap((geo) => geo.members.filter(live));
+      const noSupplier = liveMembers.filter((m) => !m.has_supplier_no).length;
+      const noCost = liveMembers.filter((m) => !m.has_cost).length;
+      const gridCard = el("section", { class: "var-card var-grid-card" });
+      const showWork = () => { gridView.show = "work"; drawGrid(); gridCard.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
+      const waitingNum = el("strong", { class: "var-sum-num" }, "…");
+      const waitingText = el("span", {}, "storefront keys waiting for a missing article");
+      const summary = el("div", { class: "var-summary" }, [
+        el("div", { class: "var-sum" }, [el("strong", { class: "var-sum-num" }, String(madeIn)),
+          el("span", {}, `parts made in ${sold.length === 1 ? sold[0].label : sold.length ? `the ${sold.length} sold colours` : "a sold colour"}`)]),
+        el("div", { class: `var-sum${missingTotal ? " var-sum-todo" : ""}` }, [el("strong", { class: "var-sum-num" }, String(missingTotal ? topMissing : 0)),
+          el("span", {}, missingTotal ? `articles to create for ${topOffer.label}${missingBy.size > 1 ? ` (${missingTotal - topMissing} more for other colours)` : ""}` : "articles to create: every sold and planned colour has its parts"),
+          missingTotal ? el("button", { class: "var-sum-link", type: "button", onclick: () => familyCreateMissing(token, g, topOffer, reload) }, "Create them") : null].filter(Boolean)),
+        el("div", { class: `var-sum${noSupplier ? " var-sum-todo" : ""}` }, [el("strong", { class: "var-sum-num" }, String(noSupplier)),
+          el("span", {}, `articles without a supplier number${noCost ? ` (${noCost} without a cost)` : ""}`),
+          noSupplier || noCost ? el("button", { class: "var-sum-link", type: "button", onclick: showWork }, "Show them") : null].filter(Boolean)),
+        el("div", { class: "var-sum" }, [waitingNum, waitingText]),
+      ]);
+
+      // --- What this family sells: one row per attribute, a menu only where there is an action ---
+      const offerRows = [];
+      let anyMenu = false;
+      const byAttr = new Map();
+      for (const o of g.offers) if (o.status !== "retired") { if (!byAttr.has(o.attribute)) byAttr.set(o.attribute, []); byAttr.get(o.attribute).push(o); }
+      const order = [...byAttr.keys()].sort((a, b) => (a === main?.col ? -1 : b === main?.col ? 1 : 0));
+      for (const attr of order) {
+        const chips = byAttr.get(attr).map((o) => {
+          const swatch = /colou?r/.test(attr) ? el("span", { class: "var-swatch", style: `background:${SWATCH[o.value] || "#d6dad7"}`, "aria-hidden": "true" }) : null;
+          const word = el("span", { class: `var-offer-word var-word-${o.status}` }, OFFER_WORD[o.status] || o.status);
+          const items = [
+            // Phase out (admins, Dec 7 decision 8): on a sold or planned colour.
+            admin && o.value_id && (o.status === "active" || o.status === "planned") ? { label: `Phase out ${o.label}`, onClick: () => familyPhaseOut(token, f, o, reload) } : null,
+            // Retire (admins, Dec 7 decision 6): once phased out, when no open order holds it.
+            admin && o.value_id && o.status === "phasing_out" ? { label: `Retire ${o.label}`, danger: true, onClick: () => familyRetire(token, f, o, reload) } : null,
+            missingBy.get(o) ? { label: `Create the ${missingBy.get(o)} missing ${o.label} articles`, onClick: () => familyCreateMissing(token, g, o, reload) } : null,
+          ].filter(Boolean);
+          if (!items.length) return el("span", { class: `var-offer var-offer-${o.status}` }, [swatch, el("span", {}, o.label), o.status === "active" ? null : word].filter(Boolean));
+          anyMenu = true;
+          return varMenu(o.label, items, { chip: true, title: `${o.label}: ${OFFER_WORD[o.status] || o.status}`,
+            content: [swatch, el("span", {}, o.label), word, el("span", { class: "var-caret", "aria-hidden": "true" }, "▾")].filter(Boolean) });
+        });
+        offerRows.push(el("div", { class: "var-sells-row" }, [el("div", { class: "var-sells-attr" }, attrName(attr)), el("div", { class: "var-sells-chips" }, chips)]));
+      }
+      const sells = el("section", { class: "var-card" }, [
+        el("h3", {}, ["What this family sells", anyMenu ? el("span", { class: "muted", style: "font-weight:400;font-size:var(--fs-sm)" }, "Click a choice to phase it out or retire it") : null].filter(Boolean)),
+        ...(offerRows.length ? offerRows : [el("p", { class: "muted", style: "margin:0" }, "Nothing yet. Add a colour to start.")]),
+      ]);
+
+      // --- The grid: one column attribute at a time ---
       const LIMIT = 200;
-      const tableEl = (t, shown) => el("table", { class: "data-table var-grid" }, [
-        el("thead", {}, el("tr", {}, [el("th", {}, "Geometry"), ...t.cols.map((v) => {
+      const gridView = { col: main?.col ?? null, show: main && main.rows.some((r) => r.work) ? "work" : "all", search: "", shown: LIMIT };
+      const STATE_TEXT = { ready: "Ready", supplier: "Needs supplier no.", cost: "Needs cost", missing: "Not created", retired: "Retired", none: "—" };
+      const search = el("input", { class: "up-text", type: "search", placeholder: "Find a part", "aria-label": "Find a part" });
+      let timer = null;
+      search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { gridView.search = search.value.trim().toLowerCase(); gridView.shown = LIMIT; drawGrid(); }, 200); };
+      const colSelect = grids.length > 1 ? el("select", { class: "up-text", "aria-label": "Columns" }, grids.map((t) => el("option", { value: t.col ?? "" }, t.col ? attrName(t.col) : "Article"))) : null;
+      if (colSelect) { colSelect.value = gridView.col ?? ""; colSelect.onchange = () => { gridView.col = colSelect.value || null; gridView.shown = LIMIT; drawGrid(); }; }
+      const toggleBox = el("span", {});
+      const gridBody = el("div", {});
+      function cellEl(c) {
+        const cls = `var-cell var-st-${c.state}`;
+        const text = [el("span", { class: "var-dot", "aria-hidden": "true" }), el("span", { class: "var-st-text" }, STATE_TEXT[c.state])];
+        if (c.member) return el("td", { class: cls }, el("a", { href: partHref(c.member.id), target: "_blank", rel: "noopener",
+          title: `${c.member.part_number || ""} ${c.member.name}`.trim() + (c.member.is_stocked ? " · stocked" : "") }, text));
+        const td = el("td", { class: cls, title: c.state === "missing" ? "No article in this combination yet" : "" }, text);
+        if (c.state === "missing") neededSlots.push({ td, c });
+        return td;
+      }
+      function drawGrid() {
+        neededSlots.length = 0;
+        const t = grids.find((x) => x.col === gridView.col) || grids[0];
+        if (!t) { gridCard.replaceChildren(el("h3", {}, "Parts"), el("p", { class: "muted" }, "No geometry belongs to this family yet.")); return; }
+        const workRows = t.rows.filter((r) => r.work);
+        toggleBox.replaceChildren(varToggle([
+          { id: "work", label: `Needs work (${workRows.length})` }, { id: "all", label: `All parts (${t.rows.length})` },
+        ], gridView.show, (v) => { gridView.show = v; gridView.shown = LIMIT; drawGrid(); }));
+        let rows = gridView.show === "work" ? workRows : t.rows;
+        if (gridView.search) rows = rows.filter((r) => `${r.geo.name} ${r.rest.map((k) => valueText(k, r.combo[k])).join(" ")}`.toLowerCase().includes(gridView.search));
+        const shown = rows.slice(0, gridView.shown);
+        const head = el("tr", {}, [el("th", {}, "Part"), ...t.cols.map((v) => {
           const o = v == null ? null : offerOf.get(`${t.col}=${v}`);
-          const create = o && o.value_id && (o.status === "active" || o.status === "planned")
-            ? el("button", { class: "var-col-act", type: "button", title: `Create the missing ${o.label} articles`,
-              onclick: () => familyCreateMissing(token, g, o, reload) }, "Create missing") : null;
-          return el("th", {}, [v == null ? "Article" : valueText(t.col, v), create].filter(Boolean));
-        })])),
-        el("tbody", {}, t.rows.slice(0, shown).map((r) => el("tr", {}, [
-          el("th", {}, [r.geo.name, r.rest.length ? el("div", { class: "muted", style: "font-weight:400;font-size:var(--fs-xs)" }, r.rest.map((k) => valueText(k, r.combo[k])).join(" · ")) : null].filter(Boolean)),
-          ...t.cols.map((v) => t.cellFor(r, v)),
-        ]))),
-      ]);
-      const sectionEls = tables.map((t) => {
-        const sec = el("section", { class: "var-card" });
-        let shown = Math.min(LIMIT, t.rows.length);
-        const render = () => {
-          sec.replaceChildren(el("h3", {}, [t.col ? `By ${plainValue(t.col)}` : "Articles", el("span", { class: "muted", style: "font-weight:400" }, `${t.rows.length} rows`)]),
-            el("div", { class: "var-grid-scroll" }, tableEl(t, shown)),
-            ...(shown < t.rows.length ? [actionBtn(`Show ${Math.min(LIMIT, t.rows.length - shown)} more rows`, null, { onClick: () => { shown = Math.min(t.rows.length, shown + LIMIT); render(); fillNeeds(); } })] : []));
-        };
-        render();
-        return sec;
-      });
-      const legend = el("p", { class: "muted", style: "margin:0 0 0.75rem;font-size:0.8125rem" }, [
-        el("span", { class: "var-cell var-member var-legend" }, "RR-…"), " ready to buy   ",
-        el("span", { class: "var-cell var-gap var-legend" }, "RR-…"), " article without supplier no. or cost   ",
-        el("span", { class: "var-cell var-needed var-legend" }, "Needed now"), " a live key waits for it   ",
-        el("span", { class: "var-cell var-open var-legend" }, "Planned"), " colour planned for the family   ",
-        el("span", { class: "var-cell var-open var-legend" }, "—"), " open",
-      ]);
-      const f = g.family;
+          const word = o && o.status !== "active" ? ` · ${(OFFER_WORD[o.status] || o.status).toLowerCase()}` : "";
+          return el("th", {}, [v == null ? "Article" : valueText(t.col, v), word ? el("span", { class: "muted", style: "font-weight:400" }, word) : null].filter(Boolean));
+        })]);
+        gridBody.replaceChildren(
+          rows.length
+            ? el("div", { class: "var-grid-scroll" }, el("table", { class: "data-table var-grid" }, [
+              el("thead", {}, head),
+              el("tbody", {}, shown.map((r) => el("tr", {}, [
+                el("th", {}, [r.geo.name, r.rest.length ? el("div", { class: "var-row-detail" }, r.rest.map((k) => detailText(k, r.combo[k])).join(" · ")) : null].filter(Boolean)),
+                ...r.cells.map(cellEl),
+              ]))),
+            ]))
+            : el("p", { class: "muted" }, gridView.show === "work" && !gridView.search ? "Every part in this grid is ready." : "No part matches."),
+          ...(shown.length < rows.length ? [actionBtn(`Show ${Math.min(LIMIT, rows.length - shown.length)} more`, null, { onClick: () => { gridView.shown += LIMIT; drawGrid(); } })] : []),
+          el("p", { class: "muted var-grid-foot" }, "Click a cell to see the article, its supplier number, cost and where it is used."),
+        );
+        gridCard.replaceChildren(
+          el("div", { class: "var-grid-head" }, [
+            el("h3", { style: "margin:0" }, t.col ? `Parts by ${attrName(t.col).toLowerCase()}` : "Parts"),
+            el("div", { class: "var-toolbar", style: "margin:0" }, [search, toggleBox, colSelect ? el("label", { class: "var-check" }, ["Columns ", colSelect]) : null].filter(Boolean)),
+          ]),
+          gridBody,
+        );
+        fillNeeds();
+      }
+      // "with handle cutout" / "flat": the row's other attributes in words.
+      function detailText(k, v) {
+        if (k === "door_type") return v === "cutout" ? "with handle cutout" : v === "flat" ? "flat" : valueText(k, v);
+        return valueText(k, v);
+      }
+
       box.replaceChildren(
-        el("div", { style: "display:flex;align-items:center;gap:0.75rem;margin-bottom:0.25rem" }, [
-          actionBtn("Product families", null, { onClick: back }),
-          el("h2", { style: "margin:0;font-size:var(--fs-lg)" }, f.name),
-          el("span", { class: "muted" }, `${f.code} · ${FAMILY_STATUS_LABEL[f.status] || f.status}`),
+        nav.crumbs(["Product families", f.name]),
+        el("div", { class: "var-head" }, [
+          el("div", {}, [
+            el("div", { class: "var-title-row" }, [el("h1", { class: "var-title" }, f.name), familyStatusBadge(f.status)]),
+            f.description ? el("p", { class: "muted", style: "margin:0.25rem 0 0" }, f.description) : null,
+          ].filter(Boolean)),
+          el("div", { class: "var-head-actions" }, [
+            varMenu("More", [
+              missingTotal ? { label: `Create all ${missingTotal} missing articles`, onClick: () => familyCreateMissing(token, g, null, reload) } : null,
+              ...nav.more(),
+            ]),
+            admin ? actionBtn("Add a colour", null, { primary: true, onClick: () => familyAddColour(token, g, reload) }) : null,
+          ].filter(Boolean)),
         ]),
-        ...(f.description ? [el("p", { class: "muted", style: "margin:0" }, f.description)] : []),
-        offerChips, familyActions, legend,
-        ...(sectionEls.length ? sectionEls : [el("p", { class: "muted" }, "No geometry belongs to this family yet.")]),
+        summary, sells, gridCard,
       );
+      drawGrid();
+
       // "Needed now" comes from the resolver over every live key; fill it in when it lands.
       let n = null;
       function fillNeeds() {
         if (!n) return;
         for (const s of neededSlots) {
           if (!s.td.isConnected) continue;
-          const hit = (n.by_group?.[s.group] || []).find((c) => attrCode(c.attributes, s.keys) === s.code);
-          if (hit) { s.td.className = "var-cell var-needed"; s.td.textContent = `Needed now · ${hit.keys.length} key${hit.keys.length === 1 ? "" : "s"}`; s.td.title = hit.keys.join("\n"); }
+          const hit = (n.by_group?.[s.c.group] || []).find((x) => attrCode(x.attributes, s.c.keys) === s.c.code);
+          if (hit) {
+            s.td.className = "var-cell var-st-needed";
+            s.td.querySelector(".var-st-text").textContent = `Not created · ${hit.keys.length} key${hit.keys.length === 1 ? "" : "s"} waiting`;
+            s.td.title = hit.keys.join("\n");
+          }
         }
       }
       n = await needs();
+      if (!n) { waitingNum.textContent = "?"; waitingText.textContent = "the resolver check could not run"; return; }
+      const waiting = g.geometries.reduce((sum, geo) => sum + (n.by_group?.[geo.id] || []).reduce((a, c) => a + c.keys.length, 0), 0);
+      waitingNum.textContent = String(waiting);
+      waitingText.textContent = `storefront key${waiting === 1 ? "" : "s"} waiting for a missing article`;
+      if (waiting) waitingNum.parentElement.classList.add("var-sum-todo");
       fillNeeds();
     })();
     return box;

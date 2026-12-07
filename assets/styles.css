@@ -1571,3 +1571,8 @@ select option { color: #16202e; background: #ffffff; }
 .var-cell-note { font-family: var(--font, inherit); font-size: var(--fs-2xs); color: #8a5a00; }
 .var-offer-planned { border-style: dashed; }
 .var-offer-phasing_out, .var-offer-retired { opacity: 0.6; text-decoration: line-through; }
+/* Variants at scale, phase 3: actions on the family grid */
+.var-chip-act { margin-left: 0.25rem; border: 0; background: none; cursor: pointer; color: inherit; padding: 0 0.15rem; font-size: var(--fs-sm); line-height: 1; }
+.var-chip-act:hover, .var-chip-act:focus-visible { color: #b42323; }
+.var-col-act { display: block; margin: 0.2rem auto 0; border: 1px solid var(--border, #ccc); border-radius: 4px; background: none; cursor: pointer; font-size: var(--fs-2xs); padding: 0.05rem 0.35rem; font-weight: 400; }
+.var-col-act:hover, .var-col-act:focus-visible { background: #0000000d; }

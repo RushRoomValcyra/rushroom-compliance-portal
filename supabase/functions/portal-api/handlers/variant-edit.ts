@@ -37,16 +37,19 @@ async function readAll(build: () => any): Promise<any[]> {
 
 /** Everything the resolver and the rules read, as rows. */
 export async function loadVariantRows(tdb: Tdb) {
-  const [mappings, components, edges, groups, members, attributes, values] = await Promise.all([
+  const [mappings, components, edges, groups, members, attributes, values, families, family_groups, offers] = await Promise.all([
     readAll(() => tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id, quantity_rule, fixed_quantity, mapping_revision, is_active").eq("is_active", true).order("id")),
     readAll(() => tdb("bom_components").select("id, part_number, oem_number, name, description, type, unit_of_measure, lifecycle_status, is_stocked, attributes, variant_of_id").order("id")),
     readAll(() => tdb("bom_edges").select("id, parent_id, child_id, child_group_id, slot_sources, variant_condition, quantity, fitting_stage").is("effective_to", null).eq("is_reference", false).order("id")),
-    readAll(() => tdb("component_variant_groups").select("id, name, attributes").order("id")),
+    readAll(() => tdb("component_variant_groups").select("id, name, attributes, name_template").order("id")),
     readAll(() => tdb("component_variant_members").select("id, group_id, component_id").order("id")),
     readAll(() => tdb("variant_attributes").select("id, key, label, kind, sort_order").order("id")),
     readAll(() => tdb("variant_attribute_values").select("id, attribute_id, value, label, sort_order, retired_at").order("id")),
+    readAll(() => tdb("product_families").select("id, code, name, status").order("id")),
+    readAll(() => tdb("product_family_groups").select("id, family_id, group_id").order("id")),
+    readAll(() => tdb("product_family_offers").select("id, family_id, attribute_value_id, status").order("id")),
   ]);
-  return { mappings, components, edges, groups, members, attributes, values };
+  return { mappings, components, edges, groups, members, attributes, values, families, family_groups, offers };
 }
 
 /** The live storefront keys: the Gateway's list and what the storefront emits, less storefront only. */
@@ -149,6 +152,7 @@ const ruleWords = (m: string) => {
   const hit = /(?:variant_(?:register|attributes|family|slot)|BOM_RULE): (.*)$/.exec(m);
   if (hit) return hit[1];
   if (m.includes("BOM cycle detected")) return "That would make a loop: the assembly sits inside the variant group.";
+  if (m.includes("component_variant_members_group_id_variant_value_key")) return "An article with that combination already exists. Open the dialog again.";
   if (m.includes("bom_edges_family_unconditional_unique")) return "The assembly already links that variant group. Open the tree again.";
   return m;
 };
@@ -166,10 +170,11 @@ export async function handleVariantEdit(action: string, body: any, ctx: {
     const p: any = await preview(ctx.tdb, change, ctx.fetchStorefrontKeys);
     const { writes, ...shown } = p;
     if (action === "previewVariantChange") {
-      const orders = shown.keys.length ? (await gatherKeysImpact(shown.keys.map((k: any) => ({ source_type: k.source_type, source_key: k.source_key })))).orders : null;
+      const touched = shown.keys.length ? shown.keys : (shown.family?.keys_using || []);
+      const orders = touched.length ? (await gatherKeysImpact(touched.map((k: any) => ({ source_type: k.source_type, source_key: k.source_key })))).orders : null;
       return json({ ...shown, orders, admin_only: adminOnly, can_save: !shown.problems.length && (!adminOnly || ctx.isAdmin) });
     }
-    if (adminOnly && !ctx.isAdmin) return json({ error: "Only an admin changes the attribute register" }, 403);
+    if (adminOnly && !ctx.isAdmin) return json({ error: change.kind.startsWith("family_") ? "Only an admin adds or phases out a family's colours" : "Only an admin changes the attribute register" }, 403);
     if (shown.problems.length) return json({ error: shown.problems.join(". "), problems: shown.problems }, 400);
     if (String(body?.fingerprint ?? "") !== shown.fingerprint) {
       return json({ error: "Something changed since the preview. Look at the new preview before saving.", stale: true }, 409);

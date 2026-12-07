@@ -12965,7 +12965,7 @@
       if (o) rows.push(el("p", { style: "margin:0.5rem 0;font-size:var(--fs-sm)" },
         o.status === "ok" ? (o.lines.length ? `Open orders: ${o.lines.length} line${o.lines.length === 1 ? "" : "s"} hold these keys (${[...new Set(o.lines.map((l) => l.order_number))].join(", ")}). Order Operations flags them after the save.` : "Open orders: none hold these keys.")
           : o.status === "not_connected" ? "Open orders: Order Operations is not connected." : `Open orders could not be checked: ${o.error || "no answer"}`));
-      if (p.admin_only && !p.can_save && !p.problems.length) rows.push(el("p", { class: "var-warn" }, "Only an admin changes the attribute register."));
+      if (p.admin_only && !p.can_save && !p.problems.length) rows.push(el("p", { class: "var-warn" }, p.kind?.startsWith("family_") ? "Only an admin adds or phases out a family's colours." : "Only an admin changes the attribute register."));
       result.replaceChildren(...rows);
     }
     async function check() {
@@ -13323,7 +13323,9 @@
   // Starts the resolver check once per page view and shares it between the list and the grids.
   function variantNeedsLoader(token) {
     let p = null;
-    return () => (p ||= API.post(token, "listVariantNeeds", {}).catch(() => null));
+    const load = () => (p ||= API.post(token, "listVariantNeeds", {}).catch(() => null));
+    load.reset = () => { p = null; };
+    return load;
   }
 
   function productFamiliesTab(token) {
@@ -13392,12 +13394,73 @@
     return box;
   }
 
+  // Phase 3 (docs/PLANNER_MAPPINGS.md "Variants at scale, phase 3"): a family's
+  // colours change through one action each, previewed over every live key and
+  // saved by one database function (0089, variant_family_save).
+  function familyPlanExtra(p) {
+    const f = p.family;
+    if (!f) return null;
+    const out = [];
+    if (f.offer) out.push(el("p", { style: "margin:0.25rem 0;font-size:var(--fs-sm)" },
+      `${f.family.name}: ${f.value?.label} ${f.offer.from ? `goes from ${(OFFER_STATUS_LABEL[f.offer.from] || f.offer.from).toLowerCase()} to` : "becomes"} ${(OFFER_STATUS_LABEL[f.offer.status] || f.offer.status).toLowerCase()}.`));
+    if (f.create.length) out.push(el("div", { class: "table-wrap", style: "max-height:30vh;overflow:auto;margin:0.5rem 0" }, el("table", { class: "data-table" }, [
+      el("thead", {}, el("tr", {}, ["New article", "Geometry", "Copied from", "Keys it serves"].map((h) => el("th", {}, h)))),
+      el("tbody", {}, f.create.map((c) => el("tr", {}, [
+        el("td", {}, c.name),
+        el("td", { style: "font-size:var(--fs-xs)" }, c.group_name),
+        el("td", { style: "font-size:var(--fs-xs)" }, `${c.template_part_number || ""} ${c.template_name}`.trim()),
+        el("td", { style: "font-size:var(--fs-xs)" }, String(c.keys.length)),
+      ]))),
+    ])));
+    if (f.keys_using) out.push(el("p", { style: "margin:0.25rem 0;font-size:var(--fs-sm)" }, f.keys_using.length
+      ? `${f.keys_using.length} live key${f.keys_using.length === 1 ? " still builds" : "s still build"} articles in ${f.value?.label}. They keep building; remove the colour from the storefront so new orders stop.`
+      : `No live key builds an article in ${f.value?.label}.`));
+    return out.length ? el("div", {}, out) : null;
+  }
+  function familyAddColour(token, g, onSaved) {
+    const offered = new Set(g.offers.map((o) => o.value_id));
+    const attrs = (g.register || []).filter((a) => a.values.some((v) => !v.retired && !offered.has(v.id)));
+    if (!attrs.length) { openModal("Add colour", el("p", {}, "Every value in the register is already on this family. Add a new value on the Attributes tab first.")); return; }
+    const sel = el("select", { class: "up-text", "aria-label": "Value" }, attrs.map((a) => el("optgroup", { label: a.label },
+      a.values.filter((v) => !v.retired && !offered.has(v.id)).map((v) => el("option", { value: v.id }, v.label)))));
+    const status = el("select", { class: "up-text", "aria-label": "Status" }, [
+      el("option", { value: "planned" }, "Planned"), el("option", { value: "active" }, "Offered")]);
+    const create = el("input", { type: "checkbox", checked: "" });
+    const form = el("div", { class: "var-form" }, [
+      el("label", { class: "var-field" }, [el("span", {}, "Value"), sel]),
+      el("label", { class: "var-field" }, [el("span", {}, "Status"), status]),
+      el("label", { class: "var-check" }, [create, " Create the missing articles now"]),
+    ]);
+    variantChangeDialog(token, {
+      title: `Add colour to ${g.family.name}`, form, saveLabel: "Add colour", onSaved, extra: familyPlanExtra,
+      intro: "Every geometry that varies by the attribute gets one new article per row in the grid, copied from its sibling in the same row. Nothing is mapped by hand: the keys in the new colour build as soon as the articles exist.",
+      change: () => ({ kind: "family_add_colour", family_id: g.family.id, value_id: sel.value, status: status.value, create: create.checked }),
+    });
+  }
+  function familyCreateMissing(token, g, offer, onSaved) {
+    variantChangeDialog(token, {
+      title: offer ? `Create the missing ${offer.label} articles` : `Create the missing articles in ${g.family.name}`,
+      saveLabel: "Create articles", onSaved, extra: familyPlanExtra,
+      intro: "One new article per empty cell of an offered or planned colour, copied from its sibling in the same row. They get new RR- numbers and no supplier number or cost yet.",
+      change: () => ({ kind: "family_create_missing", family_id: g.family.id, ...(offer ? { value_id: offer.value_id } : {}) }),
+    });
+  }
+  function familyPhaseOut(token, family, offer, onSaved) {
+    variantChangeDialog(token, {
+      title: `Phase out ${offer.label} in ${family.name}`, saveLabel: "Phase out", onSaved, extra: familyPlanExtra,
+      intro: "The colour stops being offered for this family. No article is deleted, keys in the colour keep building, and open orders keep their articles. Retiring comes later, once no open order line holds it.",
+      change: () => ({ kind: "family_phase_out", family_id: family.id, value_id: offer.value_id }),
+    });
+  }
+
   // One family: geometries as rows (split by their other attributes), the
   // column attribute's offered values as columns. A cell is the article an
   // order gets (and whether it is ready to buy), a combination a live key
   // waits for, a planned colour, or open.
   function productFamilyGrid(token, familyId, needs, back) {
     const box = el("div", {}, el("div", { class: "loading" }, "Loading the family…"));
+    // After a save: the resolver check and the grid are read again.
+    const reload = () => { needs.reset?.(); box.replaceWith(productFamilyGrid(token, familyId, needs, back)); };
     (async () => {
       let g;
       try { g = await API.post(token, "getProductFamilyGrid", { family_id: familyId }); }
@@ -13405,9 +13468,21 @@
       const label = new Map(g.offers.map((o) => [`${o.attribute}=${o.value}`, o.label]));
       const valueText = (k, v) => label.get(`${k}=${v}`) || plainValue(v);
       const offerOf = new Map(g.offers.map((o) => [`${o.attribute}=${o.value}`, o]));
-      const offerChips = el("div", { class: "var-chips", style: "margin:0.25rem 0 0.75rem" }, g.offers.map((o) =>
-        el("span", { class: `var-chip var-offer-${o.status}`, title: `${o.attribute} · ${OFFER_STATUS_LABEL[o.status] || o.status}` },
-          `${o.label}${o.status === "active" ? "" : ` (${(OFFER_STATUS_LABEL[o.status] || o.status).toLowerCase()})`}`)));
+      const admin = API.isAdmin();
+      const offerChips = el("div", { class: "var-chips", style: "margin:0.25rem 0 0.75rem" }, g.offers.map((o) => {
+        const chip = el("span", { class: `var-chip var-offer-${o.status}`, title: `${o.attribute} · ${OFFER_STATUS_LABEL[o.status] || o.status}` },
+          `${o.label}${o.status === "active" ? "" : ` (${(OFFER_STATUS_LABEL[o.status] || o.status).toLowerCase()})`}`);
+        // Phase out (admins, Dec 7 decision 8): on an offered or planned colour.
+        if (admin && o.value_id && (o.status === "active" || o.status === "planned")) {
+          chip.append(el("button", { class: "var-chip-act", type: "button", title: `Phase out ${o.label}`, "aria-label": `Phase out ${o.label}`,
+            onclick: () => familyPhaseOut(token, g.family, o, reload) }, "×"));
+        }
+        return chip;
+      }));
+      const familyActions = el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;margin:0 0 0.75rem" }, [
+        admin ? actionBtn("Add colour", null, { onClick: () => familyAddColour(token, g, reload) }) : null,
+        actionBtn("Create missing articles", null, { onClick: () => familyCreateMissing(token, g, null, reload) }),
+      ].filter(Boolean));
       // One table per column attribute: panels go by panel colour, handles by handle colour.
       const sections = new Map();
       for (const geo of g.geometries) {
@@ -13450,7 +13525,13 @@
       });
       const LIMIT = 200;
       const tableEl = (t, shown) => el("table", { class: "data-table var-grid" }, [
-        el("thead", {}, el("tr", {}, [el("th", {}, "Geometry"), ...t.cols.map((v) => el("th", {}, v == null ? "Article" : valueText(t.col, v)))])),
+        el("thead", {}, el("tr", {}, [el("th", {}, "Geometry"), ...t.cols.map((v) => {
+          const o = v == null ? null : offerOf.get(`${t.col}=${v}`);
+          const create = o && o.value_id && (o.status === "active" || o.status === "planned")
+            ? el("button", { class: "var-col-act", type: "button", title: `Create the missing ${o.label} articles`,
+              onclick: () => familyCreateMissing(token, g, o, reload) }, "Create missing") : null;
+          return el("th", {}, [v == null ? "Article" : valueText(t.col, v), create].filter(Boolean));
+        })])),
         el("tbody", {}, t.rows.slice(0, shown).map((r) => el("tr", {}, [
           el("th", {}, [r.geo.name, r.rest.length ? el("div", { class: "muted", style: "font-weight:400;font-size:var(--fs-xs)" }, r.rest.map((k) => valueText(k, r.combo[k])).join(" · ")) : null].filter(Boolean)),
           ...t.cols.map((v) => t.cellFor(r, v)),
@@ -13482,7 +13563,7 @@
           el("span", { class: "muted" }, `${f.code} · ${FAMILY_STATUS_LABEL[f.status] || f.status}`),
         ]),
         ...(f.description ? [el("p", { class: "muted", style: "margin:0" }, f.description)] : []),
-        offerChips, legend,
+        offerChips, familyActions, legend,
         ...(sectionEls.length ? sectionEls : [el("p", { class: "muted" }, "No geometry belongs to this family yet.")]),
       );
       // "Needed now" comes from the resolver over every live key; fill it in when it lands.

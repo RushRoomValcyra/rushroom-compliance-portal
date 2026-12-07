@@ -8478,13 +8478,20 @@
     // Cancel is gone: Close does the same thing and sat right next to it.
     const headerActions = el("div", { style: "display:flex;gap:0.4rem;align-items:center" });
     let cancelActiveEdit = null;
+    // One Save in the header at a time (2026-12-07): while a section editor
+    // has put its Save up here, the Overview's Save steps aside.
+    // It belongs to the Overview fields, so it shows only on that tab.
+    let showOverviewSave = () => {};
+    let currentDetailTab = "overview";
     function setHeaderSave(btn, cancelFn) {
       cancelActiveEdit = cancelFn || null;
       headerActions.replaceChildren(btn);
+      showOverviewSave(false);
     }
     function clearHeaderSave() {
       cancelActiveEdit = null;
       headerActions.replaceChildren();
+      showOverviewSave(currentDetailTab === "overview");
     }
     const isFamily = nodeData?.type === "product_family";
     try {
@@ -8514,7 +8521,9 @@
       const [hist, docs, mats, cl, usedIn, imgData, metaR, variantMembershipsR, drawingsR, cadR, familyAttrs, familyConfigs, variantsR, compFamiliesR, allFamiliesR, csFieldsR] = await Promise.all([
         ...basePromises, ...familyPromises,
         API.post(token, "listComponentFamilies", { component_id: componentId }),
-        API.post(token, "listProductFamilies", {}),
+        // Every product family in the org was loaded on every open (0 exist since the
+        // Variants model, 2026-12-07); the Assign picker now loads them on demand.
+        null,
         API.post(token, "listCustomSpecFields", {}).catch(() => ({ fields: [], usage: [] })),
         // Drawing Templates phase 1: the Part type row needs the types; opened
         // from somewhere other than the BOM list they may not be loaded yet.
@@ -9175,7 +9184,7 @@
 
       const usedInParents = (usedIn && usedIn.parents) || [];
       // 0080: swap this part for another in every assembly that uses it. Offered
-      // in the header (always in view) and beside "Used in" on Relations.
+      // in the header's Actions menu.
       const openReplaceEverywhere = () => replaceEverywhereModal(
         { id: componentId, name: (nodeData && nodeData.name) || "this part", part_number: nodeData && nodeData.part_number },
         token,
@@ -9187,12 +9196,8 @@
       const usedInSection = el("div", { style: "margin-top:1rem" }, [
         el("div", { style: "display:flex;align-items:center;gap:0.5rem" }, [
           el("h4", { style: "margin:0" }, "Used in"),
-          // 0080: swap this part for another in every assembly that uses it.
-          role === "rushroom" && usedInParents.length ? el("button", {
-            class: "btn btn-xs", type: "button", title: "Put another part in its place, in the assemblies you choose",
-            onclick: openReplaceEverywhere,
-          }, "Replace everywhere…") : null,
-        ].filter(Boolean)),
+          // 0080: Replace everywhere… is in the header's Actions menu (2026-12-07).
+        ]),
         usedInParents.length
           ? el("div", { class: "table-wrap" }, el("table", { style: "font-size:0.875rem" }, [
               el("thead", {}, el("tr", {}, ["Assembly", "Part #", "Qty", "Ref"].map((h) => el("th", {}, h)))),
@@ -9529,6 +9534,7 @@
       let propSaveBtn = null;
       let propSaveErr = null;
       let wrapInPreparedBtn = null;
+      let drawingTemplateRow = null;
       if (role === "rushroom") {
         const nameInp   = el("input", { class: "up-text", type: "text", value: nodeData?.name || "", style: "width:100%;font-size:0.8125rem" });
         const pnInp     = el("input", { class: "up-text", type: "text", value: nodeData?.part_number || "", readonly: "readonly", title: "The part number identifies this part everywhere and cannot change", style: "width:100%;font-size:0.8125rem;font-family:monospace;opacity:0.7;cursor:default" });
@@ -9624,12 +9630,31 @@
         const ptInitial = nodeData?.part_type_id || "";
         const ptSel = partTypeSelect(ptInitial);
         ptSel.style.cssText = catSel.style.cssText;
-        // Sent only after someone changed the select, never from a value compare.
-        let ptTouched = false;
-        ptSel.addEventListener("change", () => { ptTouched = true; });
 
+        // What the card showed when it opened: Save stays off until something
+        // differs, and only the calls whose fields differ are sent.
+        const propSnapshot = () => ({
+          name: nameInp.value.trim(), oem: oemInp.value.trim(), desc: descInp.value.trim(),
+          type: typeSel.value, mob: mobSel.value, cat: catSel.value || "",
+          status: statusSel.value, repl: replNoteArea.value.trim(), flag: flagReasonArea.value.trim(),
+        });
+        const propInitial = propSnapshot();
         propSaveErr = el("span", { style: "font-size:0.75rem;color:#e05454;flex:1" }, "");
-        propSaveBtn = el("button", { class: "btn btn-sm btn-primary", type: "button", style: "white-space:nowrap" }, "Save");
+        propSaveBtn = el("button", { class: "btn btn-sm btn-primary", type: "button", style: "white-space:nowrap", disabled: "disabled", title: "Nothing changed yet" }, "Save");
+        const syncPropDirty = () => {
+          const now = propSnapshot();
+          const dirty = Object.keys(now).some((k) => now[k] !== propInitial[k]);
+          propSaveBtn.disabled = !dirty;
+          propSaveBtn.title = dirty ? "" : "Nothing changed yet";
+        };
+        showOverviewSave = (on) => {
+          propSaveBtn.style.display = on ? "" : "none";
+          propSaveErr.style.display = on ? "" : "none";
+        };
+        for (const f of [nameInp, oemInp, descInp, typeSel, mobSel, catSel, statusSel, replNoteArea, flagReasonArea]) {
+          f.addEventListener("input", syncPropDirty);
+          f.addEventListener("change", syncPropDirty);
+        }
         propSaveBtn.onclick = async () => {
           const newName = nameInp.value.trim();
           if (!newName) { propSaveErr.textContent = "Name cannot be empty."; return; }
@@ -9641,18 +9666,20 @@
           // The name as it was, for the assemblies above that carry it (docs/BOM_CONSISTENCY.md).
           const oldName = (nodeData && nodeData.name) || "";
           try {
-            const ptChanged = ptTouched && ptSel.value !== ptInitial;
-            // Under drBusy: the bar beside Save while the five calls run. A
-            // refused part type turns the bar red (run returns false), the
-            // results stay in `saved`.
+            // Under drBusy: the bar beside Save while the calls run.
             let saved = null;
+            // Only what changed is sent (2026-12-07): every Save used to write all
+            // four, unchanged fields included. Each call is skipped when its
+            // fields are as they were when the card opened.
+            const now = propSnapshot();
+            const changed = (...keys) => keys.some((k) => now[k] !== propInitial[k]);
             await drBusy(propSaveBtn, async () => {
               saved = await Promise.all([
-              API.post(token, "setComponentCategory", {
+              !changed("cat") ? null : API.post(token, "setComponentCategory", {
                 component_id: componentId,
                 category_id: catSel.value || null,
               }),
-              API.post(token, "updateComponent", {
+              !changed("name", "oem", "desc", "type", "mob") ? null : API.post(token, "updateComponent", {
                 component_id: componentId,
                 name: newName,
                 oem_number: oemInp.value.trim() || null,
@@ -9661,33 +9688,19 @@
                 // Only what someone actually chose — "— not set —" sends nothing.
                 make_or_buy: sourcingFor(typeSel.value, mobSel.value) || undefined,
               }),
-              API.post(token, "upsertComponentMetadata", {
+              !changed("oem") ? null : API.post(token, "upsertComponentMetadata", {
                 component_id: componentId,
                 manufacturer_part_number: oemInp.value.trim() || null,
               }),
-              API.post(token, "setComponentStatus", {
+              !changed("status", "repl", "flag") ? null : API.post(token, "setComponentStatus", {
                 component_id: componentId,
                 lifecycle_status: statusSel.value,
                 replacement_note: statusSel.value === "replaced" ? replNoteArea.value.trim() || null : null,
                 flag_reason:      statusSel.value === "flagged"  ? flagReasonArea.value.trim() || null : null,
               }),
-              ptChanged
-                ? API.post(token, "setComponentPartType", { component_id: componentId, part_type_id: ptSel.value || null })
-                : null,
               ]);
-              const r = saved[4];
-              return r && Array.isArray(r.refused) && r.refused.length ? false : saved;
+              return saved;
             });
-            const ptRes = saved ? saved[4] : null;
-            const ptRefused = ptRes && Array.isArray(ptRes.refused) && ptRes.refused[0];
-            if (ptRefused) {
-              ptSel.value = ptInitial; ptTouched = false;
-              propSaveErr.textContent = ptRefused.reason || "Part type not changed";
-              propSaveBtn.disabled = false; propSaveBtn.textContent = "Save";
-              try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
-              return;
-            }
-            if (ptChanged && nodeData) nodeData.part_type_id = ptSel.value || null;
             propSaveBtn.textContent = "Saved ✓";
             if (nodeData) nodeData.name = newName;
             // Every field in this card shows on the list row, and category also
@@ -9708,7 +9721,32 @@
         const lbl = (text) => el("span", { style: "font-size:0.75rem;font-weight:600;color:var(--muted,#8b93a1);display:block;margin-bottom:3px;text-transform:uppercase;letter-spacing:0.04em" }, text);
         const statusColWrapper = el("div", {}, [lbl("Lifecycle status"), statusSel, replNoteArea, flagReasonArea, lifecycleImpact]);
         const categoryColWrapper = el("div", {}, [lbl("Category"), catSel]);
-        const partTypeColWrapper = el("div", {}, [lbl("Part type"), ptSel]);
+        // The part type picks the drawing rules (Drawing Templates) and nothing
+        // else, so it sits on Files beside the drawings, as "Drawing template",
+        // with its own Save (2026-12-07; it read as a second Category here).
+        const ptSave = el("button", { class: "btn btn-xs btn-primary", type: "button", disabled: "disabled" }, "Save");
+        const ptErr = el("span", { style: "font-size:0.75rem;color:#e05454" }, "");
+        ptSel.addEventListener("change", () => { ptSave.disabled = ptSel.value === (nodeData?.part_type_id || ""); ptErr.textContent = ""; });
+        ptSave.onclick = async () => {
+          const before = nodeData?.part_type_id || "";
+          let res = null;
+          await drBusy(ptSave, async () => {
+            res = await API.post(token, "setComponentPartType", { component_id: componentId, part_type_id: ptSel.value || null });
+            return res && Array.isArray(res.refused) && res.refused.length ? false : res;
+          }).catch((ex) => { ptErr.textContent = ex.message; });
+          const refused = res && Array.isArray(res.refused) && res.refused[0];
+          if (refused) { ptSel.value = before; ptErr.textContent = refused.reason || "Part type not changed"; }
+          else if (res) { if (nodeData) nodeData.part_type_id = ptSel.value || null; ptErr.textContent = ""; }
+          ptSave.disabled = ptSel.value === (nodeData?.part_type_id || "");
+          try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
+        };
+        drawingTemplateRow = el("div", { style: "margin-bottom:1rem;padding:0.6rem 0.75rem;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, [
+          lbl("Drawing template (part type)"),
+          el("div", { style: "display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap" }, [
+            el("div", { style: "flex:1;min-width:12rem;max-width:22rem" }, [ptSel]), ptSave, ptErr,
+          ]),
+          el("div", { class: "muted", style: "font-size:0.75rem;margin-top:0.3rem" }, "Which drawing rules this part's drawings follow."),
+        ]);
 
         // PROP-067: the Parts tab has no +child (PROP-062), so wrapping a bought
         // part from where it lives starts here.
@@ -9732,7 +9770,6 @@
             statusColWrapper,
             categoryColWrapper,
             el("div", {}, [lbl("Sourcing"), mobSel]),
-            partTypeColWrapper,
             el("div", { style: "grid-column:1/3" }, [lbl("Description"), descInp]),
           ]),
         ]);
@@ -9858,7 +9895,6 @@
 
       // ---- Product Families section ----------------------------------------
       const compFamilies = (compFamiliesR && compFamiliesR.families) || [];
-      const allFamilies  = (allFamiliesR  && allFamiliesR.families)  || [];
       const memberFamIds = new Set(compFamilies.map((f) => f.id));
 
       const refreshFamilySection = () => openComponentDetail(componentId, token, panel, nodeData, role);
@@ -9886,10 +9922,17 @@
           : [el("span", { style: "font-size:0.8125rem;color:var(--muted,#8b93a1)" }, "Not assigned to any product family")]
       );
 
+      // Loaded when someone asks to assign, not on every open (2026-12-07).
       let familyPickerEl = null;
       if (role === "rushroom") {
-        const available = allFamilies.filter((f) => !memberFamIds.has(f.id));
-        if (available.length) {
+        familyPickerEl = el("button", { class: "btn btn-xs", type: "button", onclick: async () => {
+          familyPickerEl.disabled = true; familyPickerEl.textContent = "Loading…";
+          let available = [];
+          try {
+            const r = await API.post(token, "listProductFamilies", {});
+            available = ((r && r.families) || []).filter((f) => !memberFamIds.has(f.id));
+          } catch (ex) { familyPickerEl.textContent = `Couldn't load: ${ex.message}`; return; }
+          if (!available.length) { familyPickerEl.replaceWith(el("span", { class: "muted", style: "font-size:0.75rem" }, "No other product families")); return; }
           const sel = el("select", { class: "up-text", style: "font-size:0.8125rem;max-width:220px" }, [
             el("option", { value: "" }, "+ Assign to family…"),
             ...available.map((f) => el("option", { value: f.id }, f.name)),
@@ -9900,8 +9943,8 @@
             try { await API.post(token, "addFamilyMember", { family_id: sel.value, component_id: componentId }); refreshFamilySection(); }
             catch (ex) { alert(ex.message); sel.disabled = false; sel.value = ""; }
           };
-          familyPickerEl = sel;
-        }
+          familyPickerEl.replaceWith(sel);
+        } }, "+ Assign to family…");
       }
 
       const productFamiliesSection = el("div", { style: "margin-top:1rem" }, [
@@ -9964,16 +10007,6 @@
             metaRow("Color / finish",    metaFld(meta.color_specification)),
             metaRow("Flame retardant",   metaFld(meta.flame_retardant_class)),
             ...catalogueRows("material"),
-          ),
-          el("strong", { style: "font-size:0.875rem;display:block;margin-bottom:0.6rem" }, "Procurement"),
-          metaGrid(
-            metaRow("Manufacturer",          metaFld(meta.manufacturer_name)),
-            metaRow("OEM number",            metaFld(meta.manufacturer_part_number)),
-            metaRow("Supplier",              metaFld(meta.preferred_supplier_name && !meta.preferred_supplier_id ? `${meta.preferred_supplier_name} (not in the supplier register)` : meta.preferred_supplier_name)),
-            metaRow("Supplier part no.",     metaFld(meta.supplier_part_number)),
-            metaRow("Lead time",             meta.lead_time_days != null ? meta.lead_time_days + " days" : "—"),
-            metaRow("MOQ",                   meta.moq != null ? String(meta.moq) : "—"),
-            ...catalogueRows("procurement"),
           ),
           ...customSpecsBlock(),
         );
@@ -10109,13 +10142,6 @@
         const st  = metaInp(meta.surface_treatment,      "e.g. anodized class II natural");
         const cs  = metaInp(meta.color_specification,    "e.g. RAL 9003 signal white");
         const fr  = metaInp(meta.flame_retardant_class,  "e.g. V-0");
-        const mfr = metaInp(meta.manufacturer_name,        "Manufacturer name");
-        const mfp = metaInp(meta.manufacturer_part_number, "OEM number");
-        // Picked from the supplier register (0076), never typed.
-        const ps  = window.PortalSupplierPicker.create({ token, supplierId: meta.preferred_supplier_id || null, supplierName: meta.preferred_supplier_name || "", label: "Supplier" });
-        const spn = metaInp(meta.supplier_part_number,     "Supplier's order number");
-        const ltd = metaInp(meta.lead_time_days,           "calendar days",             "number");
-        const moqI= metaInp(meta.moq,                     "units",                     "number");
         // Catalogue fields (PROP-040/041) and loose custom specs were editable
         // only by clicking their value in the read view, so pressing Edit showed
         // a form that silently omitted them. Everything the read view shows is
@@ -10170,13 +10196,6 @@
           surface_treatment:          st.value.trim()  || null,
           color_specification:        cs.value.trim()  || null,
           flame_retardant_class:      fr.value.trim()  || null,
-          manufacturer_name:          mfr.value.trim() || null,
-          manufacturer_part_number:   mfp.value.trim() || null,
-          preferred_supplier_id:      ps.value().supplier_id,
-          preferred_supplier_name:    ps.value().supplier_name,
-          supplier_part_number:       spn.value.trim() || null,
-          lead_time_days:             ltd.value !== "" ? parseInt(ltd.value)  : null,
-          moq:                        moqI.value !== "" ? parseInt(moqI.value): null,
         }, saveBtn, errEl, () => openComponentDetail(componentId, token, panel, nodeData, role));
         specsContainer.replaceChildren(
           el("strong", { style: "font-size:0.875rem;display:block;margin-bottom:0.5rem" }, "Physical"),
@@ -10191,14 +10210,9 @@
             metaFldRow("Color / finish", cs), metaFldRow("Flame retardant class", fr),
             ...csRowsFor("material"),
           ]),
-          el("strong", { style: "font-size:0.875rem;display:block;margin-bottom:0.5rem" }, "Procurement"),
-          el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-bottom:0.75rem" }, [
-            metaFldRow("Manufacturer", mfr), metaFldRow("OEM number", mfp),
-            metaFldRow("Supplier", ps.el), metaFldRow("Supplier part no.", spn),
-            metaFldRow("Lead time (days)", ltd), metaFldRow("MOQ (units)", moqI),
-            ...csRowsFor("procurement"),
-            ...(looseRows.length ? [el("div", { style: "grid-column:1/3;font-size:0.8125rem;font-weight:700;color:var(--muted,#8b93a1);margin-top:0.4rem" }, "Custom specs — clear a value to remove it"), ...looseRows] : []),
-          ]),
+          ...(looseRows.length ? [el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-bottom:0.75rem" }, [
+            el("div", { style: "grid-column:1/3;font-size:0.8125rem;font-weight:700;color:var(--muted,#8b93a1);margin-top:0.4rem" }, "Custom specs — clear a value to remove it"), ...looseRows,
+          ])] : []),
           errEl,
         );
         setHeaderSave(saveBtn, renderSpecsRead);
@@ -10325,70 +10339,60 @@
       renderRegRead();
       const regulatorySection = el("div", {}, [regContainer]);
 
-      // --- Tab bar -----------------------------------------------------------
-      const relationsCount = ((usedIn && usedIn.parents) || []).length
-        + ((compFamiliesR && compFamiliesR.families) || []).length
-        + ((variantMembershipsR && variantMembershipsR.memberships) || []).length;
-      const TAB_DEFS = [
-        { id: "overview",    label: "Overview" },
-        { id: "relations",   label: `Relations${relationsCount ? ` (${relationsCount})` : ""}` },
-        { id: "specs",       label: "Specifications" },
-        { id: "quality",     label: "Quality" },
-        { id: "regulatory",  label: "Regulatory" },
-        { id: "materials",   label: "Materials" },
-        { id: "documents",   label: `Documents${(docs.documents || []).length ? ` (${(docs.documents || []).length})` : ""}` },
-        { id: "drawings",    label: `Drawings${partDrawings.length ? ` (${partDrawings.length})` : ""}` },
-        // Phase 1.2: CAD file registry — Rushroom only.
-        ...(role === "rushroom" ? [{ id: "cad", label: "CAD" }] : []),
-        // How it is built and worked on at the hub: pre-assembly and operations.
-        // Rushroom only, as the actions behind it are.
-        ...(role === "rushroom" ? [{ id: "manufacturing", label: "Manufacturing" }] : []),
-        { id: "images",      label: "Images" },
-        { id: "versions",    label: "Versions" },
-        { id: "changelog",   label: "Change Log" },
-        // PROP-072: planning cost — Rushroom only, built on first open.
-        ...(role === "rushroom" && window.PortalCost ? [{ id: "cost", label: "Cost" }] : []),
-      ];
-      const tabPanels = {};
-      const tabButtons = [];
-      let costMounted = false;
-      function activateDetailTab(id) {
-        if (id === "cost" && !costMounted && tabPanels.cost) {
-          costMounted = true;
-          // An assembly we build (or a Kit) is costed as the sum of its BOM;
-          // anything bought — a part, or an assembly bought complete — has a cost of its own.
-          const rollsUp = nodeData && (nodeData.type === "phantom_assembly"
-            || (nodeData.type === "sub_assembly" && nodeData.make_or_buy !== "purchased"));
-          if (rollsUp) {
-            window.PortalCost.mountAssembly(tabPanels.cost, { id: componentId, name: nodeData.name }, token, {
-              pickComponent: ({ title, excludeIds }, onPick) => pickComponentModal(token, {
-                title, excludeIds, hint: "What-if only — nothing in the BOM changes.", onPick,
-              }),
-            });
-          } else {
-            window.PortalCost.mountPartForm(tabPanels.cost, { id: componentId, name: nodeData?.name || "" }, token);
-          }
-        }
-        // An editor left open on another tab would otherwise keep its Save in
-        // the header, pointing at a section no longer on screen.
-        if (cancelActiveEdit) { const c = cancelActiveEdit; cancelActiveEdit = null; c(); }
-        for (const [k, p] of Object.entries(tabPanels)) p.style.display = k === id ? "" : "none";
-        for (const b of tabButtons) {
-          b.style.fontWeight   = b.dataset.tab === id ? "700" : "400";
-          b.style.borderBottom = b.dataset.tab === id ? "2px solid var(--accent,#2fa564)" : "2px solid transparent";
-        }
+      // Procurement (2026-12-07): moved out of Specifications into Cost & sourcing,
+      // beside the Cost and the hub's work. The OEM number lives on the Overview
+      // only. Catalogue fields of the procurement section stay click-to-edit.
+      const sourcingContainer = el("div", {});
+      function renderSourcingRead() {
+        clearHeaderSave();
+        const editBtn = role === "rushroom" ? el("button", { class: "btn btn-sm", type: "button", onclick: renderSourcingEdit }, "Edit") : null;
+        sourcingContainer.replaceChildren(
+          el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:0.6rem" },
+            [el("strong", { style: "font-size:0.875rem" }, "Procurement"), editBtn].filter(Boolean)),
+          metaGrid(
+            metaRow("Manufacturer",          metaFld(meta.manufacturer_name)),
+            metaRow("Supplier",              metaFld(meta.preferred_supplier_name && !meta.preferred_supplier_id ? `${meta.preferred_supplier_name} (not in the supplier register)` : meta.preferred_supplier_name)),
+            metaRow("Supplier part no.",     metaFld(meta.supplier_part_number)),
+            metaRow("Lead time",             meta.lead_time_days != null ? meta.lead_time_days + " days" : "—"),
+            metaRow("MOQ",                   meta.moq != null ? String(meta.moq) : "—"),
+            ...catalogueRows("procurement"),
+          ),
+        );
       }
-      const tabBar = el("div", { style: "display:flex;flex-wrap:wrap;gap:2px;margin-bottom:1rem;border-bottom:1px solid var(--border,#e2e8f0);flex-shrink:0" });
-      TAB_DEFS.forEach(({ id, label }) => {
-        const btn = el("button", {
-          class: "btn btn-sm", type: "button", "data-tab": id,
-          style: "font-size:0.75rem;padding:0.22rem 0.55rem;border-radius:4px 4px 0 0;margin-bottom:-1px;background:none;border:none;border-bottom:2px solid transparent;cursor:pointer",
-          onclick: () => activateDetailTab(id),
-        }, label);
-        tabButtons.push(btn);
-        tabBar.append(btn);
-      });
+      function renderSourcingEdit() {
+        const mfr = metaInp(meta.manufacturer_name,        "Manufacturer name");
+        // Picked from the supplier register (0076), never typed.
+        const ps  = window.PortalSupplierPicker.create({ token, supplierId: meta.preferred_supplier_id || null, supplierName: meta.preferred_supplier_name || "", label: "Supplier" });
+        const spn = metaInp(meta.supplier_part_number,     "Supplier's order number");
+        const ltd = metaInp(meta.lead_time_days,           "calendar days",             "number");
+        const moqI= metaInp(meta.moq,                     "units",                     "number");
+        const errEl  = el("span", { style: "font-size:0.75rem;color:#e05454;display:block;min-height:1.1em" }, "");
+        const saveBtn= el("button", { class: "btn btn-sm btn-primary", type: "button" }, "Save");
+        saveBtn.onclick = () => saveMeta({
+          manufacturer_name:          mfr.value.trim() || null,
+          preferred_supplier_id:      ps.value().supplier_id,
+          preferred_supplier_name:    ps.value().supplier_name,
+          supplier_part_number:       spn.value.trim() || null,
+          lead_time_days:             ltd.value !== "" ? parseInt(ltd.value)  : null,
+          moq:                        moqI.value !== "" ? parseInt(moqI.value): null,
+        }, saveBtn, errEl, () => { nextDetailTab = "sourcing"; openComponentDetail(componentId, token, panel, nodeData, role); });
+        sourcingContainer.replaceChildren(
+          el("strong", { style: "font-size:0.875rem;display:block;margin-bottom:0.5rem" }, "Procurement"),
+          el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-bottom:0.75rem" }, [
+            metaFldRow("Manufacturer", mfr),
+            metaFldRow("Supplier", ps.el), metaFldRow("Supplier part no.", spn),
+            metaFldRow("Lead time (days)", ltd), metaFldRow("MOQ (units)", moqI),
+          ]),
+          errEl,
+        );
+        setHeaderSave(saveBtn, renderSourcingRead);
+      }
+      renderSourcingRead();
 
+      // --- The card's layout (2026-12-07, docs/COMPONENT_CARD.md) ----------------
+      // Seven tabs instead of fourteen: Overview (what it is, what it holds, where
+      // it goes), Files, Specifications, Quality, Regulatory, Cost & sourcing,
+      // History. Old tab ids still open the tab that now holds them.
       // Stale-source callout for materialised stocked variants (PROP-033)
       let sourceCallout = null;
       if (nodeData?.source_family_id) {
@@ -10408,21 +10412,34 @@
       // The part's attributes, families and stocked variants from the register
       // (0085). The old PROP-035 Variant groups card is gone (Matte 2026-12-07);
       // the Variants page under Product BOM shows the whole model.
+      // The first paint uses what the card loaded on open; only a save reloads
+      // (it was fetched twice on every open until 2026-12-07).
+      let variantsFirstPaint = true;
       async function renderVariantGroups() {
         let memberships = variantMemberships, self = variantMembershipsR?.component || null, register = variantMembershipsR?.register || [];
-        try {
+        if (!variantsFirstPaint) try {
           const fresh = await API.post(token, "listComponentVariants", { component_id: componentId });
           memberships = fresh.memberships || [];
           self = fresh.component || self;
           register = fresh.register || register;
         } catch { /* use stale */ }
+        variantsFirstPaint = false;
         const chipRow = (attrs) => el("span", { style: "display:inline-flex;flex-wrap:wrap;gap:0.25rem" },
           Object.entries(attrs || {}).map(([k, v]) => el("span", { class: "var-chip", title: k }, `${k.replace(/_/g, " ")}: ${v}`)));
         const rows = [];
-        rows.push(el("div", { style: "margin-bottom:0.5rem;font-size:0.8125rem" }, [
-          el("span", { style: "font-weight:600;margin-right:0.4rem" }, "Attributes"),
-          self && Object.keys(self.attributes || {}).length ? chipRow(self.attributes) : el("span", { class: "muted" }, "none"),
-        ]));
+        const hasAttrs = !!(self && Object.keys(self.attributes || {}).length);
+        // One line: the attributes (or "none") and Edit beside them (2026-12-07;
+        // an empty block took the top of the card to say "none").
+        rows.push(el("div", { style: "margin-bottom:0.4rem;font-size:0.8125rem;display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap" }, [
+          el("span", { style: "font-weight:600" }, "Variants"),
+          hasAttrs ? chipRow(self.attributes) : el("span", { class: "muted" }, "no attributes"),
+          register.length ? el("button", { class: "btn btn-xs", type: "button", onclick: () => {
+            const pick = attributeSelects(register, self?.attributes || {});
+            variantChangeDialog(token, { title: "Attributes", form: pick.box, onSaved: renderVariantGroups,
+              intro: "Values come from the register. A part in a family keeps every attribute the family varies by.",
+              change: () => ({ kind: "part_attributes", component_id: componentId, attributes: pick.read() }) });
+          } }, hasAttrs ? "Edit" : "Add attributes") : null,
+        ].filter(Boolean)));
         if (self?.variant_of) rows.push(el("div", { style: "margin-bottom:0.5rem;font-size:0.8125rem" }, [
           el("span", { style: "font-weight:600;margin-right:0.4rem" }, "Stocked variant of"),
           el("button", { type: "button", style: "background:none;border:none;padding:0;color:#2fa564;cursor:pointer;font-weight:600;text-decoration:underline;font-size:0.8125rem",
@@ -10446,13 +10463,6 @@
             })),
           ]));
         }
-        if (!memberships.length) rows.push(el("div", { class: "muted", style: "font-size:0.8125rem" }, "Not in a family."));
-        if (register.length) rows.push(el("div", { style: "margin:0.25rem 0" }, actionBtn("Edit attributes", "edit", { onClick: () => {
-          const pick = attributeSelects(register, self?.attributes || {});
-          variantChangeDialog(token, { title: "Attributes", form: pick.box, onSaved: renderVariantGroups,
-            intro: "Values come from the register. A part in a family keeps every attribute the family varies by.",
-            change: () => ({ kind: "part_attributes", component_id: componentId, attributes: pick.read() }) });
-        } })));
         if (self?.is_generic) {
           const vs = (self.variants || []).filter((v) => !["inactive", "replaced"].includes(v.lifecycle_status));
           rows.push(el("div", { style: "margin:0.5rem 0;font-size:0.8125rem" }, [
@@ -10464,52 +10474,235 @@
             chipRow(v.attributes),
           ]))));
         }
-        if (role === "rushroom") rows.push(el("div", { style: "margin:0.25rem 0;display:flex;gap:0.4rem;flex-wrap:wrap" }, [
-          ["sub_assembly", "phantom_assembly"].includes(nodeData?.type) ? actionBtn("Link a family", "link", { onClick: () => familyLinkDialog(token, { parent: { id: componentId, name: nodeData?.name || "" }, onSaved: renderVariantGroups }) }) : null,
-          self?.is_generic ? actionBtn("Make variants", "layers", { onClick: () => makeVariantsDialog(token, { generic: { id: componentId, name: nodeData?.name || "" }, onSaved: renderVariantGroups }) }) : null,
-        ].filter(Boolean)));
-        rows.push(el("div", { class: "muted", style: "font-size:0.75rem" }, "Families and coverage: Product BOM → Variants."));
+        // Link a family and Make variants are in the header's Actions menu.
+        if (memberships.length || self?.is_generic || self?.variant_of) rows.push(el("div", { class: "muted", style: "font-size:0.75rem" }, "Families and coverage: Product BOM → Variants."));
         variantGroupContainer.replaceChildren(...rows);
+        variantSelf = self;
       }
+      let variantSelf = variantMembershipsR?.component || null;
       renderVariantGroups();
-      const variantGroupSection = el("div", { style: "margin-bottom:0.5rem" }, [
-        el("label", { style: "font-size:0.8125rem;font-weight:600;color:var(--muted,#8b93a1);display:block;margin-bottom:0.25rem" }, "Variants"),
-        variantGroupContainer,
+      const variantGroupSection = el("div", { style: "margin-bottom:1rem" }, [variantGroupContainer]);
+
+
+      // --- Overview: Contents (assemblies) ---------------------------------------
+      // What the assembly holds, one level down, family links included. Loaded
+      // after the card is drawn; the BOM editor stays the place to change it.
+      const isAssemblyLike = ["sub_assembly", "phantom_assembly", "finished_good"].includes(nodeData?.type);
+      let contentsSection = null;
+      if (isAssemblyLike && role === "rushroom") {
+        const box = el("div", {}, [el("div", { class: "muted", style: "font-size:0.8125rem" }, "Loading…")]);
+        contentsSection = el("div", { style: "margin-bottom:1rem" }, [
+          el("h4", { style: "margin:0 0 0.4rem" }, "Contents"),
+          box,
+        ]);
+        API.post(token, "getBom", { root_component_id: componentId, max_depth: 1 }).then((r) => {
+          const nodes = new Map(((r && r.nodes) || []).map((n) => [n.id, n]));
+          const kids = ((r && r.edges) || []).filter((e) => e.parent_id === componentId && !e.is_reference)
+            .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+          if (!kids.length) { box.replaceChildren(el("div", { class: "muted", style: "font-size:0.8125rem" }, "Nothing in it yet.")); return; }
+          box.replaceChildren(el("div", { class: "table-wrap" }, el("table", { style: "font-size:0.8125rem" }, [
+            el("thead", {}, el("tr", {}, ["Part", "Part #", "Qty", "Stage"].map((h) => el("th", {}, h)))),
+            el("tbody", {}, kids.map((e) => {
+              const n = nodes.get(e.child_id) || {};
+              const fam = n.type === "variant_family";
+              const picks = fam && e.slot_sources ? slotSourceWords(e.slot_sources) : "";
+              return el("tr", {}, [
+                el("td", {}, fam
+                  ? [el("span", { style: "font-weight:600" }, n.name || "Family"), el("span", { class: "muted", style: "margin-left:0.4rem;font-size:0.75rem" }, `family, picked by ${picks || (n.attributes || []).join(", ")}`)]
+                  : el("button", { type: "button", style: "background:none;border:none;padding:0;color:#2fa564;cursor:pointer;text-decoration:underline;font-size:0.8125rem;text-align:left",
+                      onclick: () => openComponentDetail(n.id, token, panel, n, role) }, n.name || "—")),
+                el("td", { style: "font-family:monospace;font-size:0.75rem;color:var(--muted,#8b93a1)" }, n.part_number || "—"),
+                el("td", {}, `×${e.quantity}`),
+                el("td", { class: "muted" }, e.fitting_stage || "—"),
+              ]);
+            })),
+          ])));
+        }).catch((ex) => { box.replaceChildren(el("div", { style: "font-size:0.8125rem;color:#e05454" }, `Couldn't load: ${ex.message}`)); });
+      }
+
+      // --- Overview: Where it goes ------------------------------------------------
+      // The assemblies that use it, the storefront keys that reach it through any
+      // number of them, and the open orders that hold it (Matte 2026-12-02: the
+      // impact is understood end to end). Keys and orders load after the card.
+      let reachSection = null;
+      if (role === "rushroom") {
+        const reachBox = el("div", {}, [el("div", { class: "muted", style: "font-size:0.8125rem" }, "Checking storefront keys and open orders…")]);
+        reachSection = el("div", { style: "margin-top:1rem" }, [
+          el("h4", { style: "margin:0 0 0.4rem" }, "Storefront keys and open orders"),
+          reachBox,
+        ]);
+        loadBomImpact(token, componentId).then((imp) => {
+          const core = window.PortalBomImpact;
+          const muted = "var(--muted,#8b93a1)";
+          const keys = imp.keys || [];
+          const keyRows = keys.map((k) => el("div", { style: "padding:0.25rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem" }, [
+            el("span", { style: "font-family:monospace;font-size:0.75rem" }, `${k.source_type}: ${k.source_key}`),
+            k.match === "base" ? el("span", { style: `font-size:0.6875rem;color:${muted};margin-left:0.4rem` }, "(all colours)") : null,
+            el("div", { style: `font-size:0.75rem;color:${muted}` }, k.direct ? "Points straight at it" : (k.chain || []).map((c) => c.name).join(" → ")),
+          ].filter(Boolean)));
+          const o = imp.orders || {};
+          let orderBlock;
+          if (o.status === "ok" && core) {
+            const ancestors = new Map((imp.ancestors || []).map((a) => [a.id, { via: new Set(a.via_edge_ids), depth: a.depth }]));
+            const lines = core.ordersTouched(o.lines, componentId, ancestors, { kind: "inactive" });
+            const numbers = [...new Set(lines.map((l) => l.order_number))];
+            orderBlock = [
+              el("div", { style: "font-size:0.8125rem;font-weight:600;margin-top:0.6rem" }, lines.length
+                ? `Open orders: ${lines.length} line${lines.length === 1 ? "" : "s"} in ${numbers.length} order${numbers.length === 1 ? "" : "s"} hold it`
+                : `Open orders: none of ${o.open_lines} open line${o.open_lines === 1 ? "" : "s"} hold it`),
+              lines.length ? el("div", { style: "max-height:20vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px;margin-top:0.25rem" },
+                lines.map((l) => el("div", { style: "padding:0.25rem 0.5rem;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.8125rem;display:flex;gap:0.5rem;flex-wrap:wrap" }, [
+                  l.order_url ? el("a", { href: l.order_url, target: "_blank", rel: "noopener", style: "font-weight:600" }, l.order_number) : el("strong", {}, l.order_number),
+                  el("span", { style: `color:${muted};font-size:0.75rem` }, String(l.order_stage || "").replace(/_/g, " ")),
+                ]))) : null,
+            ];
+          } else {
+            orderBlock = [el("div", { style: `font-size:0.8125rem;margin-top:0.6rem;color:${muted}` },
+              o.status === "not_connected" ? "Open orders: not checked, Order Operations is not connected yet." : `Open orders: could not be checked (${o.error || "no answer"}).`)];
+          }
+          reachBox.replaceChildren(...[
+            el("div", { style: "font-size:0.8125rem;font-weight:600" }, keys.length ? `${keys.length} storefront key${keys.length === 1 ? "" : "s"} reach it` : "No storefront key reaches it"),
+            keys.length ? el("div", { style: "max-height:30vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px;margin-top:0.25rem" }, keyRows) : null,
+            ...orderBlock,
+          ].filter(Boolean));
+        }).catch((ex) => { reachBox.replaceChildren(el("div", { style: "font-size:0.8125rem;color:#e05454" }, `Couldn't check: ${ex.message}`)); });
+      }
+
+      // The PROP-015 Dynamic BOM families: no family exists since the Variants model,
+      // so the block is folded away unless this part is in one. Its picker loads the
+      // families only when asked.
+      const compFamCount = ((compFamiliesR && compFamiliesR.families) || []).length;
+      const oldFamiliesBlock = el("details", { style: "margin-top:1rem", ...(compFamCount ? { open: "open" } : {}) }, [
+        el("summary", { style: "cursor:pointer;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, `Dynamic BOM families (${compFamCount})`),
+        productFamiliesSection,
       ]);
+
+      // --- Tabs ------------------------------------------------------------------
+      const cnt = (n) => (n ? ` (${n})` : "");
+      const docCount = (docs.documents || []).length;
+      const imgCount = ((imgData && imgData.images) || []).length;
+      const cadCount = cadR && cadR.cad_model ? 1 : 0;
+      const filesCount = docCount + partDrawings.length + imgCount + cadCount;
+      const matCount = (mats.materials || []).length;
+      const TAB_DEFS = [
+        { id: "overview",    label: "Overview" },
+        { id: "files",       label: `Files${cnt(filesCount)}` },
+        { id: "specs",       label: "Specifications" },
+        { id: "quality",     label: "Quality" },
+        { id: "regulatory",  label: `Regulatory${cnt(matCount)}` },
+        // PROP-072 cost and the hub's work are Rushroom only; procurement shows to all.
+        { id: "sourcing",    label: role === "rushroom" ? "Cost & sourcing" : "Sourcing" },
+        { id: "history",     label: "History" },
+      ];
+      // Links and callers that name a tab of the old card land on the one holding it now.
+      const TAB_MOVED = {
+        relations: "overview", documents: "files", drawings: "files", cad: "files", images: "files",
+        materials: "regulatory", cost: "sourcing", manufacturing: "sourcing", versions: "history", changelog: "history",
+      };
+      const tabPanels = {};
+      const tabButtons = [];
+      let costMounted = false;
+      const costHost = role === "rushroom" && window.PortalCost ? el("div", { style: "margin-top:1.25rem" }) : null;
+      function activateDetailTab(id) {
+        id = TAB_MOVED[id] || id;
+        if (!tabPanels[id]) id = "overview";
+        if (id === "sourcing" && costHost && !costMounted) {
+          costMounted = true;
+          // An assembly we build (or a Kit) is costed as the sum of its BOM;
+          // anything bought — a part, or an assembly bought complete — has a cost of its own.
+          const rollsUp = nodeData && (nodeData.type === "phantom_assembly"
+            || (nodeData.type === "sub_assembly" && nodeData.make_or_buy !== "purchased"));
+          if (rollsUp) {
+            window.PortalCost.mountAssembly(costHost, { id: componentId, name: nodeData.name }, token, {
+              pickComponent: ({ title, excludeIds }, onPick) => pickComponentModal(token, {
+                title, excludeIds, hint: "What-if only — nothing in the BOM changes.", onPick,
+              }),
+            });
+          } else {
+            window.PortalCost.mountPartForm(costHost, { id: componentId, name: nodeData?.name || "" }, token);
+          }
+        }
+        // An editor left open on another tab would otherwise keep its Save in
+        // the header, pointing at a section no longer on screen.
+        if (cancelActiveEdit) { const c = cancelActiveEdit; cancelActiveEdit = null; c(); }
+        currentDetailTab = id;
+        showOverviewSave(id === "overview" && !cancelActiveEdit);
+        for (const [k, p] of Object.entries(tabPanels)) p.style.display = k === id ? "" : "none";
+        for (const b of tabButtons) {
+          b.style.fontWeight   = b.dataset.tab === id ? "700" : "400";
+          b.style.borderBottom = b.dataset.tab === id ? "2px solid var(--accent,#2fa564)" : "2px solid transparent";
+        }
+      }
+      const tabBar = el("div", { style: "display:flex;flex-wrap:wrap;gap:2px;margin-bottom:1rem;border-bottom:1px solid var(--border,#e2e8f0);flex-shrink:0" });
+      TAB_DEFS.forEach(({ id, label }) => {
+        const btn = el("button", {
+          class: "btn btn-sm", type: "button", "data-tab": id,
+          style: "font-size:0.75rem;padding:0.22rem 0.55rem;border-radius:4px 4px 0 0;margin-bottom:-1px;background:none;border:none;border-bottom:2px solid transparent;cursor:pointer",
+          onclick: () => activateDetailTab(id),
+        }, label);
+        tabButtons.push(btn);
+        tabBar.append(btn);
+      });
 
       tabPanels["overview"]   = el("div", { style: "display:none" }, [
         ...(sourceCallout      ? [sourceCallout]      : []),
-        variantGroupSection,
+        ...(configSection      ? [configSection]      : []),
         ...(propertiesSection  ? [propertiesSection]  : []),
-        ...(plannerKeysSection ? [plannerKeysSection] : []),
-      ]);
-      tabPanels["relations"]  = el("div", { style: "display:none" }, [
-        ...(configSection     ? [configSection]     : []),
-        productFamiliesSection,
+        variantGroupSection,
+        ...(contentsSection    ? [contentsSection]    : []),
         usedInSection,
+        ...(plannerKeysSection ? [plannerKeysSection] : []),
+        ...(reachSection       ? [reachSection]       : []),
+        oldFamiliesBlock,
+      ]);
+      tabPanels["files"]      = el("div", { style: "display:none" }, [
+        ...(drawingTemplateRow ? [drawingTemplateRow] : []),
+        drawingsSection,
+        ...(cadSection ? [el("div", { style: "margin-top:1.25rem" }, [el("h4", { style: "margin:0 0 0.4rem" }, "CAD"), cadSection])] : []),
+        docsSection,
+        el("div", { style: "margin-top:1.25rem" }, [el("h4", { style: "margin:0" }, "Images"), imagesSection]),
       ]);
       tabPanels["specs"]      = el("div", { style: "display:none" }, [specsSection]);
       tabPanels["quality"]    = el("div", { style: "display:none" }, [qualSection]);
-      tabPanels["regulatory"] = el("div", { style: "display:none" }, [regulatorySection]);
-      tabPanels["materials"]  = el("div", { style: "display:none" }, [matsSection]);
-      tabPanels["documents"]  = el("div", { style: "display:none" }, [docsSection]);
-      tabPanels["drawings"]   = el("div", { style: "display:none" }, [drawingsSection]);
-      if (cadSection) tabPanels["cad"] = el("div", { style: "display:none" }, [cadSection]);
-      if (TAB_DEFS.some((t) => t.id === "manufacturing")) {
-        tabPanels["manufacturing"] = el("div", { style: "display:none" }, [
-          el("div", { style: "padding:0.9rem;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, [
-            el("p", { style: "margin:0;font-size:0.8125rem;color:var(--muted,#8b93a1)" },
-              "How this is made and worked on at the hub. Order Operations reads it: pre-assemblies are built ahead of orders. The side panel work for each customer order is set in Order Operations."),
-            preAssemblyRow(componentId, token),
-            operationsRow(componentId, token),
-          ]),
-        ]);
-      }
-      tabPanels["images"]     = el("div", { style: "display:none;padding-top:0.5rem" }, [imagesSection]);
-      tabPanels["versions"]   = el("div", { style: "display:none" }, [versionsSection]);
-      tabPanels["changelog"]  = el("div", { style: "display:none" }, [changelogSection]);
-      if (TAB_DEFS.some((t) => t.id === "cost")) tabPanels["cost"] = el("div", { style: "display:none;padding-top:0.25rem" });
-      activateDetailTab(openOn && tabPanels[openOn] ? openOn : "overview");
+      tabPanels["regulatory"] = el("div", { style: "display:none" }, [regulatorySection, matsSection]);
+      tabPanels["sourcing"]   = el("div", { style: "display:none" }, [
+        sourcingContainer,
+        ...(costHost ? [costHost] : []),
+        ...(role === "rushroom" ? [el("div", { style: "margin-top:1.25rem;padding:0.9rem;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, [
+          el("h4", { style: "margin:0 0 0.3rem" }, "Manufacturing"),
+          el("p", { style: "margin:0;font-size:0.8125rem;color:var(--muted,#8b93a1)" },
+            "How this is made and worked on at the hub. Order Operations reads it: pre-assemblies are built ahead of orders. The side panel work for each customer order is set in Order Operations."),
+          preAssemblyRow(componentId, token),
+          operationsRow(componentId, token),
+        ])] : []),
+      ]);
+      tabPanels["history"]    = el("div", { style: "display:none" }, [changelogSection, versionsSection]);
+      activateDetailTab(openOn || "overview");
+
+      // --- Header: Save and Close, everything else under Actions ----------------
+      const menuItems = [
+        el("button", { class: "dtpl-menu-item", type: "button", title: "Read a datasheet, drawing or screenshot and fill these fields",
+          onclick: () => openAiFillModal(componentId, token, panel, nodeData, role, imgData?.images || []) }, "✨ AI fill from a document"),
+        role === "rushroom" && usedInParents.length ? el("button", { class: "dtpl-menu-item", type: "button",
+          title: `Put another part in its place, in the ${usedInParents.length} assembl${usedInParents.length === 1 ? "y" : "ies"} that use it`,
+          onclick: openReplaceEverywhere }, "⇄ Replace everywhere…") : null,
+        wrapInPreparedBtn ? el("button", { class: "dtpl-menu-item", type: "button", onclick: () => wrapInPreparedBtn.click() }, "Wrap in Prepared…") : null,
+        role === "rushroom" && ["sub_assembly", "phantom_assembly"].includes(nodeData?.type) ? el("button", { class: "dtpl-menu-item", type: "button",
+          onclick: () => familyLinkDialog(token, { parent: { id: componentId, name: nodeData?.name || "" }, onSaved: renderVariantGroups }) }, "Link a family…") : null,
+        role === "rushroom" && variantSelf?.is_generic ? el("button", { class: "dtpl-menu-item", type: "button",
+          onclick: () => makeVariantsDialog(token, { generic: { id: componentId, name: nodeData?.name || "" }, onSaved: renderVariantGroups }) }, "Make variants…") : null,
+      ].filter(Boolean);
+      const actionsBtn = el("button", { class: "btn btn-sm", type: "button", "aria-haspopup": "menu" }, "Actions ▾");
+      const actionsWrap = el("span", { class: "dtpl-menu-wrap" }, [actionsBtn]);
+      actionsBtn.onclick = () => {
+        const old = actionsWrap.querySelector(".dtpl-menu");
+        if (old) { old.remove(); return; }
+        const menu = el("div", { class: "dtpl-menu", role: "menu" }, menuItems);
+        actionsWrap.append(menu);
+        const off = (e) => { if (!menu.contains(e.target) && e.target !== actionsBtn) { menu.remove(); document.removeEventListener("pointerdown", off, true); } };
+        setTimeout(() => document.addEventListener("pointerdown", off, true), 0);
+        menu.addEventListener("click", (e) => { if (e.target.closest(".dtpl-menu-item")) { menu.remove(); document.removeEventListener("pointerdown", off, true); } });
+      };
 
       panel.replaceChildren(
         el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-shrink:0" }, [
@@ -10518,20 +10711,10 @@
             nodeData?.part_number ? el("span", { style: "margin-left:0.5rem;font-family:monospace;font-size:0.75rem;color:var(--muted,#8b93a1)" }, nodeData.part_number) : null,
           ].filter(Boolean)),
           el("div", { style: "display:flex;gap:0.4rem;align-items:center" }, [
-            headerActions,
             ...(propSaveErr ? [propSaveErr] : []),
+            headerActions,
             ...(propSaveBtn ? [propSaveBtn] : []),
-            ...(wrapInPreparedBtn ? [wrapInPreparedBtn] : []),
-            ...(role === "rushroom" && usedInParents.length ? [el("button", {
-              class: "btn btn-sm", type: "button",
-              title: `Put another part in its place, in the ${usedInParents.length} assembl${usedInParents.length === 1 ? "y" : "ies"} that use it`,
-              onclick: openReplaceEverywhere,
-            }, "⇄ Replace everywhere…")] : []),
-            el("button", {
-              class: "btn btn-sm btn-primary", type: "button",
-              title: "Read a datasheet, drawing or screenshot and fill these fields",
-              onclick: () => openAiFillModal(componentId, token, panel, nodeData, role, imgData?.images || []),
-            }, "✨ AI fill"),
+            actionsWrap,
             el("button", { class: "btn btn-sm", type: "button", onclick: () => { panel.__hide ? panel.__hide() : (panel.style.display = "none"); } }, "✕ Close"),
           ]),
         ]),

@@ -11,5 +11,5 @@ test("?part= is kept across sign-in and opens the BOM tree on that part's Cost t
   assert.match(app, /routeToPendingPart\("before"\);\s*onUnlock\(s\);\s*if \(rushroom\) routeToPendingPart\("after"\);/);
   assert.match(app, /paneSubTab\.documents = "bom"; paneSubTab\.product = "bom";/);
   assert.match(app, /nextDetailTab = "cost"; openComponentDetail\(comp\.id/);
-  assert.match(app, /activateDetailTab\(openOn && tabPanels\[openOn\] \? openOn : "overview"\)/);
+  assert.match(app, /activateDetailTab\(openOn \|\| "overview"\)/);
 });

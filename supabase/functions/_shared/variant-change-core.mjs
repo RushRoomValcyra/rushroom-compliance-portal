@@ -25,25 +25,31 @@
 //                        a part link becomes a family link, a family link gets new
 //                        sources, or a new family link is added
 //   family_link_remove   { parent_id, edge_id }
-//   make_variants        { generic_id, codes? }
-//                        stocked variants of a generic assembly, every combination
-//                        its families can make that has no variant yet (Matte,
-//                        decision 4: every colour at once)
+//   make_variants        { generic_id, codes }
+//                        stocked variants of a generic assembly: only the
+//                        combinations ticked as stocked (Matte, Dec 7 decision 5,
+//                        which replaces Dec 6 decision 4 "every colour at once").
+//                        Without codes the preview lists the combinations and
+//                        saves nothing. Colours come from the product families'
+//                        offers (planned or active) where a family offers the
+//                        attribute, else from the register.
 
 import { resolvePlannerGraph } from "./planner-resolver-core.mjs";
 import { preAssemblyEligibility } from "./assembly-inputs-core.mjs";
 import {
   DEFAULT_HANDLE_TYPES, parseStorefrontKey, pickMember, resolveSlotValues, slotSourceProblems, variantCode,
 } from "./variant-core.mjs";
+import { FAMILY_ADMIN_KINDS, FAMILY_KINDS, applyFamilyChange } from "./family-change-core.mjs";
 
 export const CHANGE_KINDS = [
   "value_add", "value_update", "part_attributes",
   "family_create", "family_attributes", "family_add_member", "family_remove_member",
   "mapping_all_colours",
   "family_link_set", "family_link_remove", "make_variants",
+  ...FAMILY_KINDS,
 ];
-/** Kinds that change the register: admins only (Matte, decision 1). */
-export const ADMIN_KINDS = new Set(["value_add", "value_update"]);
+/** Kinds that change the register or a family's colours: admins only (Matte, decision 1; Dec 7 decision 8). */
+export const ADMIN_KINDS = new Set(["value_add", "value_update", ...FAMILY_ADMIN_KINDS]);
 
 const RETIRED = new Set(["inactive", "replaced"]);
 const WORD = /^[a-z][a-z_]*$/;
@@ -59,6 +65,9 @@ const clone = (rows) => ({
   members: rows.members.map((r) => ({ ...r })),
   attributes: rows.attributes,
   values: rows.values.map((r) => ({ ...r })),
+  families: rows.families || [],
+  family_groups: rows.family_groups || [],
+  offers: (rows.offers || []).map((r) => ({ ...r })),
 });
 
 /** What the resolver reads, from raw rows (the same shape loadVariantGraph builds). */
@@ -104,12 +113,17 @@ export function wrongColours(graph, key, result) {
   const parsed = parseStorefrontKey(key.source_key, { handleTypes: graph.handleTypes });
   if (!parsed || result.status !== "builds") return [];
   const byId = new Map(graph.components.map((c) => [c.id, c]));
+  // Only a part the key's colour picks can be in the wrong colour: a member of a
+  // variant group that varies by the role. A part linked on its own keeps the colour
+  // it was given on purpose (Matte 2026-12-06: drawer back and bottom stay white).
+  const picked = new Set();
+  for (const f of graph.families) for (const m of f.members) for (const r of f.attributes) picked.add(`${m.component_id}:${r}`);
   const out = [];
   for (const a of result.articles) {
     const attrs = byId.get(a.id)?.attributes || {};
     for (const [token, role] of Object.entries(TOKEN_ROLE)) {
       const want = parsed.attributes[token];
-      if (want && attrs[role] && attrs[role] !== want) out.push({ id: a.id, name: a.name, role, has: attrs[role], key_wants: want });
+      if (want && attrs[role] && attrs[role] !== want && picked.has(`${a.id}:${role}`)) out.push({ id: a.id, name: a.name, role, has: attrs[role], key_wants: want });
     }
   }
   return out;
@@ -168,6 +182,7 @@ export function applyVariantChange(input, change) {
   const notes = [];
   let writes = [];
   let variants = null;
+  let familyPlan = null;
   const kind = change?.kind;
   const byId = new Map(rows.components.map((c) => [c.id, c]));
   const groupOf = (id) => rows.groups.find((g) => g.id === id);
@@ -361,10 +376,19 @@ export function applyVariantChange(input, change) {
   } else if (kind === "make_variants") {
     const plan = planVariants(rows, change.generic_id);
     problems.push(...plan.problems);
-    const wanted = Array.isArray(change.codes) ? new Set(change.codes) : null;
-    if (wanted) for (const c of wanted) if (!plan.variants.some((v) => v.code === c)) problems.push(`${c} is not a combination this assembly makes`);
-    const make = plan.variants.filter((v) => !v.exists && (!wanted || wanted.has(v.code)));
-    if (!plan.problems.length && !make.length) problems.push("Nothing to make: every combination already has a variant");
+    // Stocked combinations only (Dec 7, decision 5): the person ticks them.
+    const wanted = new Set(Array.isArray(change.codes) ? change.codes.map(String) : []);
+    for (const c of wanted) {
+      const v = plan.variants.find((x) => x.code === c);
+      if (!v) problems.push(`${c.replace(/;/g, ", ")} is not a combination this assembly makes`);
+      else if (v.exists) problems.push(`${v.existing.part_number || v.existing.name} already holds ${c.replace(/;/g, ", ")}`);
+    }
+    const make = plan.variants.filter((v) => !v.exists && wanted.has(v.code));
+    if (!plan.problems.length && !problems.length && !make.length) {
+      problems.push(plan.variants.every((v) => v.exists)
+        ? "Nothing to make: every combination already has a variant"
+        : "Tick the combinations you stock. Make variants makes only those.");
+    }
     if (plan.missing.length) {
       notes.push(`${plan.missing.length} combination${plan.missing.length === 1 ? " waits" : "s wait"} for a group member, so no variant is made for ${plan.missing.length === 1 ? "it" : "them"}`);
     }
@@ -390,10 +414,14 @@ export function applyVariantChange(input, change) {
       } }];
     }
     variants = { ...plan, make: make.map((v) => v.code) };
+  } else if (FAMILY_KINDS.includes(kind)) {
+    const r = applyFamilyChange(rows, change);
+    problems.push(...r.problems); notes.push(...r.notes); writes = r.writes;
+    familyPlan = r.family_plan;
   } else {
     problems.push(`Unknown change: ${kind}`);
   }
-  return { rows, problems: [...new Set(problems)], notes, writes, variants };
+  return { rows, problems: [...new Set(problems)], notes, writes, variants, family: familyPlan };
 }
 
 /** FNV-1a over a string: the preview's fingerprint. */
@@ -432,6 +460,30 @@ function ancestorsOf(rows, id) {
     }
   }
   return seen;
+}
+
+/**
+ * attribute → Set of values offered (planned or active) by the product
+ * families that use any of these variant groups. An attribute no such family
+ * offers is left out, so the caller falls back to the register.
+ */
+export function offeredForGroups(rows, groupIds) {
+  const fams = new Set((rows.family_groups || []).filter((fg) => groupIds.includes(fg.group_id)).map((fg) => fg.family_id));
+  const out = new Map();
+  if (!fams.size) return out;
+  const attrKey = new Map((rows.attributes || []).map((a) => [a.id, a.key]));
+  const valueOf = new Map((rows.values || []).map((v) => [v.id, v]));
+  const seen = new Map();   // attribute → values in any status (the family speaks for it)
+  for (const o of rows.offers || []) {
+    if (!fams.has(o.family_id)) continue;
+    const v = valueOf.get(o.attribute_value_id);
+    const k = v && attrKey.get(v.attribute_id);
+    if (!k) continue;
+    if (!seen.has(k)) seen.set(k, new Set());
+    if ((o.status === "planned" || o.status === "active") && !v.retired_at) seen.get(k).add(v.value);
+  }
+  for (const [k, set] of seen) out.set(k, set);
+  return out;
 }
 
 const familyLinksOf = (rows, id) => rows.edges.filter((e) => e.parent_id === id && e.child_group_id);
@@ -479,7 +531,10 @@ export function planVariants(rows, genericId) {
       else if (s?.parent) parentAttrs.add(s.parent);
     }
   }
-  const values = (attr) => [...(register.get(attr) || [])];
+  // The colours a product family offers (planned or active), where a family
+  // that uses these groups offers the attribute at all; else the register.
+  const offered = offeredForGroups(rows, links.map((e) => e.child_group_id));
+  const values = (attr) => [...(offered.get(attr) || register.get(attr) || [])];
   const dims = [];
   for (const token of new Set([...direct.keys(), ...byRule.keys()])) {
     let domain;
@@ -594,5 +649,20 @@ export function previewVariantChange({ rows, change, keys = [] }) {
       variants: applied.variants.variants.map(({ picks, ...v }) => ({ ...v, keys: v.exists ? [] : serves(v.code) })),
     };
   }
-  return { kind: change?.kind, problems, notes: applied.notes, counts, keys: changed, writes: applied.writes, variants, fingerprint: print };
+  // Family actions: which keys each new article would serve.
+  let family = null;
+  if (applied.family) {
+    const serves = (c) => changed.filter((k) => k.added.some((a) => a.id === `new:${c.group_id}:${c.code}`)).map((k) => k.source_key);
+    family = { ...applied.family, create: applied.family.create.map((c) => ({ ...c, keys: serves(c) })) };
+    // Phase out changes no key. Show the keys that still build articles in the colour,
+    // so the person sees what the storefront must stop selling.
+    if (change.kind === "family_phase_out" && applied.family.value) {
+      const v = applied.family.value;
+      // Every article in the colour counts: a key may build a stocked variant (0086) or a fixed part, not only a member.
+      const inColour = new Set(rows.components.filter((c) => c.attributes?.[v.key] === v.value).map((c) => c.id));
+      family.keys_using = [...all.values()].filter((k) => keyResult(after, k).articles.some((a) => inColour.has(a.id)))
+        .map((k) => ({ source_type: k.source_type, source_key: k.source_key }));
+    }
+  }
+  return { kind: change?.kind, problems, notes: applied.notes, counts, keys: changed, writes: applied.writes, variants, family, fingerprint: print };
 }

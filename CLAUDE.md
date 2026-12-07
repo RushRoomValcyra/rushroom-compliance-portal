@@ -149,6 +149,14 @@ Product families at scale (0088, two new tables; docs/PLANNER_MAPPINGS.md "Varia
         whole-register load); "needed now" (listVariantNeeds) runs the resolver beside the page. The BOM node type
         product_family (Dynamic BOM) is retired: the type CHECK refuses it. Matte's 9 decisions 2026-12-07; Make variants
         becomes stocked combinations only (replaces decision 4 of 2026-12-06) when phase 3 builds it
+Family colour actions (0089, function only; docs/PLANNER_MAPPINGS.md "Variants at scale, phase 3"): Add colour (admin),
+        Create missing, Phase out (admin), kinds family_add_colour / family_create_missing / family_phase_out in
+        _shared/family-change-core.mjs; one save is ONE database function, variant_family_save() (offer + new articles
+        copied from the row's sibling). A cell = a row a live member has × an offered value; never a new row
+Retire a colour (0090, function only; docs/PLANNER_MAPPINGS.md "Retire and stocked-only Make variants"): kind
+        family_retire (admin), one database function variant_family_retire(); only from phasing_out, refused while an
+        open order line or a plain-link holder has the colour; articles go inactive (0083 closes their links).
+        make_variants now takes codes: stocked combinations only (Matte decision 5 of 2026-12-07)
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -177,6 +185,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=527 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; drawing-spec-core.mjs ?v=527, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=529 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; drawing-spec-core.mjs ?v=527, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

@@ -491,7 +491,8 @@ fingerprint the save must match). Each save is ONE database function in
   source the family does not have, a retired or unknown value, a second
   unconditional link to the same family, a member that sits above the assembly
   (a loop). The 0085 slot trigger checks the same underneath.
-- **Make variants** (Matte, decision 4: every colour at once) tries every value
+- **Make variants** (Matte, decision 4: every colour at once; replaced on 2026-12-07 by stocked
+  combinations only, see *Retire and stocked-only Make variants* below) tries every value
   of the key tokens the generic's family links read (and the parent attributes
   they name), resolves each link with the resolver's own rules, and keeps one
   entry per distinct combination. A combination with no family member waits and
@@ -734,3 +735,103 @@ shows "—", not a rule. Phase 3 needs a rule for which combinations a geometry 
 **Impact.** Storefront keys and planner mappings: none (no mapping or link touched; parity checked).
 Order lines and the resolver: none (the resolver reads none of the new columns or tables). Picking
 and costing: none. Order Operations: no contract change.
+
+### Variants at scale, phase 3: Add colour, Create missing, Phase out (2026-12-07, migration 0089)
+
+Matte 2026-12-07 ("go"). Three actions on the family grid, each previewed over every live key with
+the resolver (contract v4) and the open orders, and saved by one database function,
+`variant_family_save` (0089), so an action is one transaction. The save recomputes the preview and
+refuses a different fingerprint (409), as every Variants change does.
+
+| Action | Who | What it saves |
+|---|---|---|
+| **Add colour** (button above the grid) | admins (decision 8) | the family offers the value as planned or offered, and, unless unticked, the missing articles in it |
+| **Create missing** (button, and one per column head) | anyone at Rushroom | one new article per empty cell of an offered or planned value |
+| **Phase out** (× on an offer chip) | admins | the offer becomes phasing out; nothing else |
+
+**Which cells a geometry has (the open question from phase 2).** A row is a combination of the
+geometry's other attributes that a live member already has; a cell is that row in a value the family
+offers (planned or active). So Cashmere on a door panel that comes as cutout and flat makes a cutout
+and a flat Cashmere door, and a geometry never gets a row nobody made. A value no geometry of the
+family varies by is refused ("No geometry in … varies by Hardware finish").
+
+**A new article** is a copy of its row's sibling (`template_id`, the lowest part number in the row):
+description, type, make or buy, unit, category, part type and stocking are copied; attributes are the
+sibling's with the new value; lifecycle active, revision A, a new RR- number, member of the
+geometry's variant group, and a note naming the family and the sibling. No supplier article number
+and no cost: it lands on the Gaps tab. Its name: the geometry's `name_template` (`{panel_colour}` →
+the value's label) when set; otherwise the sibling's name with its colour swapped, by label or by the
+value in words ("M Left/Right Door - White" → "M Left/Right Door - Cashmere"); otherwise the base
+before " - " and the new label.
+
+**The database checks again** (a stale or hand-made call cannot break the rules): the geometry is in
+the family, the sibling is a live member, only attributes the geometry varies by differ, every value
+is offered (planned or active), the 0085 triggers (register, one member per combination). No link,
+mapping or existing article changes; nothing is deleted.
+
+**Wrong colour check.** A part linked on its own keeps the colour it was given (Matte 2026-12-06:
+drawer back and bottom stay white), so `wrongColours` only reports a part a variant group picks by
+that role. Before, a Cashmere drawer set was refused for its white back and bottom.
+
+**Measured on live data (Dec 7, read only; storefront Cashmere and Chinchilla keys made from the
+White ones, since the Gateway's key list holds White only):** Create missing for Cashmere plans 12
+articles (5 door panels × cutout and flat, L and M drawer fronts), 76 keys go from waiting to
+building, none blocks, none changes parts or colour, 311 unchanged. 0089 on a copy of live data
+made the same 12 articles with these names and attributes, refused a second run (one member per
+combination), an attribute the geometry does not vary by, an empty save and a value phased out.
+
+**Impact, end to end.**
+- *Storefront keys / planner mappings*: no mapping changes. Keys in the new colour that waited
+  (`missing_variant`) build once the articles exist; the preview lists each with the articles it gets.
+  Phase out changes no key: the preview lists the keys that still build the colour, and the storefront
+  must stop selling it (valcyra-site `spec/panelfarger.json`, `sold: false`).
+- *Order lines*: open lines hold White today; none changes. New articles reach Order Operations through
+  `bom_change_log` like any component; a line that waited on a Cashmere key re-resolves there.
+- *Resolver*: unchanged code; it picks the new member by its attributes (contract v4).
+- *Picking*: the new articles are not stocked and have no bin, so a Cashmere order picks the door panel
+  as a bought article until the warehouse is set up.
+- *Costing*: no cost until one is entered; the roll-up counts them as zero and the Gaps tab lists them.
+
+**Later, not built:** choosing single cells on screen (the server already takes `cells`), the supplier
+import. Retire and stocked-only Make variants are built, see below.
+
+### Retire and stocked-only Make variants (2026-12-07, migration 0090)
+
+Matte's decisions 5 and 7 of 2026-12-07.
+
+**Retire** (admins, kind `family_retire`, button on a phased-out colour chip in the family grid). One
+Save is ONE database function, `variant_family_retire()`:
+- Allowed only from *phasing out* (an active colour is refused: phase it out first, so the storefront
+  stops selling it). A retired colour cannot be added back yet.
+- The articles that go inactive: live members of the family's variant groups in the colour, and live
+  stocked variants in the colour whose generic links one of those groups. An article another product
+  family still sells in the colour (planned, active or phasing out) stays live and is listed as kept.
+- Refused while a live assembly outside the list holds an article by a plain link (replace it there
+  first), and while Order Operations has an open line holding an article or a key in the colour. If
+  Order Operations cannot answer, Retire is refused too. The order check runs in portal-api on preview
+  and on Save; the function checks the rest again.
+- Setting the articles inactive fires 0083: the links they hold close with `closed_reason` retired.
+  History is written by 0009; `bom_change_log` (0084) carries every row to Order Operations.
+
+**Make variants, stocked only** (kind `make_variants` now needs `codes`): the dialog lists every
+combination the generic makes, and the person ticks the ones the warehouse stocks. Nothing is made
+without a tick. Colours come from the product family's offers (planned or active) when a family uses the
+group; otherwise from the register.
+
+End-to-end impact:
+- *Storefront keys and mappings*: Retire changes no mapping. Every key in the colour that built before
+  now waits (`missing_variant`); the preview lists them. Make variants changes no key: base mappings
+  already resolve, a stocked variant only gives a combination a fixed article number.
+- *Order lines*: Retire is refused while any open line holds the colour, so no open line changes. Lines
+  created later for a key in the colour block at intake. Make variants changes no open line.
+- *Resolver*: no code change. Inactive members are not picked; stocked variants are picked as before.
+- *Picking*: retired articles leave the pick lists for new orders only. Stocked variants are picked as
+  one article once the warehouse has a bin for them.
+- *Costing*: retired articles drop out of the roll-up of live assemblies; their cost rows stay. A new
+  stocked variant has no cost of its own; it rolls up from its links.
+
+Checked on a copy of live data (local Postgres, 0089 and 0090 applied): an active colour, a wrong
+colour and a plain-link holder are refused; with the holders replaced, retiring White (after phase
+out) set 46 articles inactive and closed 152 links they hold; a second retire is refused; the browser
+roles cannot call the function. Today retiring White would be refused: 6 assemblies hold White doors
+by a plain link.

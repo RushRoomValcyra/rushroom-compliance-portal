@@ -73,6 +73,7 @@ function rows() {
     ],
   };
 }
+const KNOB = "door_type=flat;handle_colour=silver;handle_type=knob;panel_colour=white";
 const keys = [
   { source_type: "door", source_key: "door_color_white_handle_cutout_color_silver" },
   { source_type: "door", source_key: "door_color_white_handle_knob_color_silver" },
@@ -104,8 +105,8 @@ test("the plan finds every combination the families can make, and marks the stoc
   assert.ok(!p.variants.some((v) => v.code.includes("gold")));
 });
 
-test("Make variants makes every missing combination, and the knob key then takes it from the shelf", () => {
-  const p = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen" }, keys });
+test("Make variants makes the ticked combination, and the knob key then takes it from the shelf", () => {
+  const p = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen", codes: [KNOB] }, keys });
   assert.deepEqual(p.problems, []);
   assert.equal(p.keys.length, 1);
   const k = p.keys[0];
@@ -124,7 +125,7 @@ test("Make variants makes every missing combination, and the knob key then takes
 });
 
 test("the new variant holds the same parts the generic resolves to (parity)", () => {
-  const p = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen" }, keys });
+  const p = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen", codes: [KNOB] }, keys });
   const before = keyResult(graphFromRows(rows()), keys[1]).articles.map((a) => `${a.id}x${a.quantity}`).sort();
   const picks = p.writes[0].args.p_variants[0].picks;
   const held = rows().edges.filter((e) => e.parent_id === "gen").map((e) => `${e.child_group_id ? picks[e.id] : e.child_id}x${e.quantity}`).sort();
@@ -138,6 +139,30 @@ test("nothing to make when every combination is stocked, and a plain assembly ha
   assert.match(p.problems.join(" "), /Nothing to make/);
   const q = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "plain" }, keys });
   assert.match(q.problems.join(" "), /holds no variant group/);
+});
+
+test("stocked only (Dec 7, decision 5): nothing is made until combinations are ticked", () => {
+  const p = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen" }, keys });
+  assert.match(p.problems.join(" "), /Tick the combinations you stock/);
+  assert.equal(p.writes.length, 0);
+  assert.equal(p.variants.variants.length, 2);   // the list is still there to tick from
+  const stocked = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen", codes: [p.variants.variants[0].code] }, keys });
+  assert.match(stocked.problems.join(" "), /already holds/);
+  const bogus = previewVariantChange({ rows: rows(), change: { kind: "make_variants", generic_id: "gen", codes: ["panel_colour=pink"] }, keys });
+  assert.match(bogus.problems.join(" "), /not a combination/);
+});
+
+test("combinations use the colours the product family offers, not the whole register", () => {
+  const r = rows();
+  r.families = [{ id: "fam", name: "Wardrobe", status: "active" }];
+  r.family_groups = [{ id: "fg1", family_id: "fam", group_id: "fp" }, { id: "fg2", family_id: "fam", group_id: "fh" }];
+  // The family offers White only; Cashmere is in the register but not offered.
+  r.offers = [{ id: "o1", family_id: "fam", attribute_value_id: "v1", status: "active" }];
+  const p = planVariants(r, "gen");
+  assert.ok(p.missing.every((m) => m.attributes.panel_colour !== "cashmere"), "Cashmere is not tried");
+  assert.equal(p.variants.length, 2);
+  r.offers.push({ id: "o2", family_id: "fam", attribute_value_id: "v2", status: "planned" });
+  assert.ok(planVariants(r, "gen").missing.some((m) => m.attributes.panel_colour === "cashmere"), "a planned colour is tried");
 });
 
 test("Make variants refuses a generic with a conditional link or a varying child", () => {
@@ -198,12 +223,12 @@ test("removing a family link previews the keys that lose the part", () => {
 });
 
 test("the fingerprint covers what the database function would make", () => {
-  const a = previewVariantChange({ rows: rows(), keys, change: { kind: "make_variants", generic_id: "gen" } });
+  const a = previewVariantChange({ rows: rows(), keys, change: { kind: "make_variants", generic_id: "gen", codes: [KNOB] } });
   const r = rows();
   r.components.find((c) => c.id === "hks").attributes = { handle_type: "knob", handle_colour: "silver" };
   r.components.push(C("hks2", "Knob silver (new)", { handle_type: "knob", handle_colour: "silver" }));
   r.members = r.members.map((m) => (m.component_id === "hks" ? { ...m, component_id: "hks2" } : m));
-  const b = previewVariantChange({ rows: r, keys, change: { kind: "make_variants", generic_id: "gen" } });
+  const b = previewVariantChange({ rows: r, keys, change: { kind: "make_variants", generic_id: "gen", codes: [KNOB] } });
   assert.notEqual(a.fingerprint, b.fingerprint);
 });
 

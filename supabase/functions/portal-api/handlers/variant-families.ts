@@ -52,7 +52,23 @@ export async function handleVariantFamilyAction(action: string, body: any, ctx: 
       if (!UUID.test(String(body?.family_id || ""))) return json({ error: "family_id required" }, 400);
       const grid = await rpc("variant_family_grid", { p_org: org, p_family: body.family_id });
       if (!grid?.family) return json({ error: "No such product family" }, 404);
-      return json(grid);
+      // Phase 3: the register values of the attributes the family's geometries vary by,
+      // with their ids, so the grid can add a colour, phase it out or create its articles.
+      const keys = [...new Set((grid.geometries || []).flatMap((g: any) => g.attributes || []))];
+      const { data: attrs, error: aErr } = keys.length
+        ? await ctx.tdb("variant_attributes").select("id, key, label, sort_order, variant_attribute_values(id, value, label, sort_order, retired_at)").in("key", keys)
+        : { data: [], error: null };
+      if (aErr) throw new Error(aErr.message);
+      const idOf = new Map<string, string>();
+      const values = (attrs || []).sort((a: any, b: any) => a.sort_order - b.sort_order).map((a: any) => ({
+        key: a.key, label: a.label,
+        values: (a.variant_attribute_values || []).sort((x: any, y: any) => x.sort_order - y.sort_order).map((v: any) => {
+          idOf.set(`${a.key}=${v.value}`, v.id);
+          return { id: v.id, value: v.value, label: v.label, retired: !!v.retired_at };
+        }),
+      }));
+      for (const o of grid.offers || []) o.value_id = idOf.get(`${o.attribute}=${o.value}`) ?? null;
+      return json({ ...grid, register: values });
     }
     if (action === "listVariantGaps") {
       if (body?.family_id && !UUID.test(String(body.family_id))) return json({ error: "family_id is not an id" }, 400);

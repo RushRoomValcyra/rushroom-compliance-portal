@@ -148,8 +148,8 @@ async function carryOut(tdb: Tdb, writes: any[], ctx: { session: any; organizati
 const ruleWords = (m: string) => {
   const hit = /(?:variant_(?:register|attributes|family|slot)|BOM_RULE): (.*)$/.exec(m);
   if (hit) return hit[1];
-  if (m.includes("BOM cycle detected")) return "That would make a loop: the assembly sits inside the family.";
-  if (m.includes("bom_edges_family_unconditional_unique")) return "The assembly already links that family. Open the tree again.";
+  if (m.includes("BOM cycle detected")) return "That would make a loop: the assembly sits inside the variant group.";
+  if (m.includes("bom_edges_family_unconditional_unique")) return "The assembly already links that variant group. Open the tree again.";
   return m;
 };
 

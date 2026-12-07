@@ -131,6 +131,8 @@ Colour variants (0085, two new tables; docs/PLANNER_MAPPINGS.md "Contract v4"): 
         here, never from the name) and variant_of_id (a stocked variant); component_variant_groups.attributes;
         bom_edges.child_group_id + slot_sources (a family link, child_id null); planner_mappings.match
         exact | base (exact wins). Resolver contract v4 picks the member and blocks with missing_variant
+        People read "variant group" for component_variant_groups (Matte 2026-12-07); "family" means a
+        product family only. Code names (family_link_set, family_name) stay
 White onto families (0086, no new table; docs/PLANNER_MAPPINGS.md "Phase 2"): generic doors and drawer sets hold
         family links; the White assemblies are their stocked variants; 14 base mappings replace 76 exact ones.
         Ask "is this key mapped?" with mappingLookup (variant-core.mjs), never an exact-key set. Order Operations
@@ -167,6 +169,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=524 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=516; drawing-spec-core.mjs ?v=522, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=525 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; drawing-spec-core.mjs ?v=522, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

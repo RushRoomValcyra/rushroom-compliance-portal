@@ -330,7 +330,7 @@ test("everything that asks whether a key is mapped knows base mappings", () => {
   assert.match(proposals, /mappingLookup\(mappings\)/, "Proposed actions");
   assert.match(suggest, /mappingLookup\(active\)/, "the AI mapping suggester");
   assert.match(app, /PortalVariantCore\.mappingLookup/, "the key list in the browser");
-  assert.match(read("index.html"), /variant-core\.mjs\?v=516/);
+  assert.match(read("index.html"), /variant-core\.mjs\?v=525/);
   // A base mapping edited stays a base mapping.
   assert.match(api, /const match = prior\?\.match \?\? "exact";/);
 });

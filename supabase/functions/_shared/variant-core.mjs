@@ -64,7 +64,7 @@ export const SLOT_SOURCE_KINDS = ["key", "fixed", "rule", "parent"];
 export function slotSourceProblems(familyAttributes, sources, register = null) {
   const problems = [];
   const src = sources && typeof sources === "object" && !Array.isArray(sources) ? sources : null;
-  if (!src) return ["a slot needs a source for each attribute of its family"];
+  if (!src) return ["a slot needs a source for each attribute of its variant group"];
   for (const attr of familyAttributes) {
     const s = src[attr];
     if (!s || typeof s !== "object") { problems.push(`${attr} has no source`); continue; }
@@ -76,7 +76,7 @@ export function slotSourceProblems(familyAttributes, sources, register = null) {
     if (kind === "rule" && !SLOT_RULES[v]) problems.push(`${attr}: no rule named ${v}`);
     if (kind === "fixed" && register?.get(attr) && !register.get(attr).has(v)) problems.push(`${attr}: ${v} is not a value of ${attr}`);
   }
-  for (const attr of Object.keys(src)) if (!familyAttributes.includes(attr)) problems.push(`${attr} is not an attribute of the family`);
+  for (const attr of Object.keys(src)) if (!familyAttributes.includes(attr)) problems.push(`${attr} is not an attribute of the variant group`);
   return problems;
 }
 

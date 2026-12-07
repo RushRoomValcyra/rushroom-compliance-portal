@@ -8855,7 +8855,7 @@ const handleRequest = async (req: Request): Promise<Response> => {
       reference_designator: e.reference_designator,
       is_reference: e.is_reference === true,
       parent: (parents || []).find((p: any) => p.id === e.parent_id) || null,
-      ...(e.child_group_id ? { via_family: (groups || []).find((g: any) => g.id === e.child_group_id)?.name ?? "a family" } : {}),
+      ...(e.child_group_id ? { via_family: (groups || []).find((g: any) => g.id === e.child_group_id)?.name ?? "a variant group" } : {}),
     }));
     return json({ parents: result });
   }

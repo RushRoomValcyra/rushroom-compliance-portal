@@ -93,3 +93,13 @@ test("wiring: portal-api serves listVariantModel; the page and read-only groups 
   }
   assert.doesNotMatch(app, /group\.variant_attribute/);
 });
+
+test("wording: these are variant groups, never families (Matte 2026-12-07); product families keep the word", () => {
+  const app = read("assets/app.js");
+  for (const old of ['"New family"', '"Create family"', 'label: "Families"', '"FAMILY")', '"Link a family…"', '}, "fam")', "Family links and stocked variants are made in a migration"]) {
+    assert.ok(!app.includes(old), `app.js still says ${old}`);
+  }
+  assert.match(app, /label: "Variant groups", icon: "layers", build: familiesTab/);
+  const core = read("supabase/functions/_shared/variant-change-core.mjs");
+  assert.doesNotMatch(core, /"Family not found"|Give the family a name|Choose a family"/);
+});

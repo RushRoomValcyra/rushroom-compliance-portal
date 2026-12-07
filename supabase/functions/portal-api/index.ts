@@ -4355,7 +4355,9 @@ async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOver
 }
 
 // ---- request handler -------------------------------------------------------
-Deno.serve(async (req) => {
+// A named handler, so getComponentSummary can run the card's reads through it
+// in the same invocation (each one passes every gate as if it came on its own).
+const handleRequest = async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   if (!TOKEN_SECRET) return json({ error: "Server not configured (TOKEN_SECRET missing)" }, 500);
@@ -5051,6 +5053,43 @@ Deno.serve(async (req) => {
       platform_owner: isPlatformOwner, impersonating: session.imp === true,
       supplier, actor: session.imp === true ? (session.actor ?? null) : null,
     });
+  }
+
+  // --- The part card's reads in one call (2026-12-07, card review phase 4) --
+  // The card made ten or more calls on open, each a round trip through the
+  // gateway. This runs the same actions here, in one invocation, through the
+  // same handler, so each one passes its own gates exactly as it would alone.
+  // The answer per action is its own JSON, or { error, status } if it failed.
+  if (action === "getComponentSummary") {
+    const componentId = String(body.component_id || "");
+    if (!componentId) return json({ error: "component_id is required" }, 400);
+    const token = body.token || bearer;
+    const SUMMARY_READS: Record<string, Record<string, unknown>> = {
+      getComponentHistory: { component_id: componentId },
+      getComponentDocuments: { component_id: componentId },
+      getComponentMaterials: { component_id: componentId },
+      getComponentChangelog: { component_id: componentId },
+      listParentsOf: { component_id: componentId },
+      listComponentImages: { component_id: componentId },
+      getComponentMetadata: { component_id: componentId },
+      listComponentVariants: { component_id: componentId },
+      listDrawings: { component_id: componentId },
+      listCustomSpecFields: {},
+      ...(role === "rushroom" ? { getComponentCad: { component_id: componentId }, listPartTypes: {} } : {}),
+    };
+    const entries = await Promise.all(Object.entries(SUMMARY_READS).map(async ([a, extra]) => {
+      try {
+        const res = await handleRequest(new Request("http://portal-api.internal/", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...extra, action: a, token }),
+        }));
+        const out = await res.json().catch(() => ({ error: "No JSON answer" }));
+        return [a, res.ok ? out : { error: out?.error || `HTTP ${res.status}`, status: res.status }];
+      } catch (e: any) {
+        return [a, { error: e?.message || "Failed", status: 500 }];
+      }
+    }));
+    return json({ component_id: componentId, reads: Object.fromEntries(entries) });
   }
 
   // --- Stage 4: plan entitlements, feature gating & AI metering -----------
@@ -15738,4 +15777,5 @@ Deno.serve(async (req) => {
     timer.done(500);
     return json({ error: err?.message ?? "Internal server error" }, 500);
   }
-});
+};
+Deno.serve(handleRequest);

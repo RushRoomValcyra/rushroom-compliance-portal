@@ -8459,6 +8459,41 @@
     return row;
   }
 
+  // The card's reads. Required ones fail the card as they always did; the rest
+  // fall back to an empty answer, as their .catch did before.
+  const CARD_READS_REQUIRED = ["getComponentHistory", "getComponentDocuments", "getComponentMaterials",
+    "getComponentChangelog", "listParentsOf", "listComponentImages", "getComponentMetadata", "listComponentVariants"];
+  const CARD_READS_OPTIONAL = { listDrawings: { drawings: [] }, listCustomSpecFields: { fields: [], usage: [] }, getComponentCad: null, listPartTypes: null };
+  let cardSummaryMissing = false;
+  async function loadComponentReads(token, componentId, role) {
+    let reads = null;
+    if (!cardSummaryMissing) {
+      try {
+        reads = (await API.post(token, "getComponentSummary", { component_id: componentId })).reads;
+      } catch (ex) {
+        // An older portal-api answers "Unknown action"; remember it for this page.
+        if (/Unknown action/i.test(ex.message || "")) cardSummaryMissing = true; else throw ex;
+      }
+    }
+    if (!reads) {
+      const names = [...CARD_READS_REQUIRED, "listDrawings", "listCustomSpecFields", ...(role === "rushroom" ? ["getComponentCad", "listPartTypes"] : [])];
+      const answers = await Promise.all(names.map((n) => API.post(token, n, n === "listCustomSpecFields" || n === "listPartTypes" ? {} : { component_id: componentId })
+        .catch((ex) => (CARD_READS_REQUIRED.includes(n) ? Promise.reject(ex) : { error: ex.message }))));
+      reads = Object.fromEntries(names.map((n, i) => [n, answers[i]]));
+    }
+    const out = {};
+    for (const n of CARD_READS_REQUIRED) {
+      const v = reads[n];
+      if (!v || v.error) throw new Error(v && v.error ? v.error : `${n} did not answer`);
+      out[n] = v;
+    }
+    for (const [n, empty] of Object.entries(CARD_READS_OPTIONAL)) {
+      const v = reads[n];
+      out[n] = v && !v.error ? v : empty;
+    }
+    return out;
+  }
+
   async function openComponentDetail(componentId, token, panel, nodeData, role) {
     if (panel.__show) {
       panel.__show();
@@ -8494,37 +8529,15 @@
       showOverviewSave(currentDetailTab === "overview");
     }
     try {
-      const basePromises = [
-        API.post(token, "getComponentHistory",    { component_id: componentId }),
-        API.post(token, "getComponentDocuments",  { component_id: componentId }),
-        API.post(token, "getComponentMaterials",  { component_id: componentId }),
-        API.post(token, "getComponentChangelog",  { component_id: componentId }),
-        API.post(token, "listParentsOf",          { component_id: componentId }),
-        API.post(token, "listComponentImages",    { component_id: componentId }),
-        API.post(token, "getComponentMetadata",   { component_id: componentId }),
-        API.post(token, "listComponentVariants",  { component_id: componentId }),
-        // PROP-045: drawings on this part. Tolerated as a 15th parallel call for
-        // now; collapsing the panel into one getComponentDetail action is already
-        // recorded in ROADMAP rather than widened into this build.
-        API.post(token, "listDrawings", { component_id: componentId }).catch(() => ({ drawings: [] })),
-        // Phase 1.2: CAD model + files for this component (Rushroom only; null for others).
-        role === "rushroom"
-          ? API.post(token, "getComponentCad", { component_id: componentId }).catch(() => null)
-          : Promise.resolve(null),
-      ];
-      // The Dynamic BOM (PROP-015: product families, their attributes, saved
-      // configurations) is gone from the card (Matte 2026-12-07: "yes remove
-      // dynamic BOM"); none existed, and an order's BOM is the resolver's tree
-      // in Order Operations. Its tables and actions are left as they are.
-      const [hist, docs, mats, cl, usedIn, imgData, metaR, variantMembershipsR, drawingsR, cadR, csFieldsR] = await Promise.all([
-        ...basePromises,
-        API.post(token, "listCustomSpecFields", {}).catch(() => ({ fields: [], usage: [] })),
-        // Drawing Templates phase 1: the Part type row needs the types; opened
-        // from somewhere other than the BOM list they may not be loaded yet.
-        role === "rushroom" && !partTypes.length
-          ? API.post(token, "listPartTypes", {}).then((r) => { partTypes = (r && r.part_types) || []; }).catch(() => null)
-          : null,
-      ]);
+      // One call opens the card (getComponentSummary, 2026-12-07 phase 4); it
+      // runs the same reads on the server in one round trip. Until portal-api
+      // has the action, the card falls back to the separate calls.
+      const r = await loadComponentReads(token, componentId, role);
+      if (role === "rushroom" && r.listPartTypes && !partTypes.length) partTypes = r.listPartTypes.part_types || [];
+      const hist = r.getComponentHistory, docs = r.getComponentDocuments, mats = r.getComponentMaterials,
+        cl = r.getComponentChangelog, usedIn = r.listParentsOf, imgData = r.listComponentImages,
+        metaR = r.getComponentMetadata, variantMembershipsR = r.listComponentVariants,
+        drawingsR = r.listDrawings, cadR = r.getComponentCad || null, csFieldsR = r.listCustomSpecFields;
       const history = hist.history || [];
       const current = history.find((v) => v.is_current) || history[0];
 

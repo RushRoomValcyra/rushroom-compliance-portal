@@ -434,7 +434,7 @@ DO NOT flag:
 - Size gaps (S/M/L) — handled by rule R11.
 - Orphans, copy-components, inactive children, empty assemblies, duplicate names, duplicate children,
   make_or_buy violations, duplicate part numbers, circular refs, or missing part numbers — all in the rule-based pass.
-- product_family or finished_good components with no siblings (by design).
+- finished_good components with no siblings (by design).
 
 For each finding: use the exact id from the data provided as component_id.
 If a finding applies to a whole variant group, set component_id to null and describe the group in component_name.

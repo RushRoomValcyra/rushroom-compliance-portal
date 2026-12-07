@@ -22,7 +22,13 @@ test("the database accepts the new type", () => {
     const sql = read(`supabase/migrations/${f}`);
     return /phantom_assembly/.test(sql) && /bom_components_type_check/.test(sql);
   });
-  assert.deepEqual(owning, ["0037_phantom_assembly_type.sql"], `expected one migration, got ${owning}`);
+  // 0088 rewrites it again, without product_family (the Dynamic BOM node type
+  // retired, Matte 2026-12-07); 0037 is checked for what it kept at the time.
+  assert.deepEqual(owning, ["0037_phantom_assembly_type.sql", "0088_product_families_at_scale.sql"], `expected two migrations, got ${owning}`);
+  const latest = read("supabase/migrations/0088_product_families_at_scale.sql").match(/CHECK \(type IN \(([\s\S]*?)\)\)/);
+  assert.ok(latest, "no type CHECK in 0088");
+  assert.deepEqual([...latest[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort(),
+    ["finished_good", "part", "phantom_assembly", "raw_material", "spare_part", "sub_assembly"]);
   const mig = read("supabase/migrations/0037_phantom_assembly_type.sql");
   const check = mig.match(/CHECK \(type IN \(([\s\S]*?)\)\)/);
   assert.ok(check, "no type CHECK in the migration");
@@ -38,8 +44,9 @@ test("the function and the database agree on the type list", () => {
   const m = api.match(/const COMPONENT_TYPES = \[([^\]]*)\]/);
   assert.ok(m, "COMPONENT_TYPES not found in portal-api");
   const types = m[1].replace(/"/g, "").split(",").map((x) => x.trim()).filter(Boolean).sort();
+  // Matches the newest CHECK (0088): product_family is retired.
   assert.deepEqual(types,
-    ["finished_good", "part", "phantom_assembly", "product_family", "raw_material", "spare_part", "sub_assembly"]);
+    ["finished_good", "part", "phantom_assembly", "raw_material", "spare_part", "sub_assembly"]);
   // Declared once. Two literals drifted apart is how a type becomes creatable
   // but not editable.
   assert.equal([...api.matchAll(/const validTypes = /g)].length, 2, "unexpected number of validTypes sites");

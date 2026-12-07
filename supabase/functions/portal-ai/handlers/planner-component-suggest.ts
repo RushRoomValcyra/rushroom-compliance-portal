@@ -17,8 +17,8 @@ type Ctx = {
   organizationId: string;
 };
 
-const COMPONENT_TYPES = ["part", "raw_material", "sub_assembly", "phantom_assembly", "finished_good", "spare_part", "product_family"];
-const CATEGORYLESS_TYPES = ["sub_assembly", "phantom_assembly", "product_family"];
+const COMPONENT_TYPES = ["part", "raw_material", "sub_assembly", "phantom_assembly", "finished_good", "spare_part"];
+const CATEGORYLESS_TYPES = ["sub_assembly", "phantom_assembly"];
 
 const SUGGESTION_SCHEMA = {
   type: "object",
@@ -82,7 +82,7 @@ You will receive:
 RULES:
 - Derive the component's attributes directly from the key. Every attribute encoded in the key (colour, size, handle type, material, etc.) must be reflected in the name and description.
 - Choose the most specific type. For LED furniture modules or door inserts → "sub_assembly". For bare parts (screws, brackets, strips) → "part". For the final product SKU → "finished_good". For raw sheet or profile material → "raw_material".
-- make_or_buy: for sub_assemblies → "assembled"; for purchased parts → "purchased"; for manufactured sheet/profiles → "manufactured". Leave blank ("") only for finished_good and product_family.
+- make_or_buy: for sub_assemblies → "assembled"; for purchased parts → "purchased"; for manufactured sheet/profiles → "manufactured". Leave blank ("") only for finished_good.
 - name: short, consistent with naming conventions from the references. 3–8 words.
 - description: one sentence explaining what this component is and how it differs from related components (e.g. colour, size).
 - reasoning: one concise sentence explaining how you derived the suggestion from the key.`;

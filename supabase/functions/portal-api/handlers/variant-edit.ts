@@ -50,7 +50,7 @@ export async function loadVariantRows(tdb: Tdb) {
 }
 
 /** The live storefront keys: the Gateway's list and what the storefront emits, less storefront only. */
-async function liveKeys(tdb: Tdb, fetchStorefrontKeys: () => Promise<{ ok: boolean; keys: Key[] }>) {
+export async function liveKeys(tdb: Tdb, fetchStorefrontKeys: () => Promise<{ ok: boolean; keys: Key[] }>) {
   const [catalog, storefront] = await Promise.all([
     readAll(() => tdb("planner_catalog_entries").select("source_type, source_key, storefront_only").order("source_key")),
     fetchStorefrontKeys(),

@@ -4247,7 +4247,9 @@
   const BOM_TAB_DEFS = [
     { id: "components", label: "Parts" },
     { id: "assemblies", label: "Assemblies" },
-    { id: "dynamic",    label: "Dynamic BOMs" },
+    // "Dynamic BOMs" retired with the product_family node type (0088, Matte
+    // 2026-12-07): a product family is now a range of finished products, on
+    // BOM → Variants → Product families.
   ];
   const BOM_SORT_COLS = [
     { key: "name",             label: "Name" },
@@ -10871,7 +10873,6 @@
       [el("option", { value: "" }, "Choose a product, assembly or part…")]);
     const resultArea = el("div", { style: "margin-top:1rem" });
     const TYPE_GROUPS = [
-      ["product_family", "Dynamic BOMs"],
       ["sub_assembly", "Assemblies"],
       ["part", "Parts"],
     ];
@@ -13150,13 +13151,10 @@
     });
   }
 
-  async function variantsView(token) {
-    const wrap = el("div", { class: "variants-page" });
-    wrap.append(el("div", { class: "loading" }, "Loading the variant model…"));
-    let model;
-    try { model = await API.post(token, "listVariantModel", {}); }
-    catch (ex) { wrap.replaceChildren(el("p", { class: "error" }, ex.message)); return wrap; }
-
+  // The tabs the variant model feeds (Variant groups, Attributes). Built once
+  // the model has loaded; it is the slow, whole-register read, so only these
+  // two tabs ask for it (0088: the product family screens are paged in SQL).
+  function variantModelTabs(token, model, refresh) {
     const labelOf = new Map();
     for (const a of model.register || []) for (const v of a.values) labelOf.set(`${a.key}=${v.value}`, v.label);
     const attrLabel = new Map((model.register || []).map((a) => [a.key, a.label]));
@@ -13173,7 +13171,6 @@
 
     // --- Attributes: the register -------------------------------------------
     const admin = !!model.can_edit_register;
-    const refresh = () => variantsView(token).then((v) => wrap.replaceWith(v));
     function addValue(a) {
       const value = el("input", { class: "up-text", placeholder: "cashmere", "aria-label": "Value" });
       const label = el("input", { class: "up-text", placeholder: "Cashmere", "aria-label": "Label" });
@@ -13217,38 +13214,6 @@
           ]))),
         ]),
       ])));
-    }
-
-    // --- Coverage: one grid per family ---------------------------------------
-    function grid(f) {
-      const [rowAttr, colAttr] = f.attributes;
-      const rowVals = [...new Set(f.cells.map((c) => c.values[rowAttr]))];
-      const colVals = colAttr ? [...new Set(f.cells.map((c) => c.values[colAttr]))] : [null];
-      const find = (r, c) => f.cells.find((x) => x.values[rowAttr] === r && (!colAttr || x.values[colAttr] === c));
-      const cellEl = (cell) => {
-        if (!cell) return el("td", {}, "");
-        if (cell.state === "member") return el("td", { class: "var-cell var-member", title: cell.member.name }, cell.member.part_number);
-        if (cell.state === "needed") return el("td", { class: "var-cell var-needed", title: cell.keys.join("\n") },
-          `No article · ${cell.key_count} key${cell.key_count === 1 ? "" : "s"} wait`);
-        return el("td", { class: "var-cell var-open" }, "—");
-      };
-      return el("table", { class: "data-table var-grid" }, [
-        el("thead", {}, el("tr", {}, [el("th", {}, colAttr ? `${attrLabel.get(rowAttr) || rowAttr} \\ ${attrLabel.get(colAttr) || colAttr}` : (attrLabel.get(rowAttr) || rowAttr)),
-          ...colVals.map((c) => el("th", {}, c == null ? "Article" : valueText(colAttr, c)))])),
-        el("tbody", {}, rowVals.map((r) => el("tr", {}, [el("th", {}, valueText(rowAttr, r)), ...colVals.map((c) => cellEl(find(r, c)))]))),
-      ]);
-    }
-    function coverageTab() {
-      const legend = el("p", { class: "muted", style: "margin:0 0 0.75rem;font-size:0.8125rem" }, [
-        el("span", { class: "var-cell var-member var-legend" }, "RR-…"), " the article an order gets   ",
-        el("span", { class: "var-cell var-needed var-legend" }, "No article"), " a live key waits for it   ",
-        el("span", { class: "var-cell var-open var-legend" }, "—"), " nobody asks for it yet",
-      ]);
-      const families = [...(model.families || [])].sort((a, b) => b.needed_count - a.needed_count || a.name.localeCompare(b.name));
-      return el("div", {}, [legend, ...families.map((f) => el("section", { class: "var-card" }, [
-        el("h3", {}, [f.name, f.needed_count ? el("span", { class: "var-badge-needed" }, `${f.needed_count} missing`) : null].filter(Boolean)),
-        f.attributes.length > 2 ? el("p", { class: "muted" }, "This variant group varies by more than two attributes; see Variant groups for its members.") : grid(f),
-      ]))]);
     }
 
     // --- Families: members, holders, generics ---------------------------------
@@ -13310,17 +13275,275 @@
       return el("div", {}, [head, ...fams, gens].filter(Boolean));
     }
 
-    wrap.replaceChildren(
-      el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" },
-        `Each change is checked against every live storefront key before it is saved.${admin ? "" : " Only an admin adds or retires values."}`),
-      summary,
-      subTabs("variants", [
-        { id: "coverage", label: "Coverage", icon: "grid", build: coverageTab },
-        { id: "families", label: "Variant groups", icon: "layers", build: familiesTab },
-        { id: "attributes", label: "Attributes", icon: "tag", build: attributesTab },
-      ]),
-    );
+    const note = el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" },
+      `Each change is checked against every live storefront key before it is saved.${admin ? "" : " Only an admin adds or retires values."}`);
+    return { note, summary, familiesTab, attributesTab };
+  }
+
+  async function variantsView(token) {
+    const wrap = el("div", { class: "variants-page" });
+    const refresh = () => variantsView(token).then((v) => wrap.replaceWith(v));
+    let modelP = null;
+    const fromModel = (pick) => {
+      const m = el("div", {}, el("div", { class: "loading" }, "Loading the variant model…"));
+      (modelP ||= API.post(token, "listVariantModel", {})).then(
+        (model) => { const t = variantModelTabs(token, model, refresh); m.replaceChildren(t.note, t.summary, t[pick]()); },
+        (ex) => m.replaceChildren(el("p", { class: "error" }, ex.message)));
+      return m;
+    };
+    const familiesTab = () => fromModel("familiesTab");
+    const attributesTab = () => fromModel("attributesTab");
+    wrap.replaceChildren(subTabs("variants", [
+      { id: "product-families", label: "Product families", icon: "grid", build: () => productFamiliesTab(token) },
+      { id: "gaps", label: "Gaps", icon: "gauge", build: () => variantGapsTab(token) },
+      { id: "families", label: "Variant groups", icon: "layers", build: familiesTab },
+      { id: "attributes", label: "Attributes", icon: "tag", build: attributesTab },
+    ]));
     return wrap;
+  }
+
+  // --- Variants at scale (0088, Matte 2026-12-07): product families -----------
+  // Built for ~100 families and ~10k articles: every list is one page from a
+  // database function, and the slow resolver check ("needed now") comes in
+  // beside the page instead of before it. Cells open the part in a new tab.
+  const FAMILY_STATUS_LABEL = { draft: "Draft", active: "Active", phasing_out: "Phasing out", retired: "Retired" };
+  const OFFER_STATUS_LABEL = { planned: "Planned", active: "Offered", phasing_out: "Phasing out", retired: "Retired" };
+  const attrCode = (attrs, keys) => keys.map((k) => `${k}=${attrs?.[k] ?? ""}`).join(";");
+  const plainValue = (v) => String(v ?? "").replace(/_/g, " ");
+  const partHref = (id) => `?part=${encodeURIComponent(id)}`;
+  function pager(total, offset, limit, go) {
+    if (total <= limit) return el("p", { class: "muted var-pager" }, `${total} in all`);
+    const last = Math.max(0, Math.floor((total - 1) / limit) * limit);
+    return el("div", { class: "var-pager" }, [
+      actionBtn("Previous", null, { disabled: offset === 0, onClick: () => go(Math.max(0, offset - limit)) }),
+      el("span", { class: "muted" }, `${offset + 1}–${Math.min(total, offset + limit)} of ${total}`),
+      actionBtn("Next", null, { disabled: offset >= last, onClick: () => go(offset + limit) }),
+    ]);
+  }
+  // Starts the resolver check once per page view and shares it between the list and the grids.
+  function variantNeedsLoader(token) {
+    let p = null;
+    return () => (p ||= API.post(token, "listVariantNeeds", {}).catch(() => null));
+  }
+
+  function productFamiliesTab(token) {
+    const box = el("div", {});
+    const needs = variantNeedsLoader(token);
+    const state = { search: "", status: "", gaps_only: false, offset: 0 };
+    const LIMIT = 50;
+    const search = el("input", { class: "up-text", type: "search", placeholder: "Search families", "aria-label": "Search families" });
+    const status = el("select", { class: "up-text", "aria-label": "Status" }, [
+      el("option", { value: "" }, "Any status"),
+      ...Object.entries(FAMILY_STATUS_LABEL).map(([v, l]) => el("option", { value: v }, l)),
+    ]);
+    const gaps = el("input", { type: "checkbox" });
+    const bar = el("div", { class: "var-toolbar" }, [search, status, el("label", { class: "var-check" }, [gaps, " Only families with gaps"])]);
+    const list = el("div", {});
+    let timer = null, seq = 0;
+    search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { state.search = search.value.trim(); state.offset = 0; load(); }, 250); };
+    status.onchange = () => { state.status = status.value; state.offset = 0; load(); };
+    gaps.onchange = () => { state.gaps_only = gaps.checked; state.offset = 0; load(); };
+
+    async function load() {
+      const mine = ++seq;
+      list.replaceChildren(el("div", { class: "loading" }, "Loading product families…"));
+      let page;
+      try {
+        page = await API.post(token, "listProductFamilyPage", { search: state.search || undefined, status: state.status || undefined, gaps_only: state.gaps_only, limit: LIMIT, offset: state.offset });
+      } catch (ex) { if (mine === seq) list.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
+      if (mine !== seq) return;
+      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.status || state.gaps_only ? "No product family matches." : "No product families yet.")); return; }
+      const neededCells = new Map();
+      const rows = page.rows.map((f) => {
+        const needed = el("td", { class: "muted" }, "…");
+        neededCells.set(f.id, needed);
+        return el("tr", { class: "var-click", tabindex: "0", onclick: () => openFamily(f), onkeydown: (ev) => { if (ev.key === "Enter") openFamily(f); } }, [
+          el("td", {}, [el("strong", {}, f.name), el("div", { class: "muted", style: "font-size:var(--fs-xs)" }, f.code)]),
+          el("td", {}, FAMILY_STATUS_LABEL[f.status] || f.status),
+          el("td", {}, String(f.geometries)),
+          el("td", {}, `${f.offers_active}${f.offers_planned ? ` + ${f.offers_planned} planned` : ""}`),
+          el("td", {}, String(f.articles)),
+          el("td", { class: f.no_supplier_no ? "var-warn" : "" }, String(f.no_supplier_no)),
+          el("td", { class: f.no_cost ? "var-warn" : "" }, String(f.no_cost)),
+          needed,
+        ]);
+      });
+      list.replaceChildren(
+        el("table", { class: "data-table" }, [
+          el("thead", {}, el("tr", {}, ["Product family", "Status", "Geometries", "Colours", "Articles", "No supplier no.", "No cost", "Needed now"].map((h) => el("th", {}, h)))),
+          el("tbody", {}, rows),
+        ]),
+        pager(page.total, state.offset, LIMIT, (o) => { state.offset = o; load(); }),
+      );
+      const n = await needs();
+      if (mine !== seq) return;
+      for (const [id, td] of neededCells) {
+        const c = n ? (n.by_family?.[id] || 0) : null;
+        td.textContent = c == null ? "?" : String(c);
+        td.className = c ? "var-warn" : "";
+        if (c == null) td.title = "The resolver check could not run";
+      }
+    }
+    function openFamily(f) {
+      box.replaceChildren(productFamilyGrid(token, f.id, needs, () => { box.replaceChildren(bar, list); }));
+    }
+    box.replaceChildren(bar, list);
+    load();
+    return box;
+  }
+
+  // One family: geometries as rows (split by their other attributes), the
+  // column attribute's offered values as columns. A cell is the article an
+  // order gets (and whether it is ready to buy), a combination a live key
+  // waits for, a planned colour, or open.
+  function productFamilyGrid(token, familyId, needs, back) {
+    const box = el("div", {}, el("div", { class: "loading" }, "Loading the family…"));
+    (async () => {
+      let g;
+      try { g = await API.post(token, "getProductFamilyGrid", { family_id: familyId }); }
+      catch (ex) { box.replaceChildren(actionBtn("Product families", null, { onClick: back }), el("p", { class: "error" }, ex.message)); return; }
+      const label = new Map(g.offers.map((o) => [`${o.attribute}=${o.value}`, o.label]));
+      const valueText = (k, v) => label.get(`${k}=${v}`) || plainValue(v);
+      const offerOf = new Map(g.offers.map((o) => [`${o.attribute}=${o.value}`, o]));
+      const offerChips = el("div", { class: "var-chips", style: "margin:0.25rem 0 0.75rem" }, g.offers.map((o) =>
+        el("span", { class: `var-chip var-offer-${o.status}`, title: `${o.attribute} · ${OFFER_STATUS_LABEL[o.status] || o.status}` },
+          `${o.label}${o.status === "active" ? "" : ` (${(OFFER_STATUS_LABEL[o.status] || o.status).toLowerCase()})`}`)));
+      // One table per column attribute: panels go by panel colour, handles by handle colour.
+      const sections = new Map();
+      for (const geo of g.geometries) {
+        const col = geo.column_attribute || geo.attributes[0] || null;
+        if (!sections.has(col)) sections.set(col, []);
+        sections.get(col).push(geo);
+      }
+      const neededSlots = [];
+      const tables = [...sections.entries()].map(([col, geos]) => {
+        const offered = g.offers.filter((o) => o.attribute === col && o.status !== "retired").map((o) => o.value);
+        const extra = new Set();
+        for (const geo of geos) for (const m of geo.members) { const v = m.attributes?.[col]; if (v && !offered.includes(v)) extra.add(v); }
+        const cols = col ? [...offered, ...extra] : [null];
+        const rows = [];
+        for (const geo of geos) {
+          const rest = geo.attributes.filter((k) => k !== col);
+          const combos = new Map();
+          for (const m of geo.members) combos.set(attrCode(m.attributes, rest), Object.fromEntries(rest.map((k) => [k, m.attributes?.[k]])));
+          if (!combos.size) combos.set("", {});
+          const sorted = [...combos.values()].sort((a, b) => attrCode(a, rest).localeCompare(attrCode(b, rest)));
+          for (const combo of sorted) rows.push({ geo, rest, combo });
+        }
+        const cellFor = (row, v) => {
+          const want = { ...row.combo, ...(col ? { [col]: v } : {}) };
+          const keys = row.geo.attributes;
+          const code = attrCode(want, keys);
+          const member = row.geo.members.find((m) => attrCode(m.attributes, keys) === code && m.lifecycle_status !== "retired")
+            || row.geo.members.find((m) => attrCode(m.attributes, keys) === code);
+          if (member) {
+            const retired = member.lifecycle_status === "retired" || member.lifecycle_status === "inactive";
+            const gap = !member.has_supplier_no ? "No supplier no." : !member.has_cost ? "No cost" : null;
+            return el("td", { class: `var-cell ${retired ? "var-open var-retired" : gap ? "var-gap" : "var-member"}`, title: `${member.name}${member.is_stocked ? " · stocked" : ""}${gap ? ` · ${gap}` : ""}` },
+              el("a", { href: partHref(member.id), target: "_blank", rel: "noopener" }, [member.part_number || "—", gap ? el("div", { class: "var-cell-note" }, gap) : null].filter(Boolean)));
+          }
+          const td = el("td", { class: "var-cell var-open" }, offerOf.get(`${col}=${v}`)?.status === "planned" ? "Planned" : "—");
+          neededSlots.push({ td, group: row.geo.id, code, keys });
+          return td;
+        };
+        return { col, cols, rows, cellFor };
+      });
+      const LIMIT = 200;
+      const tableEl = (t, shown) => el("table", { class: "data-table var-grid" }, [
+        el("thead", {}, el("tr", {}, [el("th", {}, "Geometry"), ...t.cols.map((v) => el("th", {}, v == null ? "Article" : valueText(t.col, v)))])),
+        el("tbody", {}, t.rows.slice(0, shown).map((r) => el("tr", {}, [
+          el("th", {}, [r.geo.name, r.rest.length ? el("div", { class: "muted", style: "font-weight:400;font-size:var(--fs-xs)" }, r.rest.map((k) => valueText(k, r.combo[k])).join(" · ")) : null].filter(Boolean)),
+          ...t.cols.map((v) => t.cellFor(r, v)),
+        ]))),
+      ]);
+      const sectionEls = tables.map((t) => {
+        const sec = el("section", { class: "var-card" });
+        let shown = Math.min(LIMIT, t.rows.length);
+        const render = () => {
+          sec.replaceChildren(el("h3", {}, [t.col ? `By ${plainValue(t.col)}` : "Articles", el("span", { class: "muted", style: "font-weight:400" }, `${t.rows.length} rows`)]),
+            el("div", { class: "var-grid-scroll" }, tableEl(t, shown)),
+            ...(shown < t.rows.length ? [actionBtn(`Show ${Math.min(LIMIT, t.rows.length - shown)} more rows`, null, { onClick: () => { shown = Math.min(t.rows.length, shown + LIMIT); render(); fillNeeds(); } })] : []));
+        };
+        render();
+        return sec;
+      });
+      const legend = el("p", { class: "muted", style: "margin:0 0 0.75rem;font-size:0.8125rem" }, [
+        el("span", { class: "var-cell var-member var-legend" }, "RR-…"), " ready to buy   ",
+        el("span", { class: "var-cell var-gap var-legend" }, "RR-…"), " article without supplier no. or cost   ",
+        el("span", { class: "var-cell var-needed var-legend" }, "Needed now"), " a live key waits for it   ",
+        el("span", { class: "var-cell var-open var-legend" }, "Planned"), " colour planned for the family   ",
+        el("span", { class: "var-cell var-open var-legend" }, "—"), " open",
+      ]);
+      const f = g.family;
+      box.replaceChildren(
+        el("div", { style: "display:flex;align-items:center;gap:0.75rem;margin-bottom:0.25rem" }, [
+          actionBtn("Product families", null, { onClick: back }),
+          el("h2", { style: "margin:0;font-size:var(--fs-lg)" }, f.name),
+          el("span", { class: "muted" }, `${f.code} · ${FAMILY_STATUS_LABEL[f.status] || f.status}`),
+        ]),
+        ...(f.description ? [el("p", { class: "muted", style: "margin:0" }, f.description)] : []),
+        offerChips, legend,
+        ...(sectionEls.length ? sectionEls : [el("p", { class: "muted" }, "No geometry belongs to this family yet.")]),
+      );
+      // "Needed now" comes from the resolver over every live key; fill it in when it lands.
+      let n = null;
+      function fillNeeds() {
+        if (!n) return;
+        for (const s of neededSlots) {
+          if (!s.td.isConnected) continue;
+          const hit = (n.by_group?.[s.group] || []).find((c) => attrCode(c.attributes, s.keys) === s.code);
+          if (hit) { s.td.className = "var-cell var-needed"; s.td.textContent = `Needed now · ${hit.keys.length} key${hit.keys.length === 1 ? "" : "s"}`; s.td.title = hit.keys.join("\n"); }
+        }
+      }
+      n = await needs();
+      fillNeeds();
+    })();
+    return box;
+  }
+
+  // Articles that are not ready to buy, across every family, one page at a time.
+  function variantGapsTab(token) {
+    const box = el("div", {});
+    const state = { state: "", search: "", offset: 0 };
+    const LIMIT = 100;
+    const search = el("input", { class: "up-text", type: "search", placeholder: "Search article number or name", "aria-label": "Search articles" });
+    const which = el("select", { class: "up-text", "aria-label": "Gap" });
+    const setOptions = (counts) => which.replaceChildren(
+      el("option", { value: "" }, "Any gap"),
+      el("option", { value: "no_supplier_no" }, `No supplier article no.${counts ? ` (${counts.no_supplier_no})` : ""}`),
+      el("option", { value: "no_cost" }, `No cost${counts ? ` (${counts.no_cost})` : ""}`));
+    setOptions(null);
+    const list = el("div", {});
+    let timer = null, seq = 0;
+    search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { state.search = search.value.trim(); state.offset = 0; load(); }, 250); };
+    which.onchange = () => { state.state = which.value; state.offset = 0; load(); };
+    async function load() {
+      const mine = ++seq;
+      list.replaceChildren(el("div", { class: "loading" }, "Loading gaps…"));
+      let page;
+      try { page = await API.post(token, "listVariantGaps", { state: state.state || undefined, search: state.search || undefined, limit: LIMIT, offset: state.offset }); }
+      catch (ex) { if (mine === seq) list.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
+      if (mine !== seq) return;
+      const keep = which.value; setOptions(page.counts); which.value = keep;
+      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Every article in a variant group has a supplier article number and a cost.")); return; }
+      list.replaceChildren(
+        el("table", { class: "data-table" }, [
+          el("thead", {}, el("tr", {}, ["Article", "Attributes", "Variant group", "Product family", "Missing", "Supplier"].map((h) => el("th", {}, h)))),
+          el("tbody", {}, page.rows.map((r) => el("tr", {}, [
+            el("td", {}, el("a", { href: partHref(r.id), target: "_blank", rel: "noopener" }, [el("strong", {}, r.part_number || "—"), el("span", { class: "muted" }, ` ${r.name}`)])),
+            el("td", {}, el("span", { class: "var-chips" }, Object.entries(r.attributes || {}).map(([k, v]) => el("span", { class: "var-chip", title: plainValue(k) }, plainValue(v))))),
+            el("td", {}, r.group_name || "—"),
+            el("td", {}, r.family_name || "—"),
+            el("td", { class: "var-warn" }, [r.no_supplier_no ? "Supplier no." : null, r.no_cost ? "Cost" : null].filter(Boolean).join(", ")),
+            el("td", {}, r.supplier || el("span", { class: "muted" }, "—")),
+          ]))),
+        ]),
+        pager(page.total, state.offset, LIMIT, (o) => { state.offset = o; load(); }),
+      );
+    }
+    box.replaceChildren(el("div", { class: "var-toolbar" }, [search, which]), list);
+    load();
+    return box;
   }
 
   async function renderProduct(role, mount) {

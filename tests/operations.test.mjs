@@ -57,16 +57,15 @@ test("getSidePanelSurgery is Rushroom-only and asks Order Operations with a serv
   assert.ok(!block.includes("key }") && !/json\([^)]*key/.test(block), "the key is never answered");
 });
 
-test("the card's Manufacturing tab holds pre-assembly and operations, after Drawings, for Rushroom only", () => {
+test("the card's Manufacturing tab holds pre-assembly and operations, for Rushroom only", () => {
+  // Matte 2026-12-07: Manufacturing must have its own tab.
   const app = read("assets/app.js");
-  const tabs = app.slice(app.indexOf("const TAB_DEFS = ["), app.indexOf("const tabPanels = {};"));
-  assert.ok(tabs.indexOf('id: "drawings"') < tabs.indexOf('id: "manufacturing"') && tabs.indexOf('id: "manufacturing"') < tabs.indexOf('id: "images"'),
-    "Manufacturing sits right after Drawings");
+  const tabs = app.slice(app.indexOf("const TAB_DEFS = ["), app.indexOf("const TAB_MOVED"));
   assert.ok(tabs.includes('...(role === "rushroom" ? [{ id: "manufacturing", label: "Manufacturing" }] : [])'), "only Rushroom sees it");
-  const panel = app.slice(app.indexOf('tabPanels["manufacturing"] = '), app.indexOf('tabPanels["images"]'));
+  const panel = app.slice(app.indexOf('if (role === "rushroom") tabPanels["manufacturing"] = '), app.indexOf('tabPanels["history"]'));
   assert.ok(panel.includes("preAssemblyRow(componentId, token)") && panel.includes("operationsRow(componentId, token)"), "both live in the Manufacturing tab");
   const properties = app.slice(app.indexOf("propertiesSection = el("), app.indexOf("propertiesSection = el(") + 2500);
-  assert.ok(!properties.includes("preAssemblyRow(") && !properties.includes("operationsRow("), "Overview no longer holds them");
+  assert.ok(!properties.includes("preAssemblyRow(") && !properties.includes("operationsRow("), "Overview does not hold them");
   assert.ok(app.includes('"Built ahead of orders"') && app.includes('"Operations at the hub and on site"'), "the tab has its two headings");
 });
 

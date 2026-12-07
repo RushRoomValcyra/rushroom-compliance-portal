@@ -56,7 +56,8 @@ test("cost code never reaches the supplier page; Order Operations gets only a un
 
 test("the panel and toolbar only offer cost to Rushroom", () => {
   const app = read("assets/app.js");
-  assert.ok(/role === "rushroom" && window\.PortalCost \? \[\{ id: "cost", label: "Cost" \}\]/.test(app));
+  // Since 2026-12-07 cost sits inside the card's Cost & sourcing tab, mounted for Rushroom only.
+  assert.ok(/const costHost = role === "rushroom" && window\.PortalCost \? el\("div"/.test(app));
   assert.ok(/role === "rushroom" && window\.PortalCost \? el\("button"/.test(app));
 });
 

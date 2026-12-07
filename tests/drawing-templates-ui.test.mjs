@@ -131,8 +131,10 @@ test("part type on parts: picker, properties row, list badge, chips, bulk bar, C
   assert.match(sel, /!t\.retired_at/);
   assert.match(app, /let partTypes = \[\];/);
   assert.match(app, /role === "rushroom"\s*\? API\.post\(token, "listPartTypes", \{\}\)\.catch\(\(\) => \(\{ part_types: \[\] \}\)\)/);
-  assert.match(app, /lbl\("Part type"\), ptSel/);
-  assert.match(app, /ptChanged\s*\? API\.post\(token, "setComponentPartType"/);
+  // 2026-12-07: the part type is "Drawing template" on the card's CAD & Drawings tab, with its own Save.
+  assert.match(app, /lbl\("Drawing template \(part type\)"\)/);
+  assert.match(app, /tabPanels\["drawings"\]\s*= el\("div", \{ style: "display:none" \}, \[\s*\.\.\.\(drawingTemplateRow/);
+  assert.match(app, /API\.post\(token, "setComponentPartType", \{ component_id: componentId, part_type_id: ptSel\.value \|\| null \}\)/);
   assert.match(app, /class: "dtpl-badge"/);
   assert.match(app, /class: "dtpl-type-chips"/);
   assert.match(app, /chip\("none", "No part type"\)/);
@@ -163,10 +165,10 @@ test("the part type select never drops a value it was given, and Save sends it o
   const sel = app.slice(app.indexOf("function partTypeSelect("), app.indexOf("const categoryRequiredFor"));
   assert.match(sel, /const missing = value && !types\.some\(\(t\) => t\.id === value\)/);
   assert.match(sel, /missing \? el\("option", \{ value \}/);
-  const save = app.slice(app.indexOf("const ptSel = partTypeSelect(ptInitial);"), app.indexOf("if (ptChanged && nodeData)"));
-  assert.match(save, /ptSel\.addEventListener\("change", \(\) => \{ ptTouched = true; \}\)/);
-  assert.match(save, /const ptChanged = ptTouched && ptSel\.value !== ptInitial;/);
-  assert.match(save, /r\.refused\.length \? false : saved/, "a refused part type leaves the bar green");
+  const save = app.slice(app.indexOf("const ptSave = el("), app.indexOf("drawingTemplateRow = el("));
+  assert.match(save, /ptSave\.disabled = ptSel\.value === \(nodeData\?\.part_type_id \|\| ""\)/, "Save is live only when the type changed");
+  assert.match(save, /res\.refused\.length \? false : res/, "a refused part type leaves the bar red");
+  assert.match(save, /if \(refused\) \{ ptSel\.value = before;/, "a refused type puts the select back");
 });
 
 test("the bulk bar keeps its chosen type across repaints and never assigns an untouched —", () => {

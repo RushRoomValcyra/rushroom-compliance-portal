@@ -835,3 +835,32 @@ colour and a plain-link holder are refused; with the holders replaced, retiring 
 out) set 46 articles inactive and closed 152 links they hold; a second retire is refused; the browser
 roles cannot call the function. Today retiring White would be refused: 6 assemblies hold White doors
 by a plain link.
+
+### The redesigned pages (2026-12-07, v530, no migration)
+
+Matte called the first family grid unacceptable (stacked tab rows, mixed chips with ×, RR numbers in
+every cell, Create missing on every column). The pages were redrawn from his approved mockup
+(https://claude.ai/artifact/B8vd86Jai6sQooaDRnYj5G). Only the screens changed: every button opens the
+same preview and saves through the same database function as before.
+
+- **Navigation.** A breadcrumb (Product BOM › Variants › Product families › family) replaces the
+  Variants sub-tab row. Variant groups, Attributes and Articles that need work (the old Gaps tab) sit
+  under More. The page last open is remembered (`paneSubTab.variants`, same ids as the old tabs).
+- **Product families.** Find a family, Needs work / Active / Draft / All, 25 per page. Needs work is
+  `gaps_only`. The Needs work column fills "N needed now" from the resolver after the page is drawn.
+  New product family creates a draft (`createProductFamily`): no parts, no colours, nothing reaches a
+  key or an order. "Choices" counts every attribute's offers, not panel colours only (the list
+  function does not split them).
+- **A family.** One primary button, Add a colour (admins). Four numbers: parts made in the sold
+  colour; articles to create for the colour with most empty cells (Create them); articles without a
+  supplier number (Show them switches the grid to Needs work); storefront keys waiting for a missing
+  article (from the resolver; keys, not orders). What this family sells is one row per attribute; a
+  choice with an action is a button with a menu: Phase out, Retire (from phasing out), Create the
+  missing articles. There is no × anywhere.
+- **The grid.** One column attribute at a time (Columns select), rows are geometries with their other
+  attributes in words ("with handle cutout", "flat"), Needs work | All parts, Find a part. A cell
+  says Ready, Needs supplier no., Needs cost, Not created (or "Not created · N keys waiting" once the
+  resolver answers) or Retired; a cell with an article opens it in a new tab. Columns of a value no
+  offer sells only show articles that exist; their empty cells are not work.
+- Tests: `tests/variant-families.test.mjs` pins the wiring and the words.
+

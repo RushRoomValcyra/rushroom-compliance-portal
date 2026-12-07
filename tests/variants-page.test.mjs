@@ -99,7 +99,7 @@ test("wording: these are variant groups, never families (Matte 2026-12-07); prod
   for (const old of ['"New family"', '"Create family"', 'label: "Families"', '"FAMILY")', '"Link a family…"', '}, "fam")', "Family links and stocked variants are made in a migration"]) {
     assert.ok(!app.includes(old), `app.js still says ${old}`);
   }
-  assert.match(app, /label: "Variant groups", icon: "layers", build: familiesTab/);
+  assert.match(app, /label: "Variant groups", build: familiesTab/);
   const core = read("supabase/functions/_shared/variant-change-core.mjs");
   assert.doesNotMatch(core, /"Family not found"|Give the family a name|Choose a family"/);
 });

@@ -55,14 +55,31 @@ test("portal-api serves the four actions, Rushroom only, one database function e
 });
 
 test("the page: Product families first, paged lists, the resolver check after the page", () => {
-  assert.match(app, /\{ id: "product-families", label: "Product families", icon: "grid", build: \(\) => productFamiliesTab\(token\) \}/);
-  assert.match(app, /\{ id: "gaps", label: "Gaps", icon: "gauge", build: \(\) => variantGapsTab\(token\) \}/);
+  // Redesign (Matte 2026-12-07): a breadcrumb, no sub-tab row; the other pages sit under More.
+  const view = app.slice(app.indexOf("async function variantsView("), app.indexOf("function varMenu("));
+  assert.doesNotMatch(view, /subTabs\(/);
+  assert.match(view, /class: "var-crumbs", "aria-label": "Breadcrumb"/);
+  assert.match(view, /\{ id: "gaps", label: "Articles that need work", build: \(\) => variantGapsTab\(token\) \}/);
+  assert.match(view, /\{ id: "families", label: "Variant groups", build: familiesTab \}/);
+  assert.match(view, /\{ id: "attributes", label: "Attributes", build: attributesTab \}/);
+  assert.match(view, /wrap\.replaceChildren\(productFamiliesTab\(token, nav, needs\)\)/);
   assert.doesNotMatch(app, /label: "Coverage"/);
-  for (const a of ["listProductFamilyPage", "getProductFamilyGrid", "listVariantGaps", "listVariantNeeds"]) assert.match(app, new RegExp(`"${a}"`));
-  // The whole-register model is only asked for by the two tabs that use it.
+  for (const a of ["listProductFamilyPage", "getProductFamilyGrid", "listVariantGaps", "listVariantNeeds", "createProductFamily"]) assert.match(app, new RegExp(`"${a}"`));
+  // The whole-register model is only asked for by the two pages that use it.
   assert.match(app, /\(modelP \|\|= API\.post\(token, "listVariantModel", \{\}\)\)/);
-  // The list and the grid draw first and fill Needed now when the resolver answers.
+  // The list and the grid draw first and fill the resolver's numbers when it answers.
   const fams = app.slice(app.indexOf("function productFamiliesTab("), app.indexOf("function productFamilyGrid("));
   assert.ok(fams.indexOf('"listProductFamilyPage"') < fams.indexOf("await needs()"));
-  assert.match(app, /const LIMIT = 200;/);
+  assert.match(fams, /const LIMIT = 25;/);
+  assert.match(fams, /work: \{ gaps_only: true \}, active: \{ status: "active" \}, draft: \{ status: "draft" \}, all: \{\}/);
+  const grid = app.slice(app.indexOf("function productFamilyGrid("), app.indexOf("function variantGapsTab("));
+  assert.ok(grid.indexOf('"getProductFamilyGrid"') < grid.indexOf("await needs()"));
+  assert.match(grid, /const LIMIT = 200;/);
+  // Plain words in the cells, no RR number, no per-column action, no × on a choice.
+  assert.match(grid, /ready: "Ready", supplier: "Needs supplier no\.", cost: "Needs cost", missing: "Not created"/);
+  assert.doesNotMatch(grid, /var-col-act|var-chip-act|"×"/);
+  // One primary action, for admins: Add a colour. Phase out and Retire sit in the choice's menu.
+  assert.match(grid, /admin \? actionBtn\("Add a colour", null, \{ primary: true/);
+  assert.match(grid, /label: `Phase out \$\{o\.label\}`/);
+  assert.match(grid, /label: `Retire \$\{o\.label\}`, danger: true/);
 });

@@ -13483,14 +13483,13 @@
         return el("tr", { class: "var-click", tabindex: "0", onclick: () => nav.family(f.id), onkeydown: (ev) => { if (ev.key === "Enter") nav.family(f.id); } }, [
           el("td", {}, [el("strong", {}, f.name), el("div", { class: "muted", style: "font-size:var(--fs-xs)" }, f.code)]),
           el("td", {}, familyStatusBadge(f.status)),
-          el("td", {}, [`${f.offers_active} sold`, f.offers_planned ? ` · ${f.offers_planned} planned` : ""].join("")),
           el("td", {}, String(f.articles)),
           work,
         ]);
       });
       list.replaceChildren(
         el("table", { class: "data-table var-families" }, [
-          el("thead", {}, el("tr", {}, ["Family", "Status", "Choices", "Parts", "Needs work"].map((h) => el("th", {}, h)))),
+          el("thead", {}, el("tr", {}, ["Family", "Status", "Parts", "Needs work"].map((h) => el("th", {}, h)))),
           el("tbody", {}, rows),
         ]),
         pager(page.total, state.offset, LIMIT, (o) => { state.offset = o; load(); }),

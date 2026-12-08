@@ -342,7 +342,7 @@ test("the page, run: Decide, the preview, Save, the saved type, an edit after a 
   noBtn("Render");
   assert.deepEqual(host.querySelectorAll(".sheet-tab").map(text), ["Rules (0)"], "Rules only");
   const pane = host.querySelector(".dtpl-pane");
-  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Board thickness Set Edge round Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden 3D cover Off Inside face Outside face Set depth groove interrupted see sheet through c\/c count 4x 4× Set Edges Front edge as modelled ✎ /);
+  assert.match(text(pane), /^Lines General tolerance Set Outline Set Hole positions Set .* Counterbore depth Set Board thickness Set Edge round Set CTQ positions Set Face sheets top band first bottom band first House style Arrow Text Visible Thin Hidden 3D cover Off Inside face Outside face Set depth groove interrupted see sheet through c\/c count 4x 4× Set Edges Front edge as modelled ✎ /);
   assert.doesNotMatch(text(host.querySelector(".drawing-rail")), /Marks|Catch|Verdict/);
   // One tolerance line set: label outside its box, Set live only when the value moved.
   const dts = pane.querySelectorAll("dt");
@@ -896,7 +896,7 @@ test("the page, run: a type sandbox's '3D cover face' — one row, Set, the Chan
   const set = () => find(row(), "button", "Set")[0];
   // One row, the label outside the box, no other words; a type sandbox has no House style row. The Recipe row follows it (v508).
   assert.equal(styleRows().length, 2);
-  assert.equal(text(styleRows()[1]), "Recipe None Plinth Removable back panel Fixed back panel Loose shelf / top panel Fixed / LED shelf Bottom panel Drawer front Universal plinth Edge-drilled shelf Door Set");
+  assert.equal(text(styleRows()[1]), "Recipe None Plinth Removable back panel Fixed back panel Loose shelf / top panel Fixed / LED shelf Bottom panel Drawer front Universal plinth Edge-drilled shelf Door Side panel Set");
   assert.equal(text(row()), "3D cover face As the Base Inside face Outside face Set");
   assert.equal(face().value, "");
   assert.equal(set().disabled, true, "off until the choice moves");

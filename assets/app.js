@@ -13331,7 +13331,8 @@
     const attributesTab = () => fromModel("attributesTab");
     // The pages under More. Ids are the persisted keys from the old sub-tabs.
     const PAGES = [
-      { id: "gaps", label: "Articles that need work", build: () => variantGapsTab(token) },
+      { id: "gaps", label: "Articles that need work", build: () => variantGapsTab(token, nav) },
+      { id: "supplier-import", label: "Import from a supplier sheet", build: () => supplierImportPage(token) },
       { id: "families", label: "Variant groups", build: familiesTab },
       { id: "attributes", label: "Attributes", build: attributesTab },
     ];
@@ -13477,7 +13478,7 @@
       if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.show !== "all" ? "No product family matches." : "No product families yet.")); return; }
       const workCells = new Map();
       const rows = page.rows.map((f) => {
-        const workParts = [f.no_supplier_no ? `${f.no_supplier_no} no supplier no.` : null, f.no_cost ? `${f.no_cost} no cost` : null].filter(Boolean);
+        const workParts = [f.no_supplier_no ? `${f.no_supplier_no} no OEM no.` : null, f.no_cost ? `${f.no_cost} no cost` : null].filter(Boolean);
         const work = el("td", { class: workParts.length ? "var-warn" : "muted" }, workParts.join(" · ") || "Nothing");
         workCells.set(f.id, { td: work, parts: workParts });
         return el("tr", { class: "var-click", tabindex: "0", onclick: () => nav.family(f.id), onkeydown: (ev) => { if (ev.key === "Enter") nav.family(f.id); } }, [
@@ -13727,7 +13728,7 @@
       // --- The grid: one column attribute at a time ---
       const LIMIT = 200;
       const gridView = { col: main?.col ?? null, show: main && main.rows.some((r) => r.work) ? "work" : "all", search: "", shown: LIMIT };
-      const STATE_TEXT = { ready: "Ready", supplier: "Needs supplier no.", cost: "Needs cost", missing: "Not created", retired: "Retired", none: "—" };
+      const STATE_TEXT = { ready: "Ready", supplier: "Needs OEM no.", cost: "Needs cost", missing: "Not created", retired: "Retired", none: "—" };
       const search = el("input", { class: "up-text", type: "search", placeholder: "Find a part", "aria-label": "Find a part" });
       let timer = null;
       search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { gridView.search = search.value.trim().toLowerCase(); gridView.shown = LIMIT; drawGrid(); }, 200); };
@@ -13834,8 +13835,175 @@
     return box;
   }
 
+  // Supplier import (0091, Matte 2026-12-08): a supplier's sheet loads the OEM
+  // number, the supplier and the unit cost onto our articles. Paste or choose a
+  // CSV, check the columns, look at every row and the end-to-end impact, then
+  // save once. Nothing is written before Save; an empty cell changes nothing.
+  const IMPORT_FIELDS = [
+    ["article", "Our article (RR number or name)"], ["oem", "OEM number"], ["supplier", "Supplier"],
+    ["cost", "Unit cost"], ["currency", "Currency"],
+  ];
+  const IMPORT_STATUS = { new: "New", change: "Change", same: "No change", unmatched: "Not found", ambiguous: "Several match", error: "Can't load" };
+  const IMPORT_FIELD_WORD = { oem: "OEM no.", supplier: "Supplier", cost: "Cost" };
+  function supplierImportPage(token) {
+    const box = el("div", { class: "var-import" });
+    const state = { text: "", columns: null, supplier_id: "", currency: "", preview: null, busy: false };
+    const area = el("textarea", { class: "up-text var-import-text", rows: "8", spellcheck: "false",
+      placeholder: "Paste the rows from the supplier's sheet here, with the header row.\nRR-1001\tH-9071274\tHettich\t2,35\tEUR",
+      "aria-label": "The supplier's sheet" });
+    const file = el("input", { type: "file", accept: ".csv,.tsv,.txt,text/csv,text/plain", "aria-label": "Choose a CSV file" });
+    const fileNote = el("span", { class: "muted" }, "Excel: save the sheet as CSV first, or copy the cells and paste them.");
+    file.onchange = async () => {
+      const f = file.files?.[0];
+      if (!f) return;
+      if (/\.xlsx?$/i.test(f.name)) { fileNote.textContent = "That is an Excel file. Save it as CSV, or copy the cells and paste them."; return; }
+      area.value = await f.text();
+      fileNote.textContent = f.name;
+      state.columns = null;
+      preview();
+    };
+    const supplierSel = el("select", { class: "up-text", "aria-label": "Supplier for every row" }, el("option", { value: "" }, "Supplier: from the sheet"));
+    const currencySel = el("select", { class: "up-text", "aria-label": "Currency when the sheet names none" },
+      [el("option", { value: "" }, "Currency: from the sheet or supplier"), ...["SEK", "EUR", "USD", "PLN"].map((c) => el("option", { value: c }, c))]);
+    supplierSel.onchange = () => { state.supplier_id = supplierSel.value; if (state.preview) preview(); };
+    currencySel.onchange = () => { state.currency = currencySel.value; if (state.preview) preview(); };
+    const out = el("div", {});
+    const note = el("p", { class: "var-import-note", role: "status" });
+    const previewBtn = actionBtn("Preview", null, { primary: true, onClick: () => { state.columns = null; preview(); } });
+
+    const body = () => ({ text: area.value, columns: state.columns || undefined,
+      supplier_id: state.supplier_id || undefined, currency: state.currency || undefined });
+
+    async function preview() {
+      if (!state.busy) note.textContent = "";
+      if (!area.value.trim()) { out.replaceChildren(el("p", { class: "error" }, "Paste the sheet, or choose a CSV file.")); return; }
+      out.replaceChildren(el("div", { class: "loading" }, "Reading the sheet and checking every row…"));
+      let p;
+      try { p = await API.post(token, "previewSupplierImport", body()); }
+      catch (ex) { out.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
+      state.preview = p;
+      state.columns = p.columns;
+      if (supplierSel.options.length === 1) for (const s of p.suppliers || []) supplierSel.append(el("option", { value: s.id }, s.name));
+      supplierSel.value = state.supplier_id;
+      draw(p);
+    }
+
+    function draw(p) {
+      const c = p.counts;
+      const colPick = el("div", { class: "var-import-cols" }, IMPORT_FIELDS.map(([f, label]) => {
+        const sel = el("select", { class: "up-text", "aria-label": label },
+          [el("option", { value: "" }, "— not in the sheet"), ...p.headers.map((h, i) => el("option", { value: String(i) }, h || `Column ${i + 1}`))]);
+        sel.value = p.columns[f] == null ? "" : String(p.columns[f]);
+        sel.onchange = () => { state.columns = { ...state.columns, [f]: sel.value === "" ? null : Number(sel.value) }; preview(); };
+        const ex = p.columns[f] == null ? "" : (p.sample || []).map((r) => r[p.columns[f]]).filter(Boolean).slice(0, 2).join(", ");
+        return el("label", { class: "var-import-col" }, [el("span", {}, label), sel, ex ? el("span", { class: "muted" }, `e.g. ${ex}`) : null].filter(Boolean));
+      }));
+      const sum = (num, text, todo) => el("div", { class: `var-sum${todo ? " var-sum-todo" : ""}` }, [el("span", { class: "var-sum-num" }, String(num)), el("span", {}, text)]);
+      const summary = el("div", { class: "var-summary" }, [
+        sum(c.new + c.change, `article${c.new + c.change === 1 ? "" : "s"} to update`),
+        sum(c.same, "already as the sheet says"),
+        sum(c.unmatched + c.ambiguous, "rows that match no single article", c.unmatched + c.ambiguous > 0),
+        sum(c.error, "rows that can't be loaded", c.error > 0),
+      ]);
+
+      // End to end, before anything is saved (Matte 2026-12-02).
+      const imp = p.impact || {};
+      const o = p.orders;
+      const orderText = !c.cost ? "No cost changes, so no order line is touched."
+        : !o ? "Order Operations was not asked."
+        : o.status !== "ok" ? `Order Operations could not be reached (${o.error || o.status}). Open lines are not known.`
+        : (() => {
+            const nums = [...new Set((o.lines || []).map((l) => l.order_number))];
+            return nums.length
+              ? `${(o.lines || []).length} open order line${o.lines.length === 1 ? "" : "s"} hold a re-costed article (${nums.slice(0, 8).join(", ")}${nums.length > 8 ? ` and ${nums.length - 8} more` : ""}). They keep the cost they were resolved with; a line resolved again gets the new cost.`
+              : "No open order line holds a re-costed article.";
+          })();
+      const keyList = (imp.keys || []).map((k) => el("li", {}, [el("code", {}, k.source_key), k.match === "base" ? el("span", { class: "muted" }, " (all colours)") : null].filter(Boolean)));
+      const asmList = (imp.assemblies || []).map((a) => el("li", {}, [a.part_number ? el("strong", {}, `${a.part_number} `) : null, a.name].filter(Boolean)));
+      const impact = el("div", { class: "var-card" }, [
+        el("h3", {}, "What this changes end to end"),
+        el("ul", { class: "var-import-impact" }, [
+          el("li", {}, [el("strong", {}, "Storefront keys, resolver and picking: "), "unchanged. No link, mapping, attribute or article status moves, so every key builds the same parts."]),
+          el("li", {}, [el("strong", {}, "Costing: "), c.cost
+            ? `${c.cost} article cost${c.cost === 1 ? "" : "s"} change. The cost roll-up of ${imp.assemblies_total} assembl${imp.assemblies_total === 1 ? "y" : "ies"} above them moves, and ${imp.keys_total} live key${imp.keys_total === 1 ? "" : "s"} reach one.`
+            : "no cost changes."]),
+          el("li", {}, [el("strong", {}, "Order lines: "), orderText]),
+          el("li", {}, [el("strong", {}, "Purchasing: "), c.supplier
+            ? `${c.supplier} article${c.supplier === 1 ? "" : "s"} get a supplier. Order Operations' purchase order form lists them under that supplier.`
+            : "no supplier changes."]),
+          c.oem ? el("li", {}, [el("strong", {}, "OEM numbers: "), `${c.oem} set. With a cost, the article counts as ready to buy on the Variants pages.`]) : null,
+          c.not_variant ? el("li", { class: "muted" }, `${c.not_variant} of the articles are not in a variant group; they are updated the same way.`) : null,
+        ].filter(Boolean)),
+        keyList.length || asmList.length ? el("details", {}, [
+          el("summary", {}, "Show the assemblies and keys"),
+          el("div", { class: "var-import-lists" }, [
+            el("div", {}, [el("h4", {}, `Assemblies (${imp.assemblies_total})`), el("ul", {}, asmList), imp.assemblies_total > asmList.length ? el("p", { class: "muted" }, `and ${imp.assemblies_total - asmList.length} more`) : null].filter(Boolean)),
+            el("div", {}, [el("h4", {}, `Keys (${imp.keys_total})`), el("ul", {}, keyList), imp.keys_total > keyList.length ? el("p", { class: "muted" }, `and ${imp.keys_total - keyList.length} more`) : null].filter(Boolean)),
+          ]),
+        ]) : null,
+      ].filter(Boolean));
+
+      const rows = (p.items || []).map((it) => el("tr", { class: `var-import-${it.status}` }, [
+        el("td", { class: "muted" }, String(it.row)),
+        el("td", {}, it.component
+          ? el("a", { href: partHref(it.component.id), target: "_blank", rel: "noopener" }, [el("strong", {}, it.component.part_number || "—"), el("span", { class: "muted" }, ` ${it.component.name}`)])
+          : it.ref || el("span", { class: "muted" }, "—")),
+        el("td", {}, IMPORT_STATUS[it.status] || it.status),
+        el("td", {}, it.fields.length
+          ? el("div", { class: "var-import-diff" }, it.fields.map((f) => el("div", {}, [
+              el("span", { class: "muted" }, `${IMPORT_FIELD_WORD[f.field]}: `),
+              f.before ? el("s", { class: "muted" }, f.before) : null, f.before ? " → " : null, el("span", {}, f.after)].filter(Boolean))))
+          : el("span", { class: "var-warn" }, it.notes.join(". "))),
+      ]));
+      const table = rows.length ? el("table", { class: "data-table var-import-table" }, [
+        el("colgroup", {}, [el("col", { style: "width:4rem" }), el("col", { style: "width:30%" }), el("col", { style: "width:9rem" }), el("col", {})]),
+        el("thead", {}, el("tr", {}, ["Row", "Article", "Status", "What changes"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, rows),
+      ]) : el("p", { class: "muted" }, "Every row that matched is already as the sheet says.");
+
+      const n = c.new + c.change;
+      const saveBtn = actionBtn(n ? `Save ${n} article${n === 1 ? "" : "s"}` : "Nothing to save", null, { primary: true, disabled: !p.can_save, onClick: save });
+      out.replaceChildren(
+        el("div", { class: "var-card" }, [el("h3", {}, "Columns"), colPick, p.too_many ? el("p", { class: "var-warn" }, `Only the first ${p.max_rows} rows are read. Split the sheet.`) : null].filter(Boolean)),
+        ...(p.problems || []).map((t) => el("p", { class: "error" }, t)),
+        summary, impact,
+        el("div", { class: "var-card" }, [
+          el("h3", {}, "Rows that change or need a look"),
+          table,
+          p.items_hidden ? el("p", { class: "muted" }, `and ${p.items_hidden} more rows, saved the same way`) : null,
+        ].filter(Boolean)),
+        el("div", { class: "var-import-save" }, [el("span", { class: "muted" }, "An empty cell leaves the value as it is. Costs are saved as the actual cost; transport and customs stay."), saveBtn]),
+      );
+    }
+
+    async function save() {
+      if (state.busy || !state.preview) return;
+      state.busy = true;
+      try {
+        const r = await API.post(token, "saveSupplierImport", { ...body(), columns: state.columns, fingerprint: state.preview.fingerprint });
+        const s = r.saved || {};
+        note.textContent = (`Saved: ${s.articles} article${s.articles === 1 ? "" : "s"} (${s.oem_numbers} OEM numbers, ${s.suppliers} suppliers, ${s.costs} costs).`);
+        await preview();
+      } catch (ex) {
+        if (/changed since the preview/.test(ex.message)) { note.textContent = "Something changed since the preview. Here is the new one."; await preview(); }
+        else { note.textContent = ""; out.prepend(el("p", { class: "error" }, ex.message)); }
+      } finally { state.busy = false; }
+    }
+
+    box.append(
+      el("div", { class: "var-card" }, [
+        el("p", { style: "margin:0 0 0.6rem" }, "Load OEM numbers, suppliers and unit costs from a supplier's price list. Each row needs our article (RR number or exact name); the other columns are optional."),
+        area,
+        el("div", { class: "var-toolbar", style: "margin:0.6rem 0 0" }, [file, fileNote]),
+        el("div", { class: "var-toolbar", style: "margin:0.6rem 0 0" }, [supplierSel, currencySel, previewBtn]),
+      ]),
+      note, out,
+    );
+    return box;
+  }
+
   // Articles that are not ready to buy, across every family, one page at a time.
-  function variantGapsTab(token) {
+  function variantGapsTab(token, nav) {
     const box = el("div", {});
     const state = { state: "", search: "", offset: 0 };
     const LIMIT = 100;
@@ -13843,7 +14011,7 @@
     const which = el("select", { class: "up-text", "aria-label": "Gap" });
     const setOptions = (counts) => which.replaceChildren(
       el("option", { value: "" }, "Any gap"),
-      el("option", { value: "no_supplier_no" }, `No supplier article no.${counts ? ` (${counts.no_supplier_no})` : ""}`),
+      el("option", { value: "no_supplier_no" }, `No OEM or supplier part no.${counts ? ` (${counts.no_supplier_no})` : ""}`),
       el("option", { value: "no_cost" }, `No cost${counts ? ` (${counts.no_cost})` : ""}`));
     setOptions(null);
     const list = el("div", {});
@@ -13858,7 +14026,7 @@
       catch (ex) { if (mine === seq) list.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
       if (mine !== seq) return;
       const keep = which.value; setOptions(page.counts); which.value = keep;
-      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Every article in a variant group has a supplier article number and a cost.")); return; }
+      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Every article in a variant group has an OEM or supplier part number and a cost.")); return; }
       list.replaceChildren(
         el("table", { class: "data-table" }, [
           el("thead", {}, el("tr", {}, ["Article", "Attributes", "Variant group", "Product family", "Missing", "Supplier"].map((h) => el("th", {}, h)))),
@@ -13867,14 +14035,14 @@
             el("td", {}, el("span", { class: "var-chips" }, Object.entries(r.attributes || {}).map(([k, v]) => el("span", { class: "var-chip", title: plainValue(k) }, plainValue(v))))),
             el("td", {}, r.group_name || "—"),
             el("td", {}, r.family_name || "—"),
-            el("td", { class: "var-warn" }, [r.no_supplier_no ? "Supplier no." : null, r.no_cost ? "Cost" : null].filter(Boolean).join(", ")),
+            el("td", { class: "var-warn" }, [r.no_supplier_no ? "OEM no." : null, r.no_cost ? "Cost" : null].filter(Boolean).join(", ")),
             el("td", {}, r.supplier || el("span", { class: "muted" }, "—")),
           ]))),
         ]),
         pager(page.total, state.offset, LIMIT, (o) => { state.offset = o; load(); }),
       );
     }
-    box.replaceChildren(el("div", { class: "var-toolbar" }, [search, which]), list);
+    box.replaceChildren(el("div", { class: "var-toolbar" }, [search, which, nav ? actionBtn("Import from a supplier sheet", null, { onClick: () => nav.page("supplier-import") }) : null].filter(Boolean)), list);
     load();
     return box;
   }

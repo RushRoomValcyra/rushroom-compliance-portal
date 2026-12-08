@@ -91,6 +91,7 @@ import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-compone
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
 import { VARIANT_EDIT_ACTIONS, handleVariantEdit, liveKeys } from "./handlers/variant-edit.ts";
 import { VARIANT_FAMILY_ACTIONS, handleVariantFamilyAction } from "./handlers/variant-families.ts";
+import { SUPPLIER_IMPORT_ACTIONS, handleSupplierImport } from "./handlers/supplier-import.ts";
 import { buildRegister } from "../_shared/variant-model-core.mjs";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
@@ -8619,6 +8620,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
   // --- Variants at scale (0088): product families, the family grid, the gaps list — read only, paged in SQL --
   if (VARIANT_FAMILY_ACTIONS.has(action)) {
     return await handleVariantFamilyAction(action, body, { role, tdb, organizationId, fetchStorefrontKeys });
+  }
+
+  // --- Supplier import (0091): OEM numbers, suppliers and costs from a sheet, previewed then saved — role-checked inside --
+  if (SUPPLIER_IMPORT_ACTIONS.has(action)) {
+    return await handleSupplierImport(action, body, { role, tdb, organizationId, uid: (session.uid as string) || null });
   }
 
   // --- BOM: proposed actions for unmapped storefront keys — role-checked inside --

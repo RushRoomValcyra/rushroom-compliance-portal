@@ -59,7 +59,7 @@ test("the page: Product families first, paged lists, the resolver check after th
   const view = app.slice(app.indexOf("async function variantsView("), app.indexOf("function varMenu("));
   assert.doesNotMatch(view, /subTabs\(/);
   assert.match(view, /class: "var-crumbs", "aria-label": "Breadcrumb"/);
-  assert.match(view, /\{ id: "gaps", label: "Articles that need work", build: \(\) => variantGapsTab\(token\) \}/);
+  assert.match(view, /\{ id: "gaps", label: "Articles that need work", build: \(\) => variantGapsTab\(token, nav\) \}/);
   assert.match(view, /\{ id: "families", label: "Variant groups", build: familiesTab \}/);
   assert.match(view, /\{ id: "attributes", label: "Attributes", build: attributesTab \}/);
   assert.match(view, /wrap\.replaceChildren\(productFamiliesTab\(token, nav, needs\)\)/);
@@ -76,7 +76,7 @@ test("the page: Product families first, paged lists, the resolver check after th
   assert.ok(grid.indexOf('"getProductFamilyGrid"') < grid.indexOf("await needs()"));
   assert.match(grid, /const LIMIT = 200;/);
   // Plain words in the cells, no RR number, no per-column action, no × on a choice.
-  assert.match(grid, /ready: "Ready", supplier: "Needs supplier no\.", cost: "Needs cost", missing: "Not created"/);
+  assert.match(grid, /ready: "Ready", supplier: "Needs OEM no\.", cost: "Needs cost", missing: "Not created"/);
   assert.doesNotMatch(grid, /var-col-act|var-chip-act|"×"/);
   // One primary action, for admins: Add a colour. Phase out and Retire sit in the choice's menu.
   assert.match(grid, /admin \? actionBtn\("Add a colour", null, \{ primary: true/);

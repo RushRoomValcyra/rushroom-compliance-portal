@@ -864,3 +864,44 @@ same preview and saves through the same database function as before.
   offer sells only show articles that exist; their empty cells are not work.
 - Tests: `tests/variant-families.test.mjs` pins the wiring and the words.
 
+
+### Supplier import (2026-12-08, migration 0091, v532)
+
+Matte, 2026-12-08: "continue with the build", then "I don't have supplier article numbers? you mean
+OEM?". The Gateway keeps two numbers on a part: the **OEM number** (the maker's own,
+`component_metadata.manufacturer_part_number`, Specifications tab) and **Supplier part no.** (the
+seller's order number, only different when buying through a reseller). The import loads what Matte
+has: the OEM number, the supplier and the unit cost. Supplier part no. is not touched.
+
+- **Where.** Variants → More → Import from a supplier sheet, also a button on Articles that need work.
+- **The sheet.** Paste the cells (with the header row) or choose a CSV; tab, semicolon or comma.
+  Excel files must be saved as CSV first. Columns are guessed from the header words and can be
+  changed: our article (RR number, or the exact name), OEM number, supplier, unit cost, currency. A
+  sheet without our article matches on an OEM number already on file. "Price EUR" in the header, a
+  currency in the cell, the chosen currency or the supplier's register currency fill a missing one.
+  A supplier for every row can be chosen when the sheet has none. At most 2000 rows.
+- **Rows.** New, Change, No change, Not found, Several match (a name two articles share), Can't load
+  (not a cost, no currency, a supplier not in the register, the same article twice). An empty cell
+  leaves the value as it is: the import never clears anything. Suppliers come only from the
+  register (0076 matching: name or alias, company forms ignored); unknown names are refused, not
+  created.
+- **Preview, end to end** (Matte's rule, docs/BOM_IMPACT.md). Keys, resolver and picking: unchanged,
+  since no link, mapping, attribute or status moves. Costing: the assemblies above each re-costed
+  article (through plain links, variant-group links and stocked variants), whose roll-up moves, and
+  the live keys that reach one (`importImpact` in `_shared/supplier-import-core.mjs`). Order lines:
+  the open lines that hold a re-costed article (Order Operations, `gatherComponentsImpact`). Order
+  Operations stores `unit_cost_minor` per BOM entry when it resolves a line, so open lines keep the
+  cost they were resolved with (COGS included) and a line resolved again gets the new one.
+  Purchasing: articles that get a supplier appear under it in Order Operations' purchase order form
+  (`listSupplierArticles`).
+- **Save.** `saveSupplierImport` rebuilds the plan and refuses on a different fingerprint, then one
+  database function, `supplier_import_save()` (0091), writes it in one transaction: the OEM number
+  and the supplier on `component_metadata`, the cost on `component_costs` as kind `actual` with
+  `source_note` "Supplier import" (transport and customs kept; the 0049 trigger keeps the history).
+  The function refuses inactive or replaced articles, inactive suppliers and bad currencies again.
+- **Ready to buy** now means an OEM number **or** a supplier part number, and a cost (Matte's card,
+  2026-12-08). `variant_article_facts` and `variant_family_list` read both; the API state is still
+  `no_supplier_no`, the screens say "Needs OEM no.".
+- Tests: `tests/supplier-import.test.mjs`. Checked on a local copy with 0091: 8 variant articles
+  loaded with OEM numbers, Hettich and EUR costs, the readiness counts followed, and the function
+  refused a GBP cost and an empty import.

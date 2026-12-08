@@ -157,6 +157,10 @@ Retire a colour (0090, function only; docs/PLANNER_MAPPINGS.md "Retire and stock
         family_retire (admin), one database function variant_family_retire(); only from phasing_out, refused while an
         open order line or a plain-link holder has the colour; articles go inactive (0083 closes their links).
         make_variants now takes codes: stocked combinations only (Matte decision 5 of 2026-12-07)
+Supplier import (0091, functions only; docs/PLANNER_MAPPINGS.md "Supplier import"): a supplier's sheet loads the OEM
+        number (component_metadata.manufacturer_part_number), the supplier (register) and the actual cost onto articles;
+        previewSupplierImport / saveSupplierImport (fingerprint), one database function supplier_import_save(). An empty
+        cell clears nothing. Ready to buy = an OEM or supplier part number, and a cost (Matte 2026-12-08)
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -185,6 +189,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=531 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; drawing-spec-core.mjs ?v=527, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=532 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; drawing-spec-core.mjs ?v=527, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

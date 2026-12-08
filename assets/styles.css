@@ -1630,3 +1630,19 @@ select option { color: #16202e; background: #ffffff; }
 .var-st-none .var-dot { display: none; }
 .var-st-needed { color: #b42323; font-weight: 600; cursor: help; }
 .var-st-needed .var-dot { border: 2px solid #b42323; }
+/* Supplier import (0091): paste a sheet, check the columns, preview every row and the end-to-end impact. */
+.variants-page .var-import-text { width: 100%; font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-sm); }
+.variants-page .var-import-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0.75rem; }
+.variants-page .var-import-col { display: flex; flex-direction: column; gap: 0.25rem; font-size: var(--fs-sm); }
+.variants-page .var-import-col .muted { font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.variants-page .var-import-impact { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: var(--fs-sm); }
+.variants-page .var-import-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 0.6rem; font-size: var(--fs-sm); }
+.variants-page .var-import-lists ul { margin: 0; padding-left: 1.1rem; max-height: 16rem; overflow: auto; }
+.variants-page .var-import-table { width: 100%; table-layout: fixed; }
+.variants-page .var-import-table td { vertical-align: top; overflow-wrap: anywhere; }
+.variants-page .var-import-diff { display: flex; flex-direction: column; gap: 0.15rem; }
+.variants-page .var-import-new td:nth-child(3), .variants-page .var-import-change td:nth-child(3) { color: #2f6b3a; font-weight: 600; }
+.variants-page .var-import-unmatched td:nth-child(3), .variants-page .var-import-ambiguous td:nth-child(3), .variants-page .var-import-error td:nth-child(3) { color: #b42323; font-weight: 600; }
+.variants-page .var-import-save { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; position: sticky; bottom: 0; background: var(--bg, #fff); border-top: 1px solid var(--border, #e2e8f0); padding: 0.6rem 0; }
+.variants-page .var-import-note:empty { display: none; }
+.variants-page .var-import-note { color: #2f6b3a; font-weight: 600; margin: 0 0 0.75rem; }

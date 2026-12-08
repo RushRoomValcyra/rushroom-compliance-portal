@@ -13477,7 +13477,7 @@
       if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.show !== "all" ? "No product family matches." : "No product families yet.")); return; }
       const workCells = new Map();
       const rows = page.rows.map((f) => {
-        const workParts = [f.no_supplier_no ? `${f.no_supplier_no} no supplier no.` : null, f.no_cost ? `${f.no_cost} no cost` : null].filter(Boolean);
+        const workParts = [f.no_supplier_no ? `${f.no_supplier_no} no OEM no.` : null, f.no_cost ? `${f.no_cost} no cost` : null].filter(Boolean);
         const work = el("td", { class: workParts.length ? "var-warn" : "muted" }, workParts.join(" · ") || "Nothing");
         workCells.set(f.id, { td: work, parts: workParts });
         return el("tr", { class: "var-click", tabindex: "0", onclick: () => nav.family(f.id), onkeydown: (ev) => { if (ev.key === "Enter") nav.family(f.id); } }, [
@@ -13727,7 +13727,7 @@
       // --- The grid: one column attribute at a time ---
       const LIMIT = 200;
       const gridView = { col: main?.col ?? null, show: main && main.rows.some((r) => r.work) ? "work" : "all", search: "", shown: LIMIT };
-      const STATE_TEXT = { ready: "Ready", supplier: "Needs supplier no.", cost: "Needs cost", missing: "Not created", retired: "Retired", none: "—" };
+      const STATE_TEXT = { ready: "Ready", supplier: "Needs OEM no.", cost: "Needs cost", missing: "Not created", retired: "Retired", none: "—" };
       const search = el("input", { class: "up-text", type: "search", placeholder: "Find a part", "aria-label": "Find a part" });
       let timer = null;
       search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { gridView.search = search.value.trim().toLowerCase(); gridView.shown = LIMIT; drawGrid(); }, 200); };
@@ -13843,7 +13843,7 @@
     const which = el("select", { class: "up-text", "aria-label": "Gap" });
     const setOptions = (counts) => which.replaceChildren(
       el("option", { value: "" }, "Any gap"),
-      el("option", { value: "no_supplier_no" }, `No supplier article no.${counts ? ` (${counts.no_supplier_no})` : ""}`),
+      el("option", { value: "no_supplier_no" }, `No OEM or supplier part no.${counts ? ` (${counts.no_supplier_no})` : ""}`),
       el("option", { value: "no_cost" }, `No cost${counts ? ` (${counts.no_cost})` : ""}`));
     setOptions(null);
     const list = el("div", {});
@@ -13858,7 +13858,7 @@
       catch (ex) { if (mine === seq) list.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
       if (mine !== seq) return;
       const keep = which.value; setOptions(page.counts); which.value = keep;
-      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Every article in a variant group has a supplier article number and a cost.")); return; }
+      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Every article in a variant group has an OEM or supplier part number and a cost.")); return; }
       list.replaceChildren(
         el("table", { class: "data-table" }, [
           el("thead", {}, el("tr", {}, ["Article", "Attributes", "Variant group", "Product family", "Missing", "Supplier"].map((h) => el("th", {}, h)))),
@@ -13867,7 +13867,7 @@
             el("td", {}, el("span", { class: "var-chips" }, Object.entries(r.attributes || {}).map(([k, v]) => el("span", { class: "var-chip", title: plainValue(k) }, plainValue(v))))),
             el("td", {}, r.group_name || "—"),
             el("td", {}, r.family_name || "—"),
-            el("td", { class: "var-warn" }, [r.no_supplier_no ? "Supplier no." : null, r.no_cost ? "Cost" : null].filter(Boolean).join(", ")),
+            el("td", { class: "var-warn" }, [r.no_supplier_no ? "OEM no." : null, r.no_cost ? "Cost" : null].filter(Boolean).join(", ")),
             el("td", {}, r.supplier || el("span", { class: "muted" }, "—")),
           ]))),
         ]),

@@ -76,10 +76,19 @@ test("the page: Product families first, paged lists, the resolver check after th
   assert.ok(grid.indexOf('"getProductFamilyGrid"') < grid.indexOf("await needs()"));
   assert.match(grid, /const LIMIT = 200;/);
   // Plain words in the cells, no RR number, no per-column action, no × on a choice.
-  assert.match(grid, /ready: "Ready", supplier: "Needs supplier no\.", cost: "Needs cost", missing: "Not created"/);
+  assert.match(grid, /ready: "Ready", supplier: "Needs OEM no\.", cost: "Needs cost", missing: "Not created"/);
   assert.doesNotMatch(grid, /var-col-act|var-chip-act|"×"/);
   // One primary action, for admins: Add a colour. Phase out and Retire sit in the choice's menu.
   assert.match(grid, /admin \? actionBtn\("Add a colour", null, \{ primary: true/);
   assert.match(grid, /label: `Phase out \$\{o\.label\}`/);
   assert.match(grid, /label: `Retire \$\{o\.label\}`, danger: true/);
+});
+
+test("0091: an OEM number or a supplier part number counts as ready (Matte 2026-12-08)", () => {
+  const sql = readFileSync(join(root, "supabase/migrations/0091_oem_counts_ready.sql"), "utf8");
+  assert.doesNotMatch(sql, /\b(DELETE|DROP|TRUNCATE|UPDATE|INSERT)\b/i);
+  for (const fn of ["variant_article_facts", "variant_family_list"]) {
+    assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION ${fn}\\(`));
+  }
+  assert.equal((sql.match(/manufacturer_part_number/g) || []).length >= 2, true);
 });

@@ -174,6 +174,11 @@ Family recipes (v508, no new table; docs/DRAWING_TEMPLATES.md "Recipe"): a part 
         recipes/<name>.py on recipe_kit.py instead of the type's rules. Set in the type sandbox, one Save.
         The Base and a drawing's patch refuse the key. A new family = the engine's recipe first, then its
         name in TYPE_RECIPE_CHOICES (_shared/drawing-spec-core.mjs)
+Storefront geometry (0094, four new tables; docs/STOREFRONT_GEOMETRY.md): storefront_geometry_links (part ↔
+        module mesh, or not on the storefront), storefront_geometry_nodes (the live GLBs measured by the geometry
+        worker), cad_geometry_exports (STEP → GLB per released revision), storefront_geometry_decisions (approved /
+        rejected, pinned to the storefront GLB's sha; sandbox approved → in_sandbox → published | withdrawn).
+        Nothing here writes to the storefront: tools/geometry-worker/sandbox.py pushes a preview branch for Johan
 Custom fields (PROP-040): custom_spec_fields
 Standard costs (Order Operations 0077): standard_cost_versions
         (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
@@ -188,6 +193,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=536 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=536, template-rules-core.mjs ?v=508; standard-costs.js ?v=491)
+Frontend cache version: ?v=537 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=536, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; storefront-geometry.js ?v=537)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

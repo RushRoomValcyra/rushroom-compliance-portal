@@ -220,30 +220,68 @@ export function retiredLinks(edges, components) {
 /** Only assemblies named like this are expected to carry a part's name. */
 export const NAMED_PREFIX = /^prepared\b/i;
 
+/** Lower-case words of a text, without punctuation. */
+const nameWords = (t) => String(t || "").toLowerCase().match(/[a-z0-9\u00c0-\u024f]+/g) || [];
+
+/** Attribute keys whose value a name must say (a colour or a finish), as against a type such as door_type. */
+const SAYS_VALUE = /colou?r|finish/;
+
+/** The words a value can be written with in a name: its code ("chinchilla_grey") and its label ("Snow White"). */
+function valueWords(key, value, labels) {
+  const label = labels?.[key]?.[value] ?? "";
+  return new Set([...nameWords(String(value).replace(/_/g, " ")), ...nameWords(label)]);
+}
+
+/**
+ * Whether an assembly's name says that it holds `child` (Matte, 2026-12-08). Variant-aware:
+ * a part's own attribute values (colour, door type, handle type) are left out of its name
+ * before the loose match, so "Prepared M Left/Right Door - White - Black Bar Handle" holds
+ * "M Left/Right Flat Door - White": the flat door type is said by the handle ending.
+ * - A plain link must also have the part's colour or finish in the name (a White
+ *   assembly holding a Cashmere door is still flagged).
+ * - A family link (0085) holds every member on purpose: the generic name only has to
+ *   say the member's name without its values ("Prepared L Left/Right Door").
+ */
+export function nameSays(parentName, child, { family = false, labels = {} } = {}) {
+  const n = child?.name;
+  if (!n || !parentName) return false;
+  if (parentName.includes(n) || findLoose(parentName, n)) return true;
+  const attrs = child.attributes && typeof child.attributes === "object" ? child.attributes : {};
+  const strip = new Set();
+  for (const [k, v] of Object.entries(attrs)) if (v != null) for (const w of valueWords(k, v, labels)) strip.add(w);
+  if (!strip.size) return false;
+  const base = nameWords(n).filter((w) => !strip.has(w));
+  if (!base.length || !findLoose(parentName, base.join(" "))) return false;
+  if (family) return true;
+  const said = new Set(nameWords(parentName));
+  return Object.entries(attrs).every(([k, v]) =>
+    v == null || !SAYS_VALUE.test(k) || [...valueWords(k, v, labels)].some((w) => said.has(w)));
+}
+
 /**
  * Prepared assemblies whose name mentions none of the parts they hold, under any name those
- * parts have had. When the name carries an earlier name of one of them, the suggestion swaps
- * in the part's name now (the ending, such as " - Gold Knob Handle", stays).
+ * parts have had (nameSays: the parts' attribute values aside, and a family link counts by
+ * its members' shared name). When the name carries an earlier name of one of them, the
+ * suggestion swaps in the part's name now (the ending, such as " - Gold Knob Handle", stays).
  *
- * @param {Array} edges active
- * @param {Record<string,object>} components
+ * @param {Array} edges active, family links walked as one link per member (plainEdges)
+ * @param {Record<string,object>} components with `attributes`
  * @param {Record<string,string[]>} [pastNames] earlier names per component id
+ * @param {Record<string,Record<string,string>>} [labels] attribute key → value → label
  */
-export function nameMismatches(edges, components, pastNames = {}) {
+export function nameMismatches(edges, components, pastNames = {}, labels = {}) {
   const kids = new Map();
   for (const e of edges || []) {
+    if (e.variant) continue; // a stocked variant points at its generic; it is not held by it
     if (!kids.has(e.parent_id)) kids.set(e.parent_id, []);
-    kids.get(e.parent_id).push(e.child_id);
+    kids.get(e.parent_id).push({ id: e.child_id, family: !!e.family_group_id });
   }
   const out = [];
-  for (const [pid, children] of kids) {
+  for (const [pid, held] of kids) {
     const p = components[pid];
     if (!p || isRetired(p) || !NAMED_PREFIX.test(p.name || "")) continue;
-    const mentioned = children.some((cid) => {
-      const n = components[cid]?.name;
-      return n && (p.name.includes(n) || findLoose(p.name, n));
-    });
-    if (mentioned) continue;
+    if (held.some((h) => nameSays(p.name, components[h.id], { family: h.family, labels }))) continue;
+    const children = held.map((h) => h.id);
     let suggested = null;
     let because = null;
     for (const cid of children) {

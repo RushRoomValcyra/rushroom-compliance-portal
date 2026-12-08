@@ -130,6 +130,15 @@ Replace everywhere with the twin chosen and *retire* ticked (§3).
   assemblies are not named after their parts. On 2026-12-05 the check found two: *Prepared
   Wide Left/Right Door - White* (holds the M Left/Right door) and *Prepared Mid Panel - White*
   (holds the Shared (Middle) Side Panel).
+- **Variant-aware names (2026-12-08).** After the colour variant model (0085-0087) the check
+  flagged 26 of 47 assemblies whose names were right: *Prepared L Left/Right Door - White -
+  Black Bar Handle* holds *L Left/Right Flat Door - White* (the name says the handle, not
+  "Flat"), and the generic *Prepared L Left/Right Door* holds whole variant groups on purpose.
+  Now (`nameSays`): a part's own attribute values (colour, door type, handle type, as code or
+  register label) are left out of its name before the loose match; a plain link must still
+  have its colour or finish in the assembly's name, so a *White* name holding a Cashmere
+  door is flagged; a family link only needs the members' shared name. On live data 26 → 1:
+  *Prepared Mid Panel - White* (holds the Shared (Middle) Side Panel), as on 2026-12-05.
 
 **Not done:** names are not *built* from the contents (a door × handle × fittings matrix that
 generates assemblies, names and keys). That is the next step if names keep drifting.

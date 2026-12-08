@@ -15,6 +15,8 @@
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
 import { plainEdges } from "../../_shared/variant-core.mjs";
+import { hasNamingFields, namingFindings, namingLists } from "../../_shared/naming-core.mjs";
+import { loadNamingLists, NAMING_FIELDS } from "./naming.ts";
 import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets } from "../../_shared/bom-consistency-core.mjs";
 
 export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks"]);
@@ -41,7 +43,7 @@ export async function loadActiveBom(tdb: Tdb) {
     readAll(() => tdb("bom_edges")
       .select("id, parent_id, child_id, child_group_id, quantity, fitting_stage, is_reference, variant_condition")
       .is("effective_to", null).order("id")),
-    readAll(() => tdb("bom_components").select("id, name, part_number, type, lifecycle_status, attributes").order("id")),
+    readAll(() => tdb("bom_components").select(`id, name, part_number, type, lifecycle_status, attributes, part_type_id, ${NAMING_FIELDS}`).order("id")),
     readAll(() => tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id")
       .eq("is_active", true).order("id")),
     readAll(() => tdb("component_variant_members").select("id, group_id, component_id").order("id")),
@@ -92,14 +94,19 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const { edges, components, mappings } = await loadActiveBom(ctx.tdb);
       const keyCounts: Record<string, number> = {};
       for (const m of mappings) keyCounts[m.target_component_id] = (keyCounts[m.target_component_id] || 0) + 1;
-      const [past, labels] = await Promise.all([pastNames(ctx.tdb, components), valueLabels(ctx.tdb)]);
+      const [past, labels, lists] = await Promise.all([pastNames(ctx.tdb, components), valueLabels(ctx.tdb), loadNamingLists(ctx.tdb)]);
+      // An assembly that holds a variant group is generic: its name leaves the values out.
+      const generic = new Set(edges.filter((e: any) => e.family_group_id).map((e: any) => e.parent_id));
       return json({
         checked_keys: mappings.length,
         key_findings: keyOutliers(mappings, edges, components),
         identical: identicalAssemblies(edges, components, keyCounts),
         // docs/BOM_CONSISTENCY.md §4 and §7
         retired: retiredLinks(edges, components),
-        name_mismatches: nameMismatches(edges, components, past, labels),
+        // The loose check only for names not yet built from fields (§8 takes over the rest).
+        name_mismatches: nameMismatches(edges, components, past, labels).filter((m: any) => !hasNamingFields(components[m.id])),
+        // §8: names built from fields
+        naming: namingFindings(components, namingLists(lists), generic),
         // §8 and §9
         retired_targets: retiredTargets(mappings, components),
         conditional_links: conditionalLinks(edges, components),

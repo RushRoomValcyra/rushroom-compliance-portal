@@ -197,6 +197,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=538 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=536, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=537; storefront-geometry.js ?v=538)
+Frontend cache version: ?v=539 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=536, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=537; storefront-geometry.js ?v=539)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

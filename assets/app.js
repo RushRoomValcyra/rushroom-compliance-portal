@@ -5161,7 +5161,8 @@
       // Root is already shown as the list-row header — start from its children
       const topEdges = childrenOf[rootId] || [];
       topEdges.forEach((e, i) => {
-        walk(e.child_id, e.quantity, `${i + 1}`, 0, [], e.variant_condition, nodeMap[rootId] || { id: rootId }, e.id, i, topEdges.length, e.quantity, e.fitting_stage, e.is_reference);
+        // A family link straight under the root carries its sources too, or the row and its Edit dialog lose them.
+        walk(e.child_id, e.quantity, `${i + 1}`, 0, [], e.variant_condition, nodeMap[rootId] || { id: rootId }, e.id, i, topEdges.length, e.quantity, e.fitting_stage, e.is_reference, e.family_member, e.slot_sources);
       });
       return rows;
     }
@@ -5466,7 +5467,7 @@
                   isFam ? el("span", { title: "A variant group: one member is picked per order, by the attributes beside it", style: "font-size:0.6875rem;font-weight:700;background:#7c3aed1a;color:#7c3aed;border:1px dotted #7c3aed88;border-radius:4px;padding:0 5px;white-space:nowrap" }, "GROUP") : null,
                   !isFam && n.attributes ? el("span", { style: "font-size:0.6875rem;color:var(--muted,#8b93a1);white-space:nowrap" }, Object.values(n.attributes).join(" · ")) : null,
                 ].filter(Boolean)),
-                el("div", { style: "font-family:monospace;font-size:0.6875rem;color:var(--muted,#8b93a1);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" }, isFam ? `picks by ${picks || (n.attributes || []).join(", ")}` : n.part_number),
+                el("div", { style: `font-family:monospace;font-size:0.6875rem;color:var(--muted,#8b93a1);margin-top:1px;${isFam ? "white-space:normal" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis"}` }, isFam ? (picks || `picks by ${(n.attributes || []).join(", ")}`) : n.part_number),
               ]),
             ]),
             el("span", { style: "text-align:center;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, familyMember ? "or" : `×${edgeQty}`),
@@ -10344,7 +10345,7 @@
               const picks = fam && e.slot_sources ? slotSourceWords(e.slot_sources) : "";
               return el("tr", {}, [
                 el("td", {}, fam
-                  ? [el("span", { style: "font-weight:600" }, n.name || "Variant group"), el("span", { class: "muted", style: "margin-left:0.4rem;font-size:0.75rem" }, `variant group, picked by ${picks || (n.attributes || []).join(", ")}`)]
+                  ? [el("span", { style: "font-weight:600" }, n.name || "Variant group"), el("span", { class: "muted", style: "margin-left:0.4rem;font-size:0.75rem" }, `variant group · ${picks || `picks by ${(n.attributes || []).join(", ")}`}`)]
                   : el("button", { type: "button", style: "background:none;border:none;padding:0;color:#2fa564;cursor:pointer;text-decoration:underline;font-size:0.8125rem;text-align:left",
                       onclick: () => openComponentDetail(n.id, token, panel, n, role) }, n.name || "—")),
                 el("td", { style: "font-family:monospace;font-size:0.75rem;color:var(--muted,#8b93a1)" }, n.part_number || "—"),
@@ -13206,11 +13207,22 @@
   }
 
   // A family link's sources in words: "panel_colour ← key color, door_type ← rule …".
+  // Where each attribute of a family link comes from, in words (Matte 2026-12-08: the door type
+  // following the handle must be visible on the row).
+  const SLOT_RULE_WORDS = {
+    door_type_from_handle: "door type follows the handle: cutout handle → cutout door, other → flat door",
+    grip_from_handle: "grip follows the handle: cutout colour with cutout handles, else silver",
+  };
+  const SLOT_KEY_WORDS = { color: "colour", handle_type: "handle type", handle_color: "handle colour" };
   function slotSourceWords(sources) {
-    return Object.entries(sources || {}).map(([k, v]) => {
-      const [kind, name] = Object.entries(v || {})[0] || ["?", ""];
-      return `${k} ← ${kind === "fixed" ? name : `${kind} ${name}`}`;
-    }).join(", ");
+    const entries = Object.entries(sources || {});
+    const keyed = entries.filter(([, v]) => v && v.key).map(([k, v]) => `${k.replace(/_/g, " ")} from the key's ${SLOT_KEY_WORDS[v.key] || v.key}`);
+    const other = entries.filter(([, v]) => !(v && v.key)).map(([k, v]) => {
+      if (v && v.rule) return SLOT_RULE_WORDS[v.rule] || `${k.replace(/_/g, " ")} by rule ${v.rule}`;
+      if (v && v.fixed != null) return `${k.replace(/_/g, " ")} always ${v.fixed}`;
+      return `${k.replace(/_/g, " ")} from the assembly above`;
+    });
+    return [...keyed, ...other].join(" · ");
   }
 
   const SLOT_KEY_TOKENS = [["color", "the key's colour"], ["handle_type", "the key's handle type"], ["handle_color", "the key's handle colour"]];

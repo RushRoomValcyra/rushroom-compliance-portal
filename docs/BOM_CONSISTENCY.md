@@ -151,6 +151,35 @@ An active key whose target is inactive or replaced still resolves, so new orders
 
 `bom_edges.variant_condition` is stored, but the planner resolver does not read it: a link with a condition is always picked. The BOM check lists such links (`conditionalLinks`) so nobody relies on one. None existed on 2026-12-05.
 
+## 10. Names built from fields (2026-12-08, migration 0093)
+
+Matte 2026-12-08: names must be rock solid, built from fields, not matched loosely. Design:
+https://claude.ai/artifact/XWPM8wN7p8PNrQXDZsCVH3. Step 1 adds the fields and the exact check; it renames
+nothing and changes no BOM data.
+
+- **A part's name** = Series code · Size · Position · Type · Item · off-standard dims · Variant, then
+  " - " and the colour values in register order ("Snow White"). The default series has no code. D380 / H2100
+  appear only when `module_depth_mm` / `module_height_mm` differ from the size's standard.
+- **A Prepared assembly** marks its main part (`main_component_id`, one of its children). Name =
+  "Prepared " + main part's words + " - " + main part's values + " - " + handle ending ("Gold Knob Handle",
+  "No Handle"). A generic (holds a variant group link) leaves out the Type word, the values and the ending.
+- **The lists** (`naming_series`, `naming_sizes`, `naming_terms` for Position and Type) live on
+  BOM → Variants → Name lists (admins). A word is never renamed and a size never re-measured (triggers);
+  a word can be retired. Item = the part's drawing template (`part_types`; `drawn` marks types that make no drawing).
+- **Release state** (computed, not stored): released when a drawing of the part has a released revision; an
+  undrawn part is released at first use in an active assembly; else draft. The Name fields dialog warns on a
+  released part. Refusing a name change on a released part is step 3.
+- **The BOM check** lists, for parts whose fields are filled: two parts that build the same name, missing
+  fields, and names that differ from their fields (Rename, Rename all). Parts with no fields keep the loose
+  check of §7. The part card's Overview shows the built name with Rename and Edit.
+- **End to end:** a rename changes `bom_components.name` only. Keys, mappings and Order Ops read ids and part
+  numbers, so nothing re-resolves. The change log (0084) does not log names or naming fields, so open order
+  lines are not flagged; they show the old name until they are resolved again. Costing and picking unchanged.
+- **Code:** `_shared/naming-core.mjs` (builder, findings, release state; tests/naming.test.mjs), portal-api
+  `handlers/naming.ts` (getNamingLists, getComponentNaming, saveComponentNaming, saveNamingWord).
+- **Not done:** filling the fields on the live parts (step 2, with the rename batch), refusing changes on
+  released parts (step 3), and Drawing Templates still list every part type, `drawn` or not.
+
 ## End to end
 
 | | rename cascade | key finding | merge | retiring a part (0083) |

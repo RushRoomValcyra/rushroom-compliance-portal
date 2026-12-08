@@ -10281,6 +10281,44 @@
       renderVariantGroups();
       const variantGroupSection = el("div", { style: "margin-bottom:1rem" }, [variantGroupContainer]);
 
+      // --- Overview: Name fields (docs/BOM_CONSISTENCY.md §8, Matte 2026-12-08) ---------
+      // The name is built from fields. One line: the built name, Rename when the stored
+      // name differs, Edit for the fields. Nothing shows a count or explains itself.
+      let nameSection = null;
+      if (role === "rushroom") {
+        const nameBox = el("div", { style: "font-size:0.8125rem" });
+        nameSection = el("div", { style: "margin-bottom:1rem" }, [nameBox]);
+        const lblN = (t) => el("span", { style: "font-weight:600;margin-right:0.4rem" }, t);
+        async function renderName(n) {
+          if (!n) {
+            try { n = await API.post(token, "getComponentNaming", { component_id: componentId }); }
+            catch (ex) { nameBox.replaceChildren(el("span", { style: "color:#e05454" }, `Name fields: ${ex.message}`)); return; }
+          }
+          const row = [lblN("Name")];
+          if (!n.filled) row.push(el("span", { class: "muted" }, "not built from fields"));
+          else if (!n.built_name) row.push(el("span", { style: "color:#b45309" }, `missing ${n.missing.map((m) => m.replace(/_/g, " ")).join(", ")}`));
+          else if (n.built_name === n.name) row.push(el("span", {}, n.built_name));
+          else {
+            const rn = el("button", { class: "btn btn-xs", type: "button", onclick: async () => {
+              rn.disabled = true;
+              try {
+                await API.post(token, "applyRenames", { renames: [{ id: componentId, name: n.built_name }] });
+                if (nodeData) nodeData.name = n.built_name;
+                await renderName();
+                try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ }
+              } catch (ex) { rn.disabled = false; rn.textContent = ex.message; }
+            } }, "Rename");
+            row.push(el("span", { style: "color:#b45309" }, ["Fields build ", el("strong", {}, n.built_name)]), rn);
+          }
+          if (n.same_name?.length) row.push(el("span", { style: "color:#b45309" },
+            `Same name as ${n.same_name.map((o) => o.part_number || o.name).join(", ")}: add a Variant word.`));
+          row.push(el("button", { class: "btn btn-xs", type: "button", onclick: () => nameFieldsDialog(token, componentId, nodeData, n, renderName) },
+            n.filled ? "Edit" : "Set name fields"));
+          nameBox.replaceChildren(el("div", { style: "display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap" }, row));
+        }
+        renderName();
+      }
+
 
       // --- Overview: Contents (assemblies) ---------------------------------------
       // What the assembly holds, one level down, family links included. Loaded
@@ -10440,6 +10478,7 @@
       tabPanels["overview"]   = el("div", { style: "display:none" }, [
         ...(sourceCallout      ? [sourceCallout]      : []),
         ...(propertiesSection  ? [propertiesSection]  : []),
+        ...(nameSection        ? [nameSection]        : []),
         variantGroupSection,
         ...(contentsSection    ? [contentsSection]    : []),
         usedInSection,
@@ -12593,7 +12632,9 @@
       const names = r.name_mismatches || [];
       const retiredKeys = r.retired_targets || [];
       const conditional = r.conditional_links || [];
-      const total = findings.length + groups.length + inLive.length + holding.length + names.length + retiredKeys.length + conditional.length;
+      const naming = r.naming || { renames: [], incomplete: [], duplicates: [] };
+      const nameCount = naming.renames.length + naming.incomplete.length + naming.duplicates.length;
+      const total = findings.length + groups.length + inLive.length + holding.length + names.length + retiredKeys.length + conditional.length + nameCount;
       const parts = [];
       const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
       parts.push(el("p", { style: `margin:0 0 0.5rem;font-size:0.8125rem;color:${total ? "#b45309" : "#15803d"}` },
@@ -12604,6 +12645,9 @@
               inLive.length && plural(inLive.length, "retired part", "retired parts") + " still in active assemblies",
               holding.length && plural(holding.length, "retired assembly", "retired assemblies") + " still holding links",
               names.length && plural(names.length, "name", "names") + " that miss what the assembly holds",
+              naming.renames.length && plural(naming.renames.length, "name differs", "names differ") + " from the fields",
+              naming.incomplete.length && plural(naming.incomplete.length, "part misses", "parts miss") + " a naming field",
+              naming.duplicates.length && plural(naming.duplicates.length, "name is", "names are") + " built by two parts",
               retiredKeys.length && plural(retiredKeys.length, "key points", "keys point") + " at a retired part",
               conditional.length && plural(conditional.length, "link has", "links have") + " a condition the resolver ignores",
             ].filter(Boolean).join(", ")}.`
@@ -12657,7 +12701,42 @@
           el("div", { class: "muted", style: "font-size:0.75rem" }, `Condition ${JSON.stringify(c.condition)}. Orders get this link whatever the condition says.`),
         ]))));
       }
-      // §7: names that say something else than the contents.
+      // §8: names built from fields (Matte 2026-12-08). Exact: the stored name or the fields are wrong.
+      if (naming.duplicates.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Parts that build the same name"));
+        parts.push(box(naming.duplicates.map((g) => el("div", { style: rowStyle }, [
+          el("strong", {}, g.built_name),
+          el("div", { class: "muted", style: "font-size:0.75rem" }, `${g.components.map((c) => `${c.name}${c.part_number ? ` (${c.part_number})` : ""}`).join("; ")}. Give one a Variant word in its Name fields.`),
+        ]))));
+      }
+      if (naming.incomplete.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Name fields missing"));
+        const what = { item: "Item", main_part: "main part", main_part_item: "the main part's Item" };
+        parts.push(box(naming.incomplete.map((n) => el("div", { style: rowStyle }, [
+          el("strong", {}, n.name),
+          el("div", { class: "muted", style: "font-size:0.75rem" }, `Set ${n.missing.map((m) => what[m] || m).join(", ")} in its Name fields.`),
+        ]))));
+      }
+      if (naming.renames.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Names that differ from their fields"));
+        const all = el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+          all.disabled = true; all.textContent = "Renaming…";
+          try { await API.post(token, "applyRenames", { renames: naming.renames.map((n) => ({ id: n.id, name: n.built_name })) }); await reload(); await runConsistency(); }
+          catch (ex) { all.disabled = false; all.textContent = ex.message; }
+        } }, `Rename all ${naming.renames.length}`);
+        parts.push(box([
+          ...naming.renames.map((n) => el("div", { style: rowStyle + ";display:flex;gap:0.5rem;align-items:center" }, [
+            el("span", { style: "flex:1" }, [el("strong", {}, n.name), " → ", el("strong", {}, n.built_name)]),
+            el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
+              e.target.disabled = true;
+              try { await API.post(token, "applyRenames", { renames: [{ id: n.id, name: n.built_name }] }); await reload(); await runConsistency(); }
+              catch (ex) { e.target.disabled = false; e.target.textContent = ex.message; }
+            } }, "Rename"),
+          ])),
+          naming.renames.length > 1 ? el("div", { style: "padding:0.4rem 0.6rem;display:flex;justify-content:flex-end" }, all) : null,
+        ].filter(Boolean)));
+      }
+      // §7: names that say something else than the contents (names not yet built from fields).
       if (names.length) {
         parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Prepared assemblies whose name misses what they hold"));
         parts.push(box(names.map((n) => el("div", { style: rowStyle }, [
@@ -12923,6 +13002,98 @@
   // storefront key before and after; Save sends the preview's fingerprint back,
   // and the server refuses when anything moved since. `form` (optional) holds
   // the inputs, and `change()` reads them into one change.
+  // Name fields of one part or assembly (docs/BOM_CONSISTENCY.md §8). The preview is built by
+  // the same naming-core.mjs as the BOM check. The Item is the part type (setComponentPartType).
+  async function nameFieldsDialog(token, componentId, nodeData, current, onSaved) {
+    const Core = window.PortalNamingCore;
+    let raw;
+    try { raw = await API.post(token, "getNamingLists"); }
+    catch (ex) { openModal("Name fields", el("p", { class: "error" }, ex.message)); return; }
+    const L = Core ? Core.namingLists(raw) : null;
+    const f = { ...current.fields };
+    const live = (rows) => rows.filter((r) => !r.retired_at);
+    const opt = (v, t, sel) => el("option", { value: v, ...(sel ? { selected: "" } : {}) }, t);
+    const select = (key, rows, text) => {
+      const s = el("select", { class: "input" }, [opt("", "—", !f[key]), ...rows.map((r) => opt(r.id, text(r), f[key] === r.id))]);
+      s.addEventListener("change", () => { f[key] = s.value || null; preview(); });
+      return s;
+    };
+    const input = (key, attrs = {}) => {
+      const i = el("input", { class: "input", value: f[key] ?? "", ...attrs });
+      i.addEventListener("input", () => { f[key] = i.value.trim() === "" ? null : (attrs.type === "number" ? Number(i.value) : i.value); preview(); });
+      return i;
+    };
+    const seriesSel = select("name_series_id", raw.series, (r) => r.code ? `${r.code} · ${r.name}` : r.name);
+    const sizeSel = el("select", { class: "input" });
+    const fillSizes = () => {
+      const ser = f.name_series_id || raw.series.find((x) => x.is_default)?.id;
+      const rows = raw.sizes.filter((z) => z.series_id === ser);
+      if (f.name_size_id && !rows.some((z) => z.id === f.name_size_id)) f.name_size_id = null;
+      sizeSel.replaceChildren(opt("", "—", !f.name_size_id), ...rows.map((z) => opt(z.id, `${z.label} · ${z.width_mm} × ${z.depth_mm} × ${z.height_mm}`, f.name_size_id === z.id)));
+    };
+    seriesSel.addEventListener("change", fillSizes);
+    sizeSel.addEventListener("change", () => { f.name_size_id = sizeSel.value || null; preview(); });
+    fillSizes();
+    const posSel = select("name_position_id", live(raw.terms.filter((t) => t.kind === "position")), (t) => t.label);
+    const typeSel = select("name_type_id", live(raw.terms.filter((t) => t.kind === "type")), (t) => t.label);
+    const itemSel = select("part_type_id", live(raw.items), (t) => t.name);
+    const depth = input("module_depth_mm", { type: "number", min: "1", step: "1", placeholder: "standard" });
+    const height = input("module_height_mm", { type: "number", min: "1", step: "1", placeholder: "standard" });
+    const variant = input("name_variant", { maxlength: "40" });
+    const supplierDesc = input("supplier_description", { maxlength: "500" });
+    const held = current.held || [];
+    let mainSel = null;
+    if (held.length) {
+      mainSel = el("select", { class: "input" }, [opt("", "—", !f.main_component_id),
+        ...held.map((k) => opt(k.id, k.name, f.main_component_id === k.id))]);
+      mainSel.addEventListener("change", () => { f.main_component_id = mainSel.value || null; preview(); });
+    }
+    const out = el("div", { style: "margin:0.75rem 0;font-size:0.875rem;font-weight:600" });
+    const warn = el("div", { style: "font-size:0.8125rem;color:#b45309" });
+    function preview() {
+      if (!L) { out.textContent = ""; return; }
+      const me = { ...current.fields, ...f, id: componentId, name: current.name, attributes: current.attributes || {} };
+      const comps = { [componentId]: me };
+      for (const k of held) comps[k.id] = k;
+      const b = Core.buildName(me, comps, L, { generic: current.generic });
+      out.textContent = b.name || `Missing ${b.missing.map((m) => m.replace(/_/g, " ")).join(", ")}`;
+    }
+    if (current.release_state === "released") warn.textContent = "Released: a change that keeps fit and function is a new revision with the same name. Changing a naming field means a new article (Copy and change).";
+    const status = el("p", { class: "up-status", role: "status", "aria-live": "polite", style: "margin:0.25rem 0;color:#e05454" }, "");
+    const field = (label, ctrl) => el("label", { style: "display:flex;flex-direction:column;gap:3px;font-size:0.75rem;font-weight:600" }, [label, ctrl]);
+    const save = el("button", { class: "btn btn-primary", type: "button" }, "Save");
+    const body = el("div", { style: "min-width:min(36rem,90vw)" }, [
+      warn,
+      el("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(10rem,1fr));gap:0.6rem;margin-top:0.5rem" }, [
+        field("Series", seriesSel), field("Size", sizeSel), field("Position", posSel), field("Type", typeSel),
+        field("Item", itemSel), field("Module depth (mm)", depth), field("Module height (mm)", height), field("Variant word", variant),
+        ...(mainSel ? [field("Main part", mainSel)] : []),
+      ]),
+      field("Supplier description", supplierDesc),
+      out, status,
+      el("div", { style: "display:flex;justify-content:flex-end;gap:0.5rem" }, [save]),
+    ]);
+    preview();
+    const close = openModal("Name fields", body);
+    save.onclick = async () => {
+      status.textContent = "";
+      try { await drBusy(save, async () => {
+        if ((f.part_type_id || null) !== (current.fields.part_type_id || null)) {
+          const r = await API.post(token, "setComponentPartType", { component_id: componentId, part_type_id: f.part_type_id || null });
+          if (r && Array.isArray(r.refused) && r.refused.length) throw new Error(r.refused[0].reason || "Item not changed");
+          if (nodeData) nodeData.part_type_id = f.part_type_id || null;
+        }
+        const fields = {};
+        for (const k of ["name_series_id", "name_size_id", "name_position_id", "name_type_id", "module_depth_mm", "module_height_mm", "name_variant", "main_component_id", "supplier_description"]) {
+          if ((f[k] ?? null) !== (current.fields[k] ?? null)) fields[k] = f[k] ?? null;
+        }
+        const n = Object.keys(fields).length ? await API.post(token, "saveComponentNaming", { component_id: componentId, fields }) : null;
+        close();
+        onSaved(n && n.id ? n : null);
+      }); } catch (ex) { status.textContent = ex.message; save.disabled = false; }
+    };
+  }
+
   function variantChangeDialog(token, { title, intro, form, change, saveLabel = "Save", onSaved, extra, checkFirst = false }) {
     const status = el("p", { class: "up-status", role: "status", "aria-live": "polite", style: "margin:0.5rem 0" }, "");
     const result = el("div", {});
@@ -13306,6 +13477,69 @@
     return { note, summary, familiesTab, attributesTab };
   }
 
+  // BOM → Variants → Name lists (docs/BOM_CONSISTENCY.md §8): the size series, their sizes and
+  // the Position and Type words names are built from. Words are never renamed: an admin adds a
+  // word, or retires one and adds the right one. Others read the lists.
+  function namingListsPage(token) {
+    const m = el("div", {}, el("div", { class: "loading" }, "Loading…"));
+    const admin = !!API.session()?.admin;
+    const err = el("p", { class: "error", role: "status", "aria-live": "polite", style: "margin:0.25rem 0" }, "");
+    const call = async (btn, payload) => {
+      btn.disabled = true; err.textContent = "";
+      try { await API.post(token, "saveNamingWord", payload); await load(); }
+      catch (ex) { err.textContent = ex.message; btn.disabled = false; }
+    };
+    const h = (t) => el("h2", { style: "font-size:0.875rem;margin:1rem 0 0.4rem" }, t);
+    async function load() {
+      let raw;
+      try { raw = await API.post(token, "getNamingLists"); }
+      catch (ex) { m.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
+      const parts = [err];
+      for (const ser of raw.series) {
+        parts.push(h(ser.code ? `${ser.code} · ${ser.name}` : `${ser.name} (no code in names)`));
+        const sizes = raw.sizes.filter((z) => z.series_id === ser.id);
+        parts.push(el("div", { class: "table-wrap" }, el("table", { class: "data-table", style: "max-width:32rem" }, [
+          el("thead", {}, el("tr", {}, ["Size", "Width", "Depth", "Height"].map((t) => el("th", {}, t)))),
+          el("tbody", {}, sizes.map((z) => el("tr", {}, [el("td", { style: "font-weight:600" }, z.label),
+            ...[z.width_mm, z.depth_mm, z.height_mm].map((v) => el("td", {}, `${v} mm`))]))),
+        ])));
+        if (admin) {
+          const lab = el("input", { class: "input", placeholder: "XL", style: "width:5rem" });
+          const mm = ["Width", "Depth", "Height"].map((p) => el("input", { class: "input", type: "number", min: "1", placeholder: p, style: "width:6.5rem" }));
+          const add = el("button", { class: "btn btn-sm", type: "button" }, "Add size");
+          add.onclick = () => call(add, { kind: "size", series_id: ser.id, label: lab.value,
+            width_mm: Number(mm[0].value), depth_mm: Number(mm[1].value), height_mm: Number(mm[2].value) });
+          parts.push(el("div", { style: "display:flex;gap:0.4rem;margin-top:0.4rem;flex-wrap:wrap" }, [lab, ...mm, add]));
+        }
+      }
+      if (admin) {
+        const code = el("input", { class: "input", placeholder: "Code (HW)", style: "width:7rem" });
+        const name = el("input", { class: "input", placeholder: "Series name", style: "width:14rem" });
+        const add = el("button", { class: "btn btn-sm", type: "button" }, "Add series");
+        add.onclick = () => call(add, { kind: "series", code: code.value, name: name.value });
+        parts.push(el("div", { style: "display:flex;gap:0.4rem;margin-top:0.75rem;flex-wrap:wrap" }, [code, name, add]));
+      }
+      for (const [kind, title] of [["position", "Position"], ["type", "Type"]]) {
+        parts.push(h(title));
+        const words = raw.terms.filter((t) => t.kind === kind && !t.retired_at);
+        parts.push(el("div", { style: "display:flex;gap:0.35rem;flex-wrap:wrap" }, words.map((t) => el("span", { class: "var-chip" }, [
+          t.label,
+          admin ? el("button", { class: "btn btn-xs", type: "button", style: "margin-left:0.3rem",
+            onclick: (e) => call(e.currentTarget, { kind: "retire", id: t.id }) }, "Retire") : null,
+        ].filter(Boolean)))));
+        if (admin) {
+          const w = el("input", { class: "input", placeholder: kind === "position" ? "Front" : "Shallow", style: "width:10rem" });
+          const add = el("button", { class: "btn btn-sm", type: "button" }, `Add ${title.toLowerCase()} word`);
+          add.onclick = () => call(add, { kind, label: w.value });
+          parts.push(el("div", { style: "display:flex;gap:0.4rem;margin-top:0.4rem" }, [w, add]));
+        }
+      }
+      m.replaceChildren(...parts);
+    }
+    load();
+    return m;
+  }
+
   // BOM → Variants (redesign approved by Matte 2026-12-07, mockup
   // https://claude.ai/artifact/B8vd86Jai6sQooaDRnYj5G): one page at a time with
   // a breadcrumb, no row of sub-tabs. Product families is the home; Variant
@@ -13329,6 +13563,7 @@
       { id: "gaps", label: "Articles that need work", build: () => variantGapsTab(token) },
       { id: "families", label: "Variant groups", build: familiesTab },
       { id: "attributes", label: "Attributes", build: attributesTab },
+      { id: "naming", label: "Name lists", build: () => namingListsPage(token) },
     ];
     const nav = {
       // Product BOM › Variants › … ; every step but the last goes back to Product families.

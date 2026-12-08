@@ -41,7 +41,7 @@ export async function loadActiveBom(tdb: Tdb) {
     readAll(() => tdb("bom_edges")
       .select("id, parent_id, child_id, child_group_id, quantity, fitting_stage, is_reference, variant_condition")
       .is("effective_to", null).order("id")),
-    readAll(() => tdb("bom_components").select("id, name, part_number, type, lifecycle_status").order("id")),
+    readAll(() => tdb("bom_components").select("id, name, part_number, type, lifecycle_status, attributes").order("id")),
     readAll(() => tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id")
       .eq("is_active", true).order("id")),
     readAll(() => tdb("component_variant_members").select("id, group_id, component_id").order("id")),
@@ -66,6 +66,19 @@ async function pastNames(tdb: Tdb, components: Record<string, any>) {
   return out;
 }
 
+/** Attribute key → value → label, so a name may say "Snow White" for white. */
+async function valueLabels(tdb: Tdb) {
+  const [attrs, values] = await Promise.all([
+    readAll(() => tdb("variant_attributes").select("id, key").order("id")),
+    readAll(() => tdb("variant_attribute_values").select("id, attribute_id, value, label").order("id")),
+  ]);
+  const keyOf: Record<string, string> = {};
+  for (const a of attrs) keyOf[a.id] = a.key;
+  const out: Record<string, Record<string, string>> = {};
+  for (const v of values) if (keyOf[v.attribute_id]) (out[keyOf[v.attribute_id]] ??= {})[v.value] = v.label;
+  return out;
+}
+
 /** Key findings for the whole organisation; the impact panel filters them to its keys. */
 export async function keyFindings(tdb: Tdb) {
   const { edges, components, mappings } = await loadActiveBom(tdb);
@@ -79,14 +92,14 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const { edges, components, mappings } = await loadActiveBom(ctx.tdb);
       const keyCounts: Record<string, number> = {};
       for (const m of mappings) keyCounts[m.target_component_id] = (keyCounts[m.target_component_id] || 0) + 1;
-      const past = await pastNames(ctx.tdb, components);
+      const [past, labels] = await Promise.all([pastNames(ctx.tdb, components), valueLabels(ctx.tdb)]);
       return json({
         checked_keys: mappings.length,
         key_findings: keyOutliers(mappings, edges, components),
         identical: identicalAssemblies(edges, components, keyCounts),
         // docs/BOM_CONSISTENCY.md §4 and §7
         retired: retiredLinks(edges, components),
-        name_mismatches: nameMismatches(edges, components, past),
+        name_mismatches: nameMismatches(edges, components, past, labels),
         // §8 and §9
         retired_targets: retiredTargets(mappings, components),
         conditional_links: conditionalLinks(edges, components),

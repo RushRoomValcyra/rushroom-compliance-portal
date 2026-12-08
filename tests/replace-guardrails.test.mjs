@@ -127,3 +127,40 @@ test("the preview, the BOM check and the dialog carry the guardrails", () => {
   assert.match(app, /"closeRetiredLinks"/);
   assert.match(app, /name_mentions_part === false/);
 });
+
+// Matte 2026-12-08: the BOM check flagged 26 of 47 Prepared assemblies whose names were right.
+// The name check now leaves a part's attribute values out (colour, door type, handle type) and
+// takes a family link as its members' shared name.
+test("E: names are checked against the parts' attributes and family links", async () => {
+  const { nameSays } = await import("../supabase/functions/_shared/bom-consistency-core.mjs");
+  const { plainEdges } = await import("../supabase/functions/_shared/variant-core.mjs");
+  const labels = { panel_colour: { white: "Snow White", cashmere: "Cashmere" }, door_type: { flat: "Flat", cutout: "With cutout" },
+                   handle_colour: { black: "Black" }, handle_type: { bar: "Bar" } };
+  const comps = {
+    flatW: { id: "flatW", name: "L Left/Right Flat Door - White", attributes: { door_type: "flat", panel_colour: "white" } },
+    cutW: { id: "cutW", name: "L Left/Right Door - White", attributes: { door_type: "cutout", panel_colour: "white" } },
+    flatC: { id: "flatC", name: "L Left/Right Flat Door - Cashmere", attributes: { door_type: "flat", panel_colour: "cashmere" } },
+    mFlat: { id: "mFlat", name: "M Left/Right Flat Door - White", attributes: { door_type: "flat", panel_colour: "white" } },
+    bar: { id: "bar", name: "Door Handles Handlebar - Black", attributes: { handle_type: "bar", handle_colour: "black" } },
+    hinge: { id: "hinge", name: "Half overlay Hinge", attributes: { hardware_finish: "polished_steel" } },
+    barDoor: { id: "barDoor", name: "Prepared L Left/Right Door - White - Black Bar Handle" },
+    generic: { id: "generic", name: "Prepared L Left/Right Door" },
+    wrongColour: { id: "wrongColour", name: "Prepared L Left/Right Door - White - Gold Bar Handle" },
+    wrongSize: { id: "wrongSize", name: "Prepared S Middle Door - White - Black Bar Handle" },
+    wrongGeneric: { id: "wrongGeneric", name: "Prepared M Middle Door" },
+  };
+  assert.ok(nameSays(comps.barDoor.name, comps.flatW, { labels }), "the flat door type is said by the handle ending");
+  assert.ok(!nameSays("Prepared L Left/Right Door - White", comps.flatC, { labels }), "a plain link must have its colour in the name");
+  assert.ok(nameSays(comps.generic.name, comps.flatC, { family: true, labels }), "a family link needs no colour");
+
+  const edges = plainEdges([
+    { id: "1", parent_id: "barDoor", child_id: "flatW" }, { id: "2", parent_id: "barDoor", child_id: "bar" }, { id: "3", parent_id: "barDoor", child_id: "hinge" },
+    { id: "4", parent_id: "generic", child_group_id: "g397" }, { id: "5", parent_id: "generic", child_id: "hinge" },
+    { id: "6", parent_id: "wrongColour", child_id: "flatC" }, { id: "7", parent_id: "wrongColour", child_id: "hinge" },
+    { id: "8", parent_id: "wrongSize", child_id: "mFlat" }, { id: "9", parent_id: "wrongSize", child_id: "bar" },
+    { id: "10", parent_id: "wrongGeneric", child_group_id: "g397" },
+  ], [{ group_id: "g397", component_id: "flatW" }, { group_id: "g397", component_id: "cutW" }, { group_id: "g397", component_id: "flatC" }]);
+  const n = nameMismatches(edges, comps, {}, labels);
+  assert.deepEqual(n.map((x) => x.id).sort(), ["wrongColour", "wrongGeneric", "wrongSize"],
+    "right names pass; a wrong colour, size or generic is still flagged");
+});

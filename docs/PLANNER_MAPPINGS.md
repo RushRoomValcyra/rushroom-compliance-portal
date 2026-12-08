@@ -864,3 +864,34 @@ same preview and saves through the same database function as before.
   offer sells only show articles that exist; their empty cells are not work.
 - Tests: `tests/variant-families.test.mjs` pins the wiring and the words.
 
+
+### What to fix, for people and agents (2026-12-08, v535, no migration)
+
+Matte 2026-12-08: "I want this to be ACTION oriented, i.e. the user or Agents need to act on
+something that is breaking the end to end process", and the same day: remove all filler text
+from the Variants screens.
+
+- The family page's four numbers are gone ("parts made in Snow White" and the rest). In their
+  place, **To fix**: one row per thing that breaks a step, the step it breaks, and the button
+  that fixes it. Nothing is listed when nothing breaks.
+
+  | kind | when | step it breaks | fix |
+  |---|---|---|---|
+  | `keys_waiting` | a live storefront key resolves to no article in a colour | orders of those keys can't be built | Create them (`family_create_missing`) |
+  | `missing` | a **planned** colour has no article for a part | the colour can't go live | Create them |
+  | `no_oem` | a live article has no OEM or supplier part no. | purchasing | the articles, Show in the grid |
+  | `no_cost` | a live article has no cost | costing | the articles, Show in the grid |
+
+  A colour in use with an empty cell that no key asks for (a cutout handle in black) is not
+  listed: nothing breaks.
+- The rules are `_shared/family-actions-core.mjs` (`familyGrids`, `familyActions`), the same
+  file for the page (`window.PortalFamilyActions`) and portal-api.
+- **`listFamilyActions`** `{ family_id?, limit?, offset? }` → `{ families: [{ family, items }],
+  total, keys_checked, storefront_ok }`. Signed in (Rushroom), or with Order Operations' service
+  key for an agent. Without `family_id`: a page of the families that are not retired, keeping
+  those with something to fix. Read only.
+- The resolver check shows its state: "Checking which storefront keys can't resolve…", or that
+  it failed with Try again (30 s limit), instead of a bare "…".
+- Wording: no sales words ("Sold" → "In use", "What this family sells" → "Colours and options").
+  The family description is not shown and not asked for. Dialog intros, hints and footers on the
+  Variants screens are removed or cut to the consequence; the families list drops the Parts column.

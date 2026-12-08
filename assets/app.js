@@ -13096,7 +13096,7 @@
     const drawSources = () => {
       const f = families.find((x) => x.id === famSel.value);
       sources = slotSourcesForm(model.register || [], f.attributes, f.id === edge?.child_group_id ? edge.slot_sources || {} : {});
-      sourcesBox.replaceChildren(el("p", { class: "muted", style: "margin:0.5rem 0 0.25rem" }, "Where each attribute's value comes from, per order:"), sources.box);
+      sourcesBox.replaceChildren(el("h4", { style: "margin:0.5rem 0 0.25rem" }, "Value from"), sources.box);
     };
     famSel.addEventListener("change", drawSources);
     drawSources();
@@ -13112,8 +13112,8 @@
     variantChangeDialog(token, {
       title, form, onSaved,
       intro: edge?.child
-        ? `The link to ${edge.child.name} in ${parent.name} closes (kept in history), and a variant group link opens in its place: each order picks the member.`
-        : "Each order picks the group member whose attributes match. Check the impact before saving.",
+        ? `Replaces the link to ${edge.child.name}.`
+        : undefined,
       change: () => ({ kind: "family_link_set", parent_id: parent.id, edge_id: edge?.id || null, group_id: famSel.value,
         slot_sources: sources.read(), quantity: Number(qty.value), fitting_stage: stage.value }),
     });
@@ -13177,7 +13177,6 @@
     };
     variantChangeDialog(token, {
       title: `Make variants of ${generic.name}`, saveLabel: "Make the ticked variants", extra, onSaved, checkFirst: true,
-      intro: "A stocked variant is an article built ahead and held on the shelf: a new RR- number holding the generic's parts with each group resolved to its member. Make only the combinations you stock; every other combination is still built per order from the generic.",
       change: () => ({ kind: "make_variants", generic_id: generic.id, codes: [...chosen] }),
     });
   }
@@ -13195,10 +13194,8 @@
     const part = (c) => el("span", {}, [el("strong", {}, c.part_number || "—"), el("span", { class: "muted" }, ` ${c.name}`)]);
 
     const t = model.totals || {};
-    const summary = el("p", { class: "muted", style: "margin:0 0 0.75rem" },
-      `${t.attributes} attributes · ${t.families} variant groups with ${t.members} articles · ${t.parts_with_attributes} parts carry attributes` +
-      (t.needed ? ` · ${t.needed} combinations a live key needs but no article covers` : " · every combination a live key needs has an article") +
-      (model.storefront_ok === false ? " (storefront keys could not be read; saved keys only)" : ""));
+    // Only what needs action (Matte 2026-12-08): combinations a live key waits for.
+    const summary = t.needed ? el("p", { class: "var-warn", style: "margin:0 0 0.75rem" }, `${t.needed} combination${t.needed === 1 ? "" : "s"} a live key needs ha${t.needed === 1 ? "s" : "ve"} no article`) : el("span", {});
 
     // --- Attributes: the register -------------------------------------------
     const admin = !!model.can_edit_register;
@@ -13226,7 +13223,7 @@
     }
     const retireValue = (a, v) => variantChangeDialog(token, {
       title: `${v.retired ? "Restore" : "Retire"} ${v.label}`, saveLabel: v.retired ? "Restore" : "Retire", onSaved: refresh,
-      intro: v.retired ? "A restored value can be given to parts again." : "A retired value stays on orders that carry it, but no part, variant group link or new article can take it.",
+      intro: v.retired ? undefined : "No part, link or new article can take it. Existing orders keep it.",
       change: () => ({ kind: "value_update", value_id: v.id, retired: !v.retired }),
     });
     function attributesTab() {
@@ -13291,12 +13288,11 @@
           ].filter(Boolean))))]),
           el("div", {}, [el("h4", {}, `Held by (${f.holders.length})`), f.holders.length
             ? el("ul", { class: "var-list" }, f.holders.map((h) => el("li", {}, part(h))))
-            : el("p", { class: "muted" }, "No assembly links this variant group yet.")]),
+            : el("p", { class: "muted" }, "None")]),
         ]),
       ]));
       const gens = (model.generics || []).length ? el("section", { class: "var-card" }, [
         el("h3", {}, "Generic assemblies and their stocked variants"),
-        el("p", { class: "muted", style: "margin-top:0" }, "A generic is never stocked or picked. Each variant is a pre-assembly with its own article number; Order Operations stocks and places it."),
         ...(model.generics || []).map((g) => el("div", { style: "margin-bottom:0.75rem" }, [
           el("div", {}, part(g)),
           el("ul", { class: "var-list" }, g.variants.map((v) => el("li", { class: v.retired ? "var-retired" : "" }, [part(v), " ", chips(v.attributes)]))),
@@ -13306,8 +13302,7 @@
       return el("div", {}, [head, ...fams, gens].filter(Boolean));
     }
 
-    const note = el("p", { class: "muted", style: "margin:0 0 0.5rem;font-size:0.8125rem" },
-      `Each change is checked against every live storefront key before it is saved.${admin ? "" : " Only an admin adds or retires values."}`);
+    const note = el("span", {});
     return { note, summary, familiesTab, attributesTab };
   }
 
@@ -13392,9 +13387,9 @@
   // database function, and the slow resolver check ("needed now") comes in
   // beside the page instead of before it. Cells open the part in a new tab.
   const FAMILY_STATUS_LABEL = { draft: "Draft", active: "Active", phasing_out: "Phasing out", retired: "Retired" };
-  const OFFER_STATUS_LABEL = { planned: "Planned", active: "Offered", phasing_out: "Phasing out", retired: "Retired" };
-  // What the family page says beside a choice: "Sold", not "Offered".
-  const OFFER_WORD = { planned: "Planned", active: "Sold", phasing_out: "Phasing out", retired: "Retired" };
+  const OFFER_STATUS_LABEL = { planned: "Planned", active: "In use", phasing_out: "Phasing out", retired: "Retired" };
+  // What the family page says beside a colour (Matte 2026-12-08: no sales words in this portal).
+  const OFFER_WORD = { planned: "Planned", active: "In use", phasing_out: "Phasing out", retired: "Retired" };
   // Screen colours for the swatches only (the catalogue's hex on valcyra.com); an unknown value is grey.
   const SWATCH = { white: "#F7F7F7", cashmere: "#CAC3BB", chinchilla_grey: "#A4A5A0", silver: "#C0C0C0", black: "#262626", gold: "#C6AA7E" };
   const attrCode = (attrs, keys) => keys.map((k) => `${k}=${attrs?.[k] ?? ""}`).join(";");
@@ -13430,22 +13425,19 @@
 
   function newProductFamily(token, onSaved) {
     const name = el("input", { class: "up-text", type: "text", "aria-label": "Name", placeholder: "VALCYRA Sideboard" });
-    const desc = el("textarea", { class: "up-text", rows: "2", "aria-label": "Description" });
     const err = el("p", { class: "error", hidden: "" });
     let close = () => {};
     const save = actionBtn("Create the family", null, { primary: true, onClick: async () => {
       if (!name.value.trim()) { err.hidden = false; err.textContent = "Give the family a name."; return; }
       save.disabled = true;
       try {
-        const r = await API.post(token, "createProductFamily", { name: name.value.trim(), description: desc.value.trim() || undefined });
+        const r = await API.post(token, "createProductFamily", { name: name.value.trim() });
         close(); onSaved(r.id);
       } catch (ex) { err.hidden = false; err.textContent = ex.message; save.disabled = false; }
     } });
     close = openModal("New product family", el("div", { class: "var-dialog" }, [
-      el("p", { class: "muted", style: "margin-top:0" }, "A family starts as a draft with no parts and no colours, so no storefront key and no order changes. Its code is made from the name and never changes."),
       el("div", { class: "var-form" }, [
         el("label", { class: "var-field" }, [el("span", {}, "Name"), name]),
-        el("label", { class: "var-field", style: "flex:1 1 100%" }, [el("span", {}, "Description"), desc]),
       ]),
       err, el("div", { style: "margin-top:0.75rem" }, save),
     ]));
@@ -13478,19 +13470,17 @@
       const workCells = new Map();
       const rows = page.rows.map((f) => {
         const workParts = [f.no_supplier_no ? `${f.no_supplier_no} no OEM no.` : null, f.no_cost ? `${f.no_cost} no cost` : null].filter(Boolean);
-        const work = el("td", { class: workParts.length ? "var-warn" : "muted" }, workParts.join(" · ") || "Nothing");
+        const work = el("td", { class: workParts.length ? "var-warn" : "muted" }, workParts.join(" · ") || "—");
         workCells.set(f.id, { td: work, parts: workParts });
         return el("tr", { class: "var-click", tabindex: "0", onclick: () => nav.family(f.id), onkeydown: (ev) => { if (ev.key === "Enter") nav.family(f.id); } }, [
           el("td", {}, [el("strong", {}, f.name), el("div", { class: "muted", style: "font-size:var(--fs-xs)" }, f.code)]),
           el("td", {}, familyStatusBadge(f.status)),
-          el("td", {}, [`${f.offers_active} sold`, f.offers_planned ? ` · ${f.offers_planned} planned` : ""].join("")),
-          el("td", {}, String(f.articles)),
           work,
         ]);
       });
       list.replaceChildren(
         el("table", { class: "data-table var-families" }, [
-          el("thead", {}, el("tr", {}, ["Family", "Status", "Choices", "Parts", "Needs work"].map((h) => el("th", {}, h)))),
+          el("thead", {}, el("tr", {}, ["Family", "Status", "To fix"].map((h) => el("th", {}, h)))),
           el("tbody", {}, rows),
         ]),
         pager(page.total, state.offset, LIMIT, (o) => { state.offset = o; load(); }),
@@ -13501,10 +13491,9 @@
       for (const [id, w] of workCells) {
         const c = n.by_family?.[id] || 0;
         if (!c) continue;
-        w.parts.unshift(`${c} needed now`);
+        w.parts.unshift(`${c} not created, keys waiting`);
         w.td.textContent = w.parts.join(" · ");
         w.td.className = "var-warn";
-        w.td.title = "Combinations a live storefront key waits for";
       }
     }
     box.replaceChildren(
@@ -13550,7 +13539,7 @@
       ])));
       else out.push(el("p", { class: "muted", style: "margin:0.25rem 0" }, `No live article in ${f.value?.label} goes inactive.`));
       if (f.retire.kept.length) out.push(el("p", { class: "muted", style: "margin:0.25rem 0;font-size:var(--fs-xs)" },
-        `Stays in use (another family still sells it): ${f.retire.kept.map((k) => `${k.part_number || k.name} (${k.family})`).join(", ")}`));
+        `Stays in use (another family still uses it): ${f.retire.kept.map((k) => `${k.part_number || k.name} (${k.family})`).join(", ")}`));
     }
     if (f.keys_using) out.push(el("p", { style: "margin:0.25rem 0;font-size:var(--fs-sm)" }, f.keys_using.length
       ? `${f.keys_using.length} live key${f.keys_using.length === 1 ? " still builds" : "s still build"} articles in ${f.value?.label}. They keep building; remove the colour from the storefront so new orders stop.`
@@ -13564,7 +13553,7 @@
     const sel = el("select", { class: "up-text", "aria-label": "Value" }, attrs.map((a) => el("optgroup", { label: a.label },
       a.values.filter((v) => !v.retired && !offered.has(v.id)).map((v) => el("option", { value: v.id }, v.label)))));
     const status = el("select", { class: "up-text", "aria-label": "Status" }, [
-      el("option", { value: "planned" }, "Planned"), el("option", { value: "active" }, "Offered")]);
+      el("option", { value: "planned" }, "Planned"), el("option", { value: "active" }, "In use")]);
     const create = el("input", { type: "checkbox", checked: "" });
     const form = el("div", { class: "var-form" }, [
       el("label", { class: "var-field" }, [el("span", {}, "Value"), sel]),
@@ -13573,7 +13562,6 @@
     ]);
     variantChangeDialog(token, {
       title: `Add colour to ${g.family.name}`, form, saveLabel: "Add colour", onSaved, extra: familyPlanExtra,
-      intro: "Every geometry that varies by the attribute gets one new article per row in the grid, copied from its sibling in the same row. Nothing is mapped by hand: the keys in the new colour build as soon as the articles exist.",
       change: () => ({ kind: "family_add_colour", family_id: g.family.id, value_id: sel.value, status: status.value, create: create.checked }),
     });
   }
@@ -13581,14 +13569,13 @@
     variantChangeDialog(token, {
       title: offer ? `Create the missing ${offer.label} articles` : `Create the missing articles in ${g.family.name}`,
       saveLabel: "Create articles", onSaved, extra: familyPlanExtra,
-      intro: "One new article per empty cell of an offered or planned colour, copied from its sibling in the same row. They get new RR- numbers and no supplier number or cost yet.",
       change: () => ({ kind: "family_create_missing", family_id: g.family.id, ...(offer ? { value_id: offer.value_id } : {}) }),
     });
   }
   function familyPhaseOut(token, family, offer, onSaved) {
     variantChangeDialog(token, {
       title: `Phase out ${offer.label} in ${family.name}`, saveLabel: "Phase out", onSaved, extra: familyPlanExtra,
-      intro: "The colour stops being offered for this family. No article is deleted, keys in the colour keep building, and open orders keep their articles. Retire it once no open order line holds it: Retire then appears on the colour.",
+      intro: "Open orders keep their articles.",
       change: () => ({ kind: "family_phase_out", family_id: family.id, value_id: offer.value_id }),
     });
   }
@@ -13596,13 +13583,13 @@
   function familyRetire(token, family, offer, onSaved) {
     variantChangeDialog(token, {
       title: `Retire ${offer.label} in ${family.name}`, saveLabel: "Retire", onSaved, extra: familyPlanExtra,
-      intro: "The family's articles in this colour go inactive, so no order picks them, and keys in the colour wait for an article. Nothing is deleted: links close and stay in history, and costs stay. Refused while an open order line still holds one of them.",
+      intro: "Articles in this colour go inactive. Refused while an open order line holds one.",
       change: () => ({ kind: "family_retire", family_id: family.id, value_id: offer.value_id }),
     });
   }
 
-  // One family (redesign, Matte 2026-12-07): what it sells, four numbers in
-  // plain words, then one grid at a time: geometries as rows, the column
+  // One family (redesign, Matte 2026-12-07): a list of what to fix, the colours,
+  // then one grid at a time: geometries as rows, the column
   // attribute's offered values as columns, each cell a plain status. A cell
   // opens the article; nothing on the grid changes data by itself.
   function productFamilyGrid(token, familyId, needs, nav) {
@@ -13622,82 +13609,57 @@
       const attrName = (k) => attrLabel.get(k) || sentence(k);
       const live = (m) => !["inactive", "replaced", "retired"].includes(m.lifecycle_status);
 
-      // One grid per column attribute: panels go by panel colour, handles by handle colour.
-      const sections = new Map();
-      for (const geo of g.geometries) {
-        const col = geo.column_attribute || geo.attributes[0] || null;
-        if (!sections.has(col)) sections.set(col, []);
-        sections.get(col).push(geo);
-      }
+      // The grid's cells come from the same file as listFamilyActions (agents), so both agree.
+      const FA = window.PortalFamilyActions;
       const neededSlots = [];
-      const grids = [...sections.entries()].map(([col, geos]) => {
-        const offered = g.offers.filter((o) => o.attribute === col && o.status !== "retired").map((o) => o.value);
-        const extra = new Set();
-        // A value no offer lists still gets a column while a live article carries it.
-        for (const geo of geos) for (const m of geo.members) {
-          const v = m.attributes?.[col];
-          if (v && !offered.includes(v) && live(m)) extra.add(v);
-        }
-        const cols = col ? [...offered, ...extra] : [null];
-        const rows = [];
-        for (const geo of geos) {
-          const rest = geo.attributes.filter((k) => k !== col);
-          const combos = new Map();
-          for (const m of geo.members) combos.set(attrCode(m.attributes, rest), Object.fromEntries(rest.map((k) => [k, m.attributes?.[k]])));
-          if (!combos.size) combos.set("", {});
-          const sorted = [...combos.values()].sort((a, b) => attrCode(a, rest).localeCompare(attrCode(b, rest)));
-          for (const combo of sorted) {
-            const cells = cols.map((v) => {
-              const want = { ...combo, ...(col ? { [col]: v } : {}) };
-              const code = attrCode(want, geo.attributes);
-              const member = geo.members.find((m) => attrCode(m.attributes, geo.attributes) === code && m.lifecycle_status !== "retired")
-                || geo.members.find((m) => attrCode(m.attributes, geo.attributes) === code);
-              const offer = v == null ? null : offerOf.get(`${col}=${v}`);
-              // A cell asks for work when its colour is sold or planned, or its article is live.
-              const wanted = v == null || (!!offer && (offer.status === "active" || offer.status === "planned"));
-              let state;
-              if (member) state = !live(member) ? "retired" : !member.has_supplier_no ? "supplier" : !member.has_cost ? "cost" : "ready";
-              else state = wanted ? "missing" : "none";
-              return { v, offer, member, state, code, group: geo.id, keys: geo.attributes };
-            });
-            rows.push({ geo, rest, combo, cells, work: cells.some((c) => c.state === "supplier" || c.state === "cost" || c.state === "missing") });
-          }
-        }
-        return { col, cols, rows };
-      });
+      const grids = FA.familyGrids(g);
       const allCells = grids.flatMap((t) => t.rows.flatMap((r) => r.cells));
       const main = grids.find((t) => t.col === "panel_colour") || [...grids].sort((a, b) => b.rows.length - a.rows.length)[0] || null;
 
-      // --- The four numbers ---
-      const mainOffers = main ? g.offers.filter((o) => o.attribute === main.col) : [];
-      const sold = mainOffers.filter((o) => o.status === "active");
-      const madeIn = main ? main.rows.reduce((n, r) => n + r.cells.filter((c) => c.member && live(c.member) && sold.some((o) => o.value === c.v)).length, 0) : 0;
+      // --- To fix (Matte 2026-12-08: action oriented): only what breaks a step of the chain ---
       const missingBy = new Map();
       for (const c of allCells) if (c.state === "missing" && c.offer?.value_id) missingBy.set(c.offer, (missingBy.get(c.offer) || 0) + 1);
       const missingTotal = [...missingBy.values()].reduce((a, b) => a + b, 0);
-      const [topOffer, topMissing] = [...missingBy.entries()].sort((a, b) => b[1] - a[1])[0] || [null, 0];
-      const liveMembers = g.geometries.flatMap((geo) => geo.members.filter(live));
-      const noSupplier = liveMembers.filter((m) => !m.has_supplier_no).length;
-      const noCost = liveMembers.filter((m) => !m.has_cost).length;
       const gridCard = el("section", { class: "var-card var-grid-card" });
       const showWork = () => { gridView.show = "work"; drawGrid(); gridCard.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
-      const waitingNum = el("strong", { class: "var-sum-num" }, "…");
-      const waitingText = el("span", {}, "storefront keys waiting for a missing article");
-      const summary = el("div", { class: "var-summary" }, [
-        el("div", { class: "var-sum" }, [el("strong", { class: "var-sum-num" }, String(madeIn)),
-          el("span", {}, `parts made in ${sold.length === 1 ? sold[0].label : sold.length ? `the ${sold.length} sold colours` : "a sold colour"}`)]),
-        el("div", { class: `var-sum${missingTotal ? " var-sum-todo" : ""}` }, [el("strong", { class: "var-sum-num" }, String(missingTotal ? topMissing : 0)),
-          el("span", {}, missingTotal ? `articles to create for ${topOffer.label}${missingBy.size > 1 ? ` (${missingTotal - topMissing} more for other colours)` : ""}` : "articles to create: every sold and planned colour has its parts"),
-          missingTotal ? el("button", { class: "var-sum-link", type: "button", onclick: () => familyCreateMissing(token, g, topOffer, reload) }, "Create them") : null].filter(Boolean)),
-        el("div", { class: `var-sum${noSupplier ? " var-sum-todo" : ""}` }, [el("strong", { class: "var-sum-num" }, String(noSupplier)),
-          el("span", {}, `articles without a supplier number${noCost ? ` (${noCost} without a cost)` : ""}`),
-          noSupplier || noCost ? el("button", { class: "var-sum-link", type: "button", onclick: showWork }, "Show them") : null].filter(Boolean)),
-        el("div", { class: "var-sum" }, [waitingNum, waitingText]),
-      ]);
+      const fixCard = el("section", { class: "var-card var-fix" });
+      // needsState: "loading" | "failed" | "done"
+      let needsState = "loading";
+      function drawFix() {
+        const items = FA.familyActions(g, needsState === "done" ? n : null);
+        const rows = items.map((it) => {
+          const buttons = [];
+          if ((it.kind === "keys_waiting" || it.kind === "missing") && it.offer.value_id) {
+            const o = g.offers.find((x) => x.attribute === it.offer.attribute && x.value === it.offer.value);
+            buttons.push(actionBtn("Create them", null, { primary: it.kind === "keys_waiting", onClick: () => familyCreateMissing(token, g, o, reload) }));
+          }
+          if (it.kind === "no_oem" || it.kind === "no_cost") buttons.push(actionBtn("Show in the grid", null, { onClick: showWork }));
+          let detail = null;
+          if (it.keys?.length) detail = el("details", { class: "var-fix-detail" }, [el("summary", {}, `The ${it.keys.length === 1 ? "key" : `${it.keys.length} keys`}`),
+            el("ul", {}, it.keys.slice(0, 50).map((k) => el("li", {}, el("code", {}, k)))), it.keys.length > 50 ? el("p", { class: "muted" }, `and ${it.keys.length - 50} more`) : null].filter(Boolean));
+          else if (it.articles?.length && it.articles.length <= 6) detail = el("div", { class: "var-fix-links" }, it.articles.map((m) =>
+            el("a", { href: partHref(m.id), target: "_blank", rel: "noopener" }, m.part_number || m.name)));
+          return el("li", { class: `var-fix-row var-fix-${it.kind}` }, [
+            el("span", { class: "var-fix-mark", "aria-hidden": "true" }),
+            el("div", { class: "var-fix-text" }, [el("strong", {}, it.title), el("span", { class: "var-fix-step" }, it.step), detail].filter(Boolean)),
+            el("div", { class: "var-fix-actions" }, buttons),
+          ]);
+        });
+        const status = needsState === "loading"
+          ? el("p", { class: "muted var-fix-status" }, "Checking which storefront keys can't resolve…")
+          : needsState === "failed"
+            ? el("p", { class: "var-fix-status" }, ["Couldn't check the storefront keys, so keys waiting for an article are not shown. ",
+              el("button", { class: "var-sum-link", type: "button", onclick: () => { needs.reset?.(); checkNeeds(); } }, "Try again")])
+            : n && n.storefront_ok === false ? el("p", { class: "muted var-fix-status" }, "The storefront's key list couldn't be read; only saved keys were checked.") : null;
+        fixCard.replaceChildren(
+          el("h3", {}, items.length ? `To fix (${items.length})` : "To fix"),
+          ...(rows.length ? [el("ul", { class: "var-fix-list" }, rows)] : needsState === "loading" ? [] : [el("p", { class: "muted", style: "margin:0" }, "Nothing to fix.")]),
+          ...(status ? [status] : []),
+        );
+      }
 
-      // --- What this family sells: one row per attribute, a menu only where there is an action ---
+      // --- Colours and options: one row per attribute, a menu only where there is an action ---
       const offerRows = [];
-      let anyMenu = false;
       const byAttr = new Map();
       for (const o of g.offers) if (o.status !== "retired") { if (!byAttr.has(o.attribute)) byAttr.set(o.attribute, []); byAttr.get(o.attribute).push(o); }
       const order = [...byAttr.keys()].sort((a, b) => (a === main?.col ? -1 : b === main?.col ? 1 : 0));
@@ -13706,22 +13668,21 @@
           const swatch = /colou?r/.test(attr) ? el("span", { class: "var-swatch", style: `background:${SWATCH[o.value] || "#d6dad7"}`, "aria-hidden": "true" }) : null;
           const word = el("span", { class: `var-offer-word var-word-${o.status}` }, OFFER_WORD[o.status] || o.status);
           const items = [
-            // Phase out (admins, Dec 7 decision 8): on a sold or planned colour.
+            // Phase out (admins, Dec 7 decision 8): on a colour in use or planned.
             admin && o.value_id && (o.status === "active" || o.status === "planned") ? { label: `Phase out ${o.label}`, onClick: () => familyPhaseOut(token, f, o, reload) } : null,
             // Retire (admins, Dec 7 decision 6): once phased out, when no open order holds it.
             admin && o.value_id && o.status === "phasing_out" ? { label: `Retire ${o.label}`, danger: true, onClick: () => familyRetire(token, f, o, reload) } : null,
             missingBy.get(o) ? { label: `Create the ${missingBy.get(o)} missing ${o.label} articles`, onClick: () => familyCreateMissing(token, g, o, reload) } : null,
           ].filter(Boolean);
           if (!items.length) return el("span", { class: `var-offer var-offer-${o.status}` }, [swatch, el("span", {}, o.label), o.status === "active" ? null : word].filter(Boolean));
-          anyMenu = true;
           return varMenu(o.label, items, { chip: true, title: `${o.label}: ${OFFER_WORD[o.status] || o.status}`,
             content: [swatch, el("span", {}, o.label), word, el("span", { class: "var-caret", "aria-hidden": "true" }, "▾")].filter(Boolean) });
         });
         offerRows.push(el("div", { class: "var-sells-row" }, [el("div", { class: "var-sells-attr" }, attrName(attr)), el("div", { class: "var-sells-chips" }, chips)]));
       }
       const sells = el("section", { class: "var-card" }, [
-        el("h3", {}, ["What this family sells", anyMenu ? el("span", { class: "muted", style: "font-weight:400;font-size:var(--fs-sm)" }, "Click a choice to phase it out or retire it") : null].filter(Boolean)),
-        ...(offerRows.length ? offerRows : [el("p", { class: "muted", style: "margin:0" }, "Nothing yet. Add a colour to start.")]),
+        el("h3", {}, "Colours and options"),
+        ...(offerRows.length ? offerRows : [el("p", { class: "muted", style: "margin:0" }, "None")]),
       ]);
 
       // --- The grid: one column attribute at a time ---
@@ -13747,7 +13708,7 @@
       function drawGrid() {
         neededSlots.length = 0;
         const t = grids.find((x) => x.col === gridView.col) || grids[0];
-        if (!t) { gridCard.replaceChildren(el("h3", {}, "Parts"), el("p", { class: "muted" }, "No geometry belongs to this family yet.")); return; }
+        if (!t) { gridCard.replaceChildren(el("h3", {}, "Parts"), el("p", { class: "muted" }, "No parts.")); return; }
         const workRows = t.rows.filter((r) => r.work);
         toggleBox.replaceChildren(varToggle([
           { id: "work", label: `Needs work (${workRows.length})` }, { id: "all", label: `All parts (${t.rows.length})` },
@@ -13773,9 +13734,8 @@
                 el("td", { class: "var-fill", "aria-hidden": "true" }),
               ]))),
             ]))
-            : el("p", { class: "muted" }, gridView.show === "work" && !gridView.search ? "Every part in this grid is ready." : "No part matches."),
+            : el("p", { class: "muted" }, gridView.show === "work" && !gridView.search ? "Nothing to fix." : "No part matches."),
           ...(shown.length < rows.length ? [actionBtn(`Show ${Math.min(LIMIT, rows.length - shown.length)} more`, null, { onClick: () => { gridView.shown += LIMIT; drawGrid(); } })] : []),
-          el("p", { class: "muted var-grid-foot" }, "Click a cell to see the article, its supplier number, cost and where it is used."),
         );
         gridCard.replaceChildren(
           el("div", { class: "var-grid-head" }, [
@@ -13797,7 +13757,6 @@
         el("div", { class: "var-head" }, [
           el("div", {}, [
             el("div", { class: "var-title-row" }, [el("h1", { class: "var-title" }, f.name), familyStatusBadge(f.status)]),
-            f.description ? el("p", { class: "muted", style: "margin:0.25rem 0 0" }, f.description) : null,
           ].filter(Boolean)),
           el("div", { class: "var-head-actions" }, [
             varMenu("More", [
@@ -13807,7 +13766,7 @@
             admin ? actionBtn("Add a colour", null, { primary: true, onClick: () => familyAddColour(token, g, reload) }) : null,
           ].filter(Boolean)),
         ]),
-        summary, sells, gridCard,
+        fixCard, sells, gridCard,
       );
       drawGrid();
 
@@ -13825,13 +13784,15 @@
           }
         }
       }
-      n = await needs();
-      if (!n) { waitingNum.textContent = "?"; waitingText.textContent = "the resolver check could not run"; return; }
-      const waiting = g.geometries.reduce((sum, geo) => sum + (n.by_group?.[geo.id] || []).reduce((a, c) => a + c.keys.length, 0), 0);
-      waitingNum.textContent = String(waiting);
-      waitingText.textContent = `storefront key${waiting === 1 ? "" : "s"} waiting for a missing article`;
-      if (waiting) waitingNum.parentElement.classList.add("var-sum-todo");
-      fillNeeds();
+      async function checkNeeds() {
+        needsState = "loading"; drawFix();
+        n = await Promise.race([needs(), new Promise((r) => setTimeout(() => r(null), 30000))]);
+        needsState = n ? "done" : "failed";
+        drawFix();
+        fillNeeds();
+      }
+      drawFix();
+      await checkNeeds();
     })();
     return box;
   }
@@ -13860,7 +13821,7 @@
       catch (ex) { if (mine === seq) list.replaceChildren(el("p", { class: "error" }, ex.message)); return; }
       if (mine !== seq) return;
       const keep = which.value; setOptions(page.counts); which.value = keep;
-      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Every article in a variant group has an OEM or supplier part number and a cost.")); return; }
+      if (!page.rows.length) { list.replaceChildren(el("p", { class: "muted" }, state.search || state.state ? "No article matches." : "Nothing to fix.")); return; }
       list.replaceChildren(
         el("table", { class: "data-table" }, [
           el("thead", {}, el("tr", {}, ["Article", "Attributes", "Variant group", "Product family", "Missing", "Supplier"].map((h) => el("th", {}, h)))),

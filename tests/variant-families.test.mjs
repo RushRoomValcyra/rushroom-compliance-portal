@@ -44,7 +44,10 @@ test("codes are never renamed, and the Dynamic BOM node type is retired only whe
 test("portal-api serves the four actions, Rushroom only, one database function each for the pages", () => {
   assert.match(api, /if \(VARIANT_FAMILY_ACTIONS\.has\(action\)\) \{\s*return await handleVariantFamilyAction\(/);
   assert.match(handler, /if \(ctx\.role !== "rushroom"\) return json\(\{ error: "Rushroom only" \}, 403\);/);
-  for (const [action, fn] of [["listProductFamilyPage", "variant_family_list"], ["getProductFamilyGrid", "variant_family_grid"], ["listVariantGaps", "variant_gap_list"]]) {
+  // getProductFamilyGrid reads through familyGrid(), shared with listFamilyActions (2026-12-08).
+  assert.match(handler, /action === "getProductFamilyGrid"[\s\S]{0,300}familyGrid\(ctx\.tdb, org, body\.family_id\)/);
+  assert.match(handler, /async function familyGrid\([\s\S]{0,200}rpc\("variant_family_grid"/);
+  for (const [action, fn] of [["listProductFamilyPage", "variant_family_list"], ["listVariantGaps", "variant_gap_list"]]) {
     assert.match(handler, new RegExp(`action === "${action}"[\\s\\S]{0,400}rpc\\("${fn}"`), `${action} does not call ${fn}`);
   }
   // Needed now runs the resolver over the keys a base mapping covers, like listVariantModel.
@@ -73,7 +76,7 @@ test("the page: Product families first, paged lists, the resolver check after th
   assert.match(fams, /const LIMIT = 25;/);
   assert.match(fams, /work: \{ gaps_only: true \}, active: \{ status: "active" \}, draft: \{ status: "draft" \}, all: \{\}/);
   const grid = app.slice(app.indexOf("function productFamilyGrid("), app.indexOf("function variantGapsTab("));
-  assert.ok(grid.indexOf('"getProductFamilyGrid"') < grid.indexOf("await needs()"));
+  assert.ok(grid.indexOf('"getProductFamilyGrid"') < grid.indexOf("needs(), new Promise"));
   assert.match(grid, /const LIMIT = 200;/);
   // Plain words in the cells, no RR number, no per-column action, no × on a choice.
   assert.match(grid, /ready: "Ready", supplier: "Needs OEM no\.", cost: "Needs cost", missing: "Not created"/);

@@ -5,6 +5,8 @@
 //   getProductFamilyGrid  { family_id }                                     → offers, geometries, members
 //   listVariantGaps       { state?, family_id?, search?, limit?, offset? }  → articles not ready, one page
 //   listVariantNeeds      { family_id? }                                    → cells a live key waits for
+//   listFamilyActions     { family_id?, limit?, offset? }                   → what to fix, per family
+//                         (also with the service key, for agents: index.ts)
 //
 // The first three are one database function each (0088), paged and counted in
 // SQL, so no screen loads every article. listVariantNeeds runs the resolver
@@ -15,8 +17,9 @@ import { db } from "../../_shared/env.ts";
 import { mappingLookup } from "../../_shared/variant-core.mjs";
 import { missingVariants } from "./variant-coverage.ts";
 import { liveKeys } from "./variant-edit.ts";
+import { familyActions } from "../../_shared/family-actions-core.mjs";
 
-export const VARIANT_FAMILY_ACTIONS = new Set(["listProductFamilyPage", "getProductFamilyGrid", "listVariantGaps", "listVariantNeeds"]);
+export const VARIANT_FAMILY_ACTIONS = new Set(["listProductFamilyPage", "getProductFamilyGrid", "listVariantGaps", "listVariantNeeds", "listFamilyActions"]);
 
 type Tdb = (table: string) => any;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -50,25 +53,14 @@ export async function handleVariantFamilyAction(action: string, body: any, ctx: 
     }
     if (action === "getProductFamilyGrid") {
       if (!UUID.test(String(body?.family_id || ""))) return json({ error: "family_id required" }, 400);
-      const grid = await rpc("variant_family_grid", { p_org: org, p_family: body.family_id });
-      if (!grid?.family) return json({ error: "No such product family" }, 404);
-      // Phase 3: the register values of the attributes the family's geometries vary by,
-      // with their ids, so the grid can add a colour, phase it out or create its articles.
-      const keys = [...new Set((grid.geometries || []).flatMap((g: any) => g.attributes || []))];
-      const { data: attrs, error: aErr } = keys.length
-        ? await ctx.tdb("variant_attributes").select("id, key, label, sort_order, variant_attribute_values(id, value, label, sort_order, retired_at)").in("key", keys)
-        : { data: [], error: null };
-      if (aErr) throw new Error(aErr.message);
-      const idOf = new Map<string, string>();
-      const values = (attrs || []).sort((a: any, b: any) => a.sort_order - b.sort_order).map((a: any) => ({
-        key: a.key, label: a.label,
-        values: (a.variant_attribute_values || []).sort((x: any, y: any) => x.sort_order - y.sort_order).map((v: any) => {
-          idOf.set(`${a.key}=${v.value}`, v.id);
-          return { id: v.id, value: v.value, label: v.label, retired: !!v.retired_at };
-        }),
-      }));
-      for (const o of grid.offers || []) o.value_id = idOf.get(`${o.attribute}=${o.value}`) ?? null;
-      return json({ ...grid, register: values });
+      const grid = await familyGrid(ctx.tdb, org, body.family_id);
+      if (!grid) return json({ error: "No such product family" }, 404);
+      return json(grid);
+    }
+    if (action === "listFamilyActions") {
+      if (body?.family_id && !UUID.test(String(body.family_id))) return json({ error: "family_id is not an id" }, 400);
+      return json(await familyActionList(ctx.tdb, org, ctx.fetchStorefrontKeys, {
+        familyId: body?.family_id || null, limit: int(body?.limit, 25, 100), offset: int(body?.offset, 0, 1_000_000) }));
     }
     if (action === "listVariantGaps") {
       if (body?.family_id && !UUID.test(String(body.family_id))) return json({ error: "family_id is not an id" }, 400);
@@ -126,4 +118,61 @@ async function variantNeeds(tdb: Tdb, fetchStorefrontKeys: any, familyId: string
     if (n) by_family[l.family_id] = (by_family[l.family_id] || 0) + n;
   }
   return { by_group, by_family, keys_checked: keys.length, storefront_ok: live.storefront_ok };
+}
+
+/** The family page's data: the grid function's answer plus the register values with their ids. */
+async function familyGrid(tdb: Tdb, org: string, familyId: string) {
+  const grid = await rpc("variant_family_grid", { p_org: org, p_family: familyId });
+  if (!grid?.family) return null;
+  // Phase 3: the register values of the attributes the family's geometries vary by,
+  // with their ids, so the grid can add a colour, phase it out or create its articles.
+  const keys = [...new Set((grid.geometries || []).flatMap((g: any) => g.attributes || []))];
+  const { data: attrs, error: aErr } = keys.length
+    ? await tdb("variant_attributes").select("id, key, label, sort_order, variant_attribute_values(id, value, label, sort_order, retired_at)").in("key", keys)
+    : { data: [], error: null };
+  if (aErr) throw new Error(aErr.message);
+  const idOf = new Map<string, string>();
+  const values = (attrs || []).sort((a: any, b: any) => a.sort_order - b.sort_order).map((a: any) => ({
+    key: a.key, label: a.label,
+    values: (a.variant_attribute_values || []).sort((x: any, y: any) => x.sort_order - y.sort_order).map((v: any) => {
+      idOf.set(`${a.key}=${v.value}`, v.id);
+      return { id: v.id, value: v.value, label: v.label, retired: !!v.retired_at };
+    }),
+  }));
+  for (const o of grid.offers || []) o.value_id = idOf.get(`${o.attribute}=${o.value}`) ?? null;
+  return { ...grid, register: values };
+}
+
+/**
+ * What to fix, per product family (Matte 2026-12-08: action oriented): the same
+ * list as the family page (family-actions-core.mjs). One family, or a page of the
+ * families that are not retired, keeping only those with something to fix.
+ * Each item names the fix: Create missing (family_create_missing) for missing
+ * articles, the article ids for a missing OEM no. or cost.
+ */
+export async function familyActionList(tdb: Tdb, org: string, fetchStorefrontKeys: any, opts: { familyId: string | null; limit: number; offset: number }) {
+  let families: any[];
+  let total: number;
+  if (opts.familyId) {
+    families = [{ id: opts.familyId }];
+    total = 1;
+  } else {
+    const { data, error, count } = await tdb("product_families").select("id, name", { count: "exact" })
+      .neq("status", "retired").order("name").range(opts.offset, opts.offset + opts.limit - 1);
+    if (error) throw new Error(error.message);
+    families = data || [];
+    total = count ?? families.length;
+  }
+  const [needs, grids] = await Promise.all([
+    variantNeeds(tdb, fetchStorefrontKeys, opts.familyId).catch(() => null),
+    Promise.all(families.map((f) => familyGrid(tdb, org, f.id))),
+  ]);
+  const out = [];
+  for (const g of grids) {
+    if (!g) continue;
+    const items = familyActions(g, needs);
+    if (items.length || opts.familyId) out.push({ family: { id: g.family.id, name: g.family.name, status: g.family.status }, items });
+  }
+  return { families: out, total, offset: opts.offset, limit: opts.limit,
+    keys_checked: !!needs, storefront_ok: needs ? needs.storefront_ok : false };
 }

@@ -1616,7 +1616,10 @@ select option { color: #16202e; background: #ffffff; }
 .var-grid thead th { background: none; }
 .variants-page .var-grid thead th:first-child { background: var(--bg); }
 .var-grid th, .var-grid td { text-align: left; vertical-align: top; }
-.var-grid .var-col-part { width: 16rem; }
+.var-grid .var-col-part { width: 22rem; }
+.var-grid .var-col-colour { width: 10rem; }
+.variants-page .var-grid tbody th { white-space: normal; overflow-wrap: anywhere; padding-right: 1rem; }
+.variants-page .var-grid tbody tr:hover > th { background: var(--panel-2); }
 .var-grid tbody tr:last-child > th, .var-grid tbody tr:last-child > td { border-bottom: 0; }
 .var-grid td.var-cell { overflow: hidden; text-overflow: ellipsis; }
 .var-st { display: inline-flex; align-items: center; gap: 0.4rem; line-height: 1.4; padding-top: 0.15rem; }
@@ -1630,3 +1633,9 @@ select option { color: #16202e; background: #ffffff; }
 .var-st-none .var-dot { display: none; }
 .var-st-needed { color: #b42323; font-weight: 600; cursor: help; }
 .var-st-needed .var-dot { border: 2px solid #b42323; }
+/* Family grid toolbar (Matte 2026-12-08): search, toggle and Columns share one height and one baseline. */
+.variants-page .var-grid-head .var-toolbar { align-items: center; gap: 0.6rem; }
+.variants-page .var-grid-head .up-text { min-height: 0; height: 2.25rem; padding: 0 0.7rem; font-size: var(--fs-sm); }
+.variants-page .var-grid-head input[type="search"].up-text { min-width: 14rem; }
+.variants-page .var-grid-head .var-toggle button { height: calc(2.25rem - 2px); padding: 0 0.8rem; }
+.variants-page .var-grid-head .var-check { gap: 0.5rem; color: #5b635d; }

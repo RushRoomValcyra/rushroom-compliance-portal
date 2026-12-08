@@ -13759,16 +13759,18 @@
           const o = v == null ? null : offerOf.get(`${t.col}=${v}`);
           const word = o && o.status !== "active" ? ` · ${(OFFER_WORD[o.status] || o.status).toLowerCase()}` : "";
           return el("th", {}, [v == null ? "Article" : valueText(t.col, v), word ? el("span", { class: "muted", style: "font-weight:400" }, word) : null].filter(Boolean));
-        })]);
+        }), el("th", { class: "var-fill", "aria-hidden": "true" })]);
         gridBody.replaceChildren(
           rows.length
-            ? el("div", { class: "var-grid-scroll" }, el("table", { class: "data-table var-grid", style: `min-width:${16 + 11 * t.cols.length}rem` }, [
-              // Part column fixed, the colours share the rest evenly (Matte 2026-12-07: "aligned to the left").
-              el("colgroup", {}, [el("col", { class: "var-col-part" }), ...t.cols.map(() => el("col", {}))]),
+            ? el("div", { class: "var-grid-scroll" }, el("table", { class: "data-table var-grid", style: `min-width:${22 + 10 * t.cols.length}rem` }, [
+              // The part column wraps; every colour column has the same compact width, and an empty
+              // last column takes what is left, so the grid stays left-aligned (Matte 2026-12-08: "fix the UI, column width").
+              el("colgroup", {}, [el("col", { class: "var-col-part" }), ...t.cols.map(() => el("col", { class: "var-col-colour" })), el("col", {})]),
               el("thead", {}, head),
               el("tbody", {}, shown.map((r) => el("tr", {}, [
                 el("th", {}, [r.geo.name, r.rest.length ? el("div", { class: "var-row-detail" }, r.rest.map((k) => detailText(k, r.combo[k])).join(" · ")) : null].filter(Boolean)),
                 ...r.cells.map(cellEl),
+                el("td", { class: "var-fill", "aria-hidden": "true" }),
               ]))),
             ]))
             : el("p", { class: "muted" }, gridView.show === "work" && !gridView.search ? "Every part in this grid is ready." : "No part matches."),

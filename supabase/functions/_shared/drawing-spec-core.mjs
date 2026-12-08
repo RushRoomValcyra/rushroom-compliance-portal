@@ -37,7 +37,7 @@ export const TOLERANCE_KINDS = [
   "pocket_depth", "groove_width", "groove_depth", "counterbore_depth",
   // DRAWING_CONTROLS §5 step 4: the board thickness (sections) and the edge
   // round (R measured from the STEP; the tolerance only). No default (§6 Q3).
-  "thickness", "edge_round",
+  "thickness", "edge_round", "ctq_position",   // ctq_position: a family recipe's CTQ rows (side_panel); a type's rules never print it
 ];
 /** Per-dimension override kinds that take a tolerance or a name, and two that
  *  speak for one hole's positions (DRAWING_CONTROLS §5 step 8, §6 Q13-Q16):
@@ -1615,7 +1615,7 @@ export const TOLERANCE_WORDS = Object.freeze({
   outline: "Outline", hole_position: "Hole positions", hole_depth: "Depth of holes in the face",
   edge_bore_depth: "Depth of holes in an edge", pocket_depth: "Pocket depth",
   groove_width: "Groove width", groove_depth: "Groove depth", counterbore_depth: "Counterbore depth",
-  thickness: "Board thickness", edge_round: "Edge round",
+  thickness: "Board thickness", edge_round: "Edge round", ctq_position: "CTQ positions",
 });
 export const FACE_ORDER_WORDS = Object.freeze({ bottom_up: "bottom band first", top_down: "top band first" });
 /** Keys a body carries that are per-render facts or later-phase content; they
@@ -1713,8 +1713,8 @@ export function effectiveCover(styleObj, typeBody) {
 // verbatim (drawset.py); the fourth is the portal's own list, since the engine only names what it holds.
 // A new family = its name here and its words below, after the engine has the recipe.
 export const TYPE_RECIPE_KEY = "recipe";
-export const TYPE_RECIPE_CHOICES = Object.freeze(["plinth", "back_panel_removable", "back_panel_fixed", "loose_shelf_top_panel", "fixed_led_shelf", "bottom_panel", "drawer_front", "universal_plinth", "edge_drilled_shelf", "door"]);
-export const TYPE_RECIPE_WORDS = Object.freeze({ plinth: "Plinth", back_panel_removable: "Removable back panel", back_panel_fixed: "Fixed back panel", loose_shelf_top_panel: "Loose shelf / top panel", fixed_led_shelf: "Fixed / LED shelf", bottom_panel: "Bottom panel", drawer_front: "Drawer front", universal_plinth: "Universal plinth", edge_drilled_shelf: "Edge-drilled shelf", door: "Door" });
+export const TYPE_RECIPE_CHOICES = Object.freeze(["plinth", "back_panel_removable", "back_panel_fixed", "loose_shelf_top_panel", "fixed_led_shelf", "bottom_panel", "drawer_front", "universal_plinth", "edge_drilled_shelf", "door", "side_panel"]);
+export const TYPE_RECIPE_WORDS = Object.freeze({ plinth: "Plinth", back_panel_removable: "Removable back panel", back_panel_fixed: "Fixed back panel", loose_shelf_top_panel: "Loose shelf / top panel", fixed_led_shelf: "Fixed / LED shelf", bottom_panel: "Bottom panel", drawer_front: "Drawer front", universal_plinth: "Universal plinth", edge_drilled_shelf: "Edge-drilled shelf", door: "Door", side_panel: "Side panel" });
 export const TYPE_RECIPE_NONE = "None";
 export const TYPE_RECIPE_IN_BASE_ERROR = "recipe: lives in a part type, not the Base";
 export const TYPE_RECIPE_IN_PATCH_ERROR = "recipe: lives in a part type, not a drawing's patch";

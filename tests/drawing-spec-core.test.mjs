@@ -609,12 +609,20 @@ test("describeDiffRows words a swap with the datums of the after list", () => {
 const EDGE_HOLE = { type: "hole", axis: "X", D: 2, pos: [2309, 5] };
 
 test("step 4: thickness and edge_round are tolerance kinds after counterbore_depth; pos_t is a position override kind", () => {
-  assert.deepEqual(M.TOLERANCE_KINDS.slice(-3), ["counterbore_depth", "thickness", "edge_round"]);
+  assert.deepEqual(M.TOLERANCE_KINDS.slice(-4, -1), ["counterbore_depth", "thickness", "edge_round"]);
   assert.deepEqual(M.POS_OVERRIDE_KINDS, ["pos_x", "pos_y", "pos_t"]);
   assert.deepEqual(M.SPEC_VOCAB.override_dimension.args.from, ["min", "max", "inside", "outside"]);
   assert.ok(M.SPEC_VOCAB.remove_override.args.kind.includes("pos_t"));
   assert.equal(M.TOLERANCE_WORDS.thickness, "Board thickness");
   assert.equal(M.TOLERANCE_WORDS.edge_round, "Edge round");
+});
+
+test("ctq_position: the last tolerance kind, a recipe's CTQ rows; set like any other, governs no rule row", () => {
+  assert.equal(M.TOLERANCE_KINDS.at(-1), "ctq_position");
+  assert.equal(M.TOLERANCE_WORDS.ctq_position, "CTQ positions");
+  const v = M.validateOps([{ op: "set_tolerance", kind: "ctq_position", tol: "±0.1", reason: r }]);
+  assert.equal(v.rejected.length, 0);
+  assert.deepEqual(v.ok.map((o) => o.tol), ["±0.1"]);
 });
 
 test("step 4: set_tolerance thickness / edge_round take the house grammar; the radius is never typed", () => {

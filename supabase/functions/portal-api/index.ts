@@ -94,6 +94,7 @@ import { VARIANT_FAMILY_ACTIONS, familyActionList, handleVariantFamilyAction } f
 import { buildRegister } from "../_shared/variant-model-core.mjs";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
+import { NAMING_ACTIONS, handleNamingAction } from "./handlers/naming.ts";
 import { loadVariantModel, missingVariants } from "./handlers/variant-coverage.ts";
 import { mappingLookup, plainEdges } from "../_shared/variant-core.mjs";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
@@ -8650,6 +8651,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
   // --- BOM: consistency — keys against their family, identical assemblies, renames (docs/BOM_CONSISTENCY.md) --
   if (CONSISTENCY_ACTIONS.has(action)) {
     return await handleConsistencyAction(action, body, { role, tdb, uid: (session.uid as string) || null });
+  }
+
+  // --- BOM: names built from fields — lists, fields per part (docs/BOM_CONSISTENCY.md §8) --
+  if (NAMING_ACTIONS.has(action)) {
+    return await handleNamingAction(action, body, { role, isAdmin, tdb, uid: (session.uid as string) || null });
   }
 
   // --- BOM: wrap a bought part in a Prepared sub-assembly (PROP-067) --------

@@ -23,6 +23,8 @@ export const TENANT_TABLES = new Set([
   "part_categories",
   // Colour variant model (migration 0085): the attribute register
   "variant_attributes", "variant_attribute_values",
+  // Names built from fields (migration 0093): size series, sizes, Position/Type words
+  "naming_series", "naming_sizes", "naming_terms",
   // PROP-040: promoted custom spec fields (migration 0028)
   "custom_spec_fields",
   "steps", "documents", "document_versions", "uploads", "standards", "standard_versions",

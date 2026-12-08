@@ -90,7 +90,7 @@ import { bomChildRule, bomRuleError, wrapInPrepared } from "./handlers/bom-struc
 import { REPLACE_ACTIONS, handleReplaceAction } from "./handlers/replace-component.ts";
 import { IMPACT_ACTIONS, handleImpactAction } from "./handlers/bom-impact.ts";
 import { VARIANT_EDIT_ACTIONS, handleVariantEdit, liveKeys } from "./handlers/variant-edit.ts";
-import { VARIANT_FAMILY_ACTIONS, handleVariantFamilyAction } from "./handlers/variant-families.ts";
+import { VARIANT_FAMILY_ACTIONS, familyActionList, handleVariantFamilyAction } from "./handlers/variant-families.ts";
 import { buildRegister } from "../_shared/variant-model-core.mjs";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
@@ -4840,6 +4840,23 @@ const handleRequest = async (req: Request): Promise<Response> => {
       return json({ proposals, new_parts, summary, storefront });
     } catch (e: any) {
       return json({ error: "Key proposals are unavailable" }, 502);
+    }
+  }
+
+  // What each product family needs someone to act on, for agents (Matte
+  // 2026-12-08: "the user or Agents need to act on something that is breaking
+  // the end to end process"). Read only; the same list as the family page.
+  // A signed-in person reaches the same action through handleVariantFamilyAction.
+  // The service key decides: a session token (in the body or as the bearer) goes on to the signed-in path.
+  if (action === "listFamilyActions" && !body.token && operationsServiceRefusal(req, "") === null) {
+    const fid = typeof body.family_id === "string" ? body.family_id : null;
+    if (fid && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(fid)) return json({ error: "family_id is not an id" }, 400);
+    const num = (v: unknown, d: number, max: number) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= 0 ? Math.min(n, max) : d; };
+    try {
+      return json(await familyActionList(makeTdb(RUSHROOM_ORG_ID), RUSHROOM_ORG_ID, fetchStorefrontKeys,
+        { familyId: fid, limit: num(body.limit, 25, 100), offset: num(body.offset, 0, 1_000_000) }));
+    } catch {
+      return json({ error: "Family actions are unavailable" }, 502);
     }
   }
 

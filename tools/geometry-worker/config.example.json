@@ -1,0 +1,8 @@
+{
+  "portal_url": "https://iwoqujpwhsoywudjtsnj.supabase.co/functions/v1/portal-api",
+  "token_file": "../../fusion-addin/RushroomPIM/config.json",
+  "python": "/Users/famqvick/.venvs/valcyra-draw/bin/python",
+  "storefront_base": "https://www.valcyra.com",
+  "poll_seconds": 10,
+  "measure_minutes": 30
+}

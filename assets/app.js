@@ -14233,6 +14233,8 @@
     if (role === "rushroom") tabs.splice(1, 0, { id: "planner-mappings", label: "VALCYRA Studio BOM Link", icon: "link", build: () => { const m = el("div", {}); plannerMappingsView(token).then((v) => m.replaceChildren(v)); return m; } });
     // Next to the Studio link (Matte 2026-12-06): the colours and families the keys resolve through.
     if (role === "rushroom") tabs.splice(2, 0, { id: "variants", label: "Variants", icon: "layers", build: () => { const m = el("div", {}); variantsView(token).then((v) => m.replaceChildren(v)); return m; } });
+    // After Variants (Matte 2026-12-08): released CAD sizes against the storefront's meshes (docs/STOREFRONT_GEOMETRY.md).
+    if (role === "rushroom" && window.PortalGeometry) tabs.splice(3, 0, { id: "storefront-geometry", label: "Storefront geometry", icon: "diff", build: () => window.PortalGeometry.view(token, { isAdmin: API.isAdmin() }) });
     if (role === "rushroom") tabs.push({ id: "ai-bom-scan", label: "AI BOM Review", icon: "sparkles", build: () => bomAnomalyScanView(token) });
     mount.replaceChildren(subTabs("product", tabs));
   }

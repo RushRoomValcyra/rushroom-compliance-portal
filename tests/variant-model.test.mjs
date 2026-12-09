@@ -177,6 +177,50 @@ test("a stocked materialised variant is taken from the shelf for its combination
   assert.deepEqual(other.bom_entries.map((e) => e.pim_component_id).sort(), ["cutout-silver", "hinge", "panel-white-cutout"]);
 });
 
+// 0107: a module kit holds the bottom through its variant group and the generic
+// Prepared assemblies. One kit line could not say the colour, so the kit's parts land.
+test("a generic Kit is one pick line: the kit article in the key's colour, or the key waits", () => {
+  const kitParts = [
+    { id: "kit", part_number: "RR-KIT", name: "M Module Common Parts Kit", type: "phantom_assembly", unit_of_measure: "pcs" },
+    { id: "kit-white", part_number: "RR-KIT-W", name: "M Module Common Parts Kit - Snow White", type: "phantom_assembly", unit_of_measure: "pcs", variant_of_id: "kit", attributes: { panel_colour: "white" } },
+    { id: "kit-old", part_number: "RR-KIT-O", name: "M Module Common Parts Kit - Chinchilla Grey", type: "phantom_assembly", unit_of_measure: "pcs", variant_of_id: "kit", attributes: { panel_colour: "chinchilla_grey" }, lifecycle_status: "inactive" },
+    { id: "plain-kit", part_number: "RR-PLAIN", name: "Screw Kit", type: "phantom_assembly", unit_of_measure: "pcs" },
+    part("bottom-white", "M Bottom - Snow White", { panel_colour: "white" }),
+    part("bottom-grey", "M Bottom - Chinchilla Grey", { panel_colour: "chinchilla_grey" }),
+    part("screw", "Confirmat Screw"),
+  ];
+  const colour = { panel_colour: { key: "color" } };
+  const run = (key) => resolvePlannerGraph({
+    requirements: [{ source_type: "module", source_key: key, quantity: 2 }],
+    mappings: [
+      { id: "m-kit", source_type: "module", source_key: "module_m", match: "base", target_component_id: "kit", quantity_rule: "cart_quantity", fixed_quantity: null, mapping_revision: 1 },
+      { id: "m-plain", source_type: "module", source_key: "screws", match: "exact", target_component_id: "plain-kit", quantity_rule: "cart_quantity", fixed_quantity: null, mapping_revision: 1 },
+    ],
+    components: kitParts,
+    families: [{ id: "g-bottom", name: "M Bottom", attributes: ["panel_colour"], members: [
+      { component_id: "bottom-white", attributes: { panel_colour: "white" } }, { component_id: "bottom-grey", attributes: { panel_colour: "chinchilla_grey" } }] }],
+    edges: [
+      { parent_id: "kit", child_id: null, child_group_id: "g-bottom", quantity: 1, slot_sources: colour },
+      { parent_id: "kit", child_id: "screw", quantity: 2 },
+      { parent_id: "kit-white", child_id: "bottom-white", quantity: 1 },
+      { parent_id: "kit-white", child_id: "screw", quantity: 2 },
+      { parent_id: "plain-kit", child_id: "screw", quantity: 8 },
+    ],
+    maxDepth: 10, maxExpansions: 1000, contractVersion: 4,
+  });
+  const lines = (r) => r.bom_entries.map((e) => [e.pim_component_id, e.quantity]).sort();
+  // White: the White kit article, one line, never its parts.
+  assert.deepEqual(lines(run("module_m_color_white")), [["kit-white", 2]]);
+  // Grey: the panel exists but the kit article does not (the old one is retired), so the key waits.
+  const grey = run("module_m_color_chinchilla_grey");
+  assert.equal(grey.unresolved_requirements[0].reason, "missing_variant");
+  assert.equal(grey.unresolved_requirements[0].family_name, "M Module Common Parts Kit");
+  assert.deepEqual(grey.unresolved_requirements[0].attributes, { panel_colour: "chinchilla_grey" });
+  assert.deepEqual(grey.bom_entries, []);
+  // A kit with no variant group is one pick line, as before.
+  assert.deepEqual(lines(run("screws")), [["plain-kit", 2]]);
+});
+
 test("v1-v3 never read base mappings, family links or conditions", () => {
   for (const contractVersion of [1, 2, 3]) {
     const r = resolvePlannerGraph({

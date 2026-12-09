@@ -394,17 +394,18 @@ export function applyVariantChange(input, change) {
     }
     if (plan.stray.length) notes.push(`${plan.stray.length} existing variant${plan.stray.length === 1 ? " holds a combination" : "s hold combinations"} the variant groups no longer make`);
     const gen = byId.get(change.generic_id);
+    const also = [];
     if (!problems.length) {
       const own = rows.edges.filter((e) => e.parent_id === gen.id);
       for (const v of make) {
         const id = `new:${v.code}`;
         rows.components.push({
-          id, part_number: null, name: v.name, type: "sub_assembly", unit_of_measure: gen.unit_of_measure ?? "ea",
-          lifecycle_status: "active", is_stocked: true, attributes: { ...v.attributes }, variant_of_id: gen.id,
+          id, part_number: null, name: v.name, type: gen.type ?? "sub_assembly", unit_of_measure: gen.unit_of_measure ?? "ea",
+          lifecycle_status: "active", is_stocked: gen.type !== "phantom_assembly", attributes: { ...v.attributes }, variant_of_id: gen.id,
         });
         for (const e of own) {
           rows.edges.push({
-            id: `${id}:${e.id}`, parent_id: id, child_id: e.child_group_id ? v.picks[e.id] : e.child_id, child_group_id: null,
+            id: `${id}:${e.id}`, parent_id: id, child_id: e.child_group_id ? v.picks[e.id] : childVariant(rows, e.child_id, v.attributes, problems, also), child_group_id: null,
             slot_sources: null, variant_condition: null, quantity: e.quantity, fitting_stage: e.fitting_stage ?? null,
           });
         }
@@ -413,7 +414,8 @@ export function applyVariantChange(input, change) {
         p_generic: gen.id, p_variants: make.map((v) => ({ name: v.name, attributes: v.attributes, picks: v.picks })),
       } }];
     }
-    variants = { ...plan, make: make.map((v) => v.code) };
+    if (also.length) notes.push(`Also makes ${also.join(", ")}`);
+    variants = { ...plan, make: make.map((v) => v.code), also };
   } else if (FAMILY_KINDS.includes(kind)) {
     const r = applyFamilyChange(rows, change);
     problems.push(...r.problems); notes.push(...r.notes); writes = r.writes;
@@ -489,6 +491,51 @@ export function offeredForGroups(rows, groupIds) {
 const familyLinksOf = (rows, id) => rows.edges.filter((e) => e.parent_id === id && e.child_group_id);
 
 /**
+ * A generic's child as a variant with `attrs` holds it (0108,
+ * variant_child_materialise): the child's live variant for those values; a new
+ * one, added to `rows`, when the child varies and has none; else the child.
+ */
+function childVariant(rows, childId, attrs, problems, made) {
+  const has = rows.components.filter((c) => c.variant_of_id === childId && live(c)).find((c) => {
+    const keys = Object.keys(c.attributes || {});
+    return keys.length && keys.every((k) => String(c.attributes[k]) === String(attrs[k]));
+  });
+  if (has) return has.id;
+  const links = familyLinksOf(rows, childId);
+  if (!links.length) return childId;
+  const child = rows.components.find((c) => c.id === childId);
+  const groupOf = (e) => rows.groups.find((g) => g.id === e.child_group_id);
+  const keys = [...new Set(links.flatMap((e) => groupOf(e)?.attributes || []))].sort();
+  if (keys.some((k) => !(k in attrs))) { problems.push(`${child.name} varies by more than its holder does. Make its variants first.`); return childId; }
+  const own = Object.fromEntries(keys.map((k) => [k, attrs[k]]));
+  const label = keys.map((k) => valueLabel(rows, k, own[k])).join(" ");
+  const id = `new:${childId}:${variantCode(own)}`;
+  rows.components.push({
+    id, part_number: null, name: `${child.name} - ${label}`, type: child.type ?? "sub_assembly", unit_of_measure: child.unit_of_measure ?? "ea",
+    lifecycle_status: "active", is_stocked: child.type !== "phantom_assembly", attributes: own, variant_of_id: childId,
+  });
+  made.push(`${child.name} - ${label}`);
+  const byId = new Map(rows.components.map((c) => [c.id, c]));
+  for (const e of rows.edges.filter((x) => x.parent_id === childId)) {
+    let pick;
+    if (e.child_group_id) {
+      const g = groupOf(e);
+      const members = rows.members.filter((m) => m.group_id === g.id).map((m) => byId.get(m.component_id)).filter(live)
+        .map((c) => ({ component_id: c.id, attributes: c.attributes || {} }));
+      pick = pickMember(members, g.attributes, own)?.component_id ?? null;
+      if (!pick) { problems.push(`${g.name} has no article in ${label} for ${child.name}. Create the missing articles first.`); continue; }
+    } else {
+      pick = childVariant(rows, e.child_id, own, problems, made);
+    }
+    rows.edges.push({
+      id: `${id}:${e.id}`, parent_id: id, child_id: pick, child_group_id: null, slot_sources: null,
+      variant_condition: null, quantity: e.quantity, fitting_stage: e.fitting_stage ?? null,
+    });
+  }
+  return id;
+}
+
+/**
  * What Make variants would make for one generic assembly: every combination
  * the key tokens (and the parent's attributes) can give its family links,
  * resolved with the resolver's own rules, one entry per distinct combination.
@@ -508,8 +555,12 @@ export function planVariants(rows, genericId) {
   }
   for (const e of own.filter((x) => x.child_id)) {
     const child = rows.components.find((c) => c.id === e.child_id);
-    if (child && (familyLinksOf(rows, child.id).length || rows.components.some((c) => c.variant_of_id === child.id && live(c)))) {
-      problems.push(`${gen.name} holds ${child.name}, which varies too. A stocked variant must hold only fixed parts.`);
+    // A child that varies is held as its own variant for the same values (0108),
+    // so it may vary only by what this assembly's own groups already decide.
+    const own_keys = new Set(links.flatMap((l) => rows.groups.find((g) => g.id === l.child_group_id)?.attributes || []));
+    const child_keys = child ? familyLinksOf(rows, child.id).flatMap((l) => rows.groups.find((g) => g.id === l.child_group_id)?.attributes || []) : [];
+    if (child_keys.some((k) => !own_keys.has(k))) {
+      problems.push(`${gen.name} holds ${child.name}, which varies by more than ${gen.name} does. Make its variants first.`);
     }
   }
   const register = registerSets(rows);

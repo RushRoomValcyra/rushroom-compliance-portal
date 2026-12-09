@@ -48,6 +48,9 @@ export function resolvePlannerGraph({ requirements, mappings, components, edges,
     if (!v4 && !edge.child_id) continue; // a family link means nothing before v4
     children.set(edge.parent_id, [...(children.get(edge.parent_id) || []), edge]);
   }
+  // A Kit that holds a variant group, itself or through a generic assembly below
+  // it, cannot be one pick line: its part number says nothing about the colour.
+  // Such a kit is walked like any assembly, so its parts land on the order (v4).
   const operationsWithin = (componentId, seen = new Set()) => {
     if (seen.has(componentId)) return [];
     seen.add(componentId);
@@ -110,6 +113,37 @@ export function resolvePlannerGraph({ requirements, mappings, components, edges,
       // phantom_assembly (Kit) is a pick group — stop here so it appears as one
       // line in the pick list. Its children are picked together under it; Order
       // Operations fetches their identities separately when building the list.
+      // A generic Kit (it holds a variant group; kit articles per combination, 0107) is one line
+      // too: the kit article for the values its variant groups read from the
+      // key. With no such article the key waits (missing_variant); a kit is
+      // never opened into its parts.
+      if (v4 && component.type === "phantom_assembly" && childEdges.some((edge) => edge.child_group_id)) {
+        const wanted = {};
+        const missingHere = [];
+        for (const edge of childEdges) {
+          const family = edge.child_group_id ? familyById.get(edge.child_group_id) : null;
+          if (!family) continue;
+          const { values, missing } = resolveSlotValues(family.attributes, edge.slot_sources, { key: keyTokens, parent: inherited });
+          Object.assign(wanted, values); missingHere.push(...missing);
+        }
+        const kit = missingHere.length ? null : (variantsOf.get(componentId) || []).find((c) => c.type === "phantom_assembly"
+          && Object.keys(c.attributes || {}).length
+          && variantCode(c.attributes) === variantCode(wanted, Object.keys(c.attributes)));
+        if (!kit) {
+          block(source, requirement.quantity, "missing_variant", {
+            family_id: null, family_name: component.name, generic_id: componentId, attributes: wanted,
+            ...(missingHere.length ? { missing_attributes: [...new Set(missingHere)] } : {}),
+          });
+          blocked = true; return null;
+        }
+        sink.set(kit.id, (sink.get(kit.id) || 0) + quantity);
+        return {
+          pim_component_id: kit.id, part_number: kit.part_number, component_name: kit.name,
+          component_type: kit.type, unit: kit.unit_of_measure, quantity, children: [],
+          ...(v2 ? { operations: operationsByComponent.get(kit.id) || [] } : {}),
+          variant_of: componentId, attributes: wanted, variant_code: variantCode(wanted),
+        };
+      }
       if (!childEdges.length || component.type === "phantom_assembly") {
         sink.set(componentId, (sink.get(componentId) || 0) + quantity); return node;
       }

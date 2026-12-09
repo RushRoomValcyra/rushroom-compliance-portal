@@ -77,7 +77,8 @@ const MAY_WRITE = [
 const NEVER_WRITE = [
   [/^tools\/bom-test-agent\//, "the test agent is the judge: the fixer may not change what it is judged by"],
   [/^tools\/bom-fix-agent\//, "the fix agent may not change its own guardrails"],
-  [/^tests\/bom-(test|fix)-agent\.test\.mjs$/, "these tests hold the two agents' rules"],
+  [/^tools\/bom-review-agent\//, "the review agent decides what merges: the fixer may not change its reviewer"],
+  [/^tests\/bom-(test|fix|review)-agent\.test\.mjs$/, "these tests hold the agents' rules"],
   [/^\.github\//, "workflows decide what runs with which secrets"],
   [/^\.claude\//, "agent settings"],
   [/^(netlify\.toml|supabase\/config\.toml|package(-lock)?\.json|\.gitignore)$/, "build and deploy settings"],
@@ -168,7 +169,7 @@ export function newTestFailures(beforeNames, afterNames) { const was = new Set(b
 
 // ---- What the fixer is told -----------------------------------------------------------------
 
-export function brief(cs, { round, migrationNumber, feedback = null }) {
+export function brief(cs, { round, migrationNumber, feedback = null, rejected = null }) {
   const gap = (g) => `- **${g.title}**\n  - where: ${[g.group, g.scenario, g.action].filter(Boolean).join(" / ")}\n  - expected: ${g.expected}\n  - actual: ${g.actual}\n  - the rule comes from: ${g.source || "not stated"}\n  - the test agent's proposal: ${g.fix || "none"}\n  - check id: \`${g.id}\``;
   const list = (title, rows) => rows?.length ? `\n### ${title}\n${rows.slice(0, 12).map((r) => `- ${r.title}\n  - expected: ${r.expected}\n  - actual: ${r.actual}`).join("\n")}\n` : "";
   return `# Fix one BOM gap (round ${round} of ${LIMITS.maxRoundsPerCase})
@@ -180,7 +181,7 @@ the expected outcome true.
 
 ## The gap
 ${cs.gaps.map(gap).join("\n")}
-${feedback ? `\n## The last round was not accepted\n${feedback.reasons.map((r) => `- ${r}`).join("\n")}\n${list("Still open", feedback.still)}${list("Passed before, fails now (your change broke these)", feedback.regressions)}${list("New gaps", feedback.fresh)}${feedback.violations?.length ? `\n### Refused by the guardrails\n${feedback.violations.map((x) => `- ${x.path}: ${x.why}`).join("\n")}\n` : ""}${feedback.tests?.length ? `\n### Unit tests that fail now and did not before\n${feedback.tests.slice(0, 15).map((t) => `- ${t}`).join("\n")}\n` : ""}\nYour earlier change is still in the working tree. Correct it; do not start over unless it was refused.\n` : ""}
+${rejected?.length ? `\n## An earlier fix for this gap was rejected in review\nThe review agent closed it for these reasons. Do not repeat them.\n${rejected.map((r) => `- ${String(r).slice(0, 400)}`).join("\n")}\n` : ""}${feedback ? `\n## The last round was not accepted\n${feedback.reasons.map((r) => `- ${r}`).join("\n")}\n${list("Still open", feedback.still)}${list("Passed before, fails now (your change broke these)", feedback.regressions)}${list("New gaps", feedback.fresh)}${feedback.violations?.length ? `\n### Refused by the guardrails\n${feedback.violations.map((x) => `- ${x.path}: ${x.why}`).join("\n")}\n` : ""}${feedback.tests?.length ? `\n### Unit tests that fail now and did not before\n${feedback.tests.slice(0, 15).map((t) => `- ${t}`).join("\n")}\n` : ""}\nYour earlier change is still in the working tree. Correct it; do not start over unless it was refused.\n` : ""}
 ## Rules you cannot break (they are checked by code after you stop; a broken rule discards the round)
 - Read CLAUDE.md first and follow its architecture rules. Read the docs the rule above names.
 - Two tests pin text to code and fail when you forget them: docs/DRAWING_CONTROLS.md names line numbers in
@@ -190,7 +191,7 @@ ${feedback ? `\n## The last round was not accepted\n${feedback.reasons.map((r) =
   named \`supabase/migrations/${migrationNumber}_<what>.sql\`). Never edit an existing migration.
 - You may change: supabase/functions/portal-api/**, supabase/functions/_shared/** (not auth.ts, tenant.ts, env.ts), one new
   migration, assets/**, docs/**, tests/*.test.mjs, index.html, supplier.html, CLAUDE.md.
-- You may NOT change: tools/bom-test-agent/**, tools/bom-fix-agent/**, their tests, .github/**, build or deploy settings.
+- You may NOT change: tools/bom-test-agent/**, tools/bom-fix-agent/**, tools/bom-review-agent/**, their tests, .github/**, build or deploy settings.
 - A migration never drops or empties a table, never switches off a trigger or row-level security, never bypasses the name
   lock or the variant sync, and never updates or deletes BOM rows. You repair rules, not data.
 - Do not remove an action, a change kind, a database function or a trigger. Do not skip or delete a test.

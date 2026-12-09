@@ -5,18 +5,20 @@
 //   bomTestSnapshot     reads the BOM rows to copy (read only)
 //   reportBomTestRun    writes what it expected and what happened, while it runs
 //   reportBomFixRun     the fix agent (docs/BOM_FIX_AGENT.md, 0101) says what it is repairing
+//   reportBomReview     the review agent (docs/BOM_REVIEW_AGENT.md, 0103) says what it decided
 // Both take the agent's own key (BOM_TEST_AGENT_KEY), not a person's session and not
 // Order Operations' key, so it can be revoked alone.
 // People (Gateway screen BOM → Test agent):
 //   listBomTestRuns     the latest runs
 //   getBomTestRun       one run: its gaps, what has no scenario, what got fixed
+//   markBomReviewDeployed  a person says the review agent's merges are deployed (admin)
 import { json } from "../../_shared/http.ts";
 import { db } from "../../_shared/env.ts";
 import { RUSHROOM_ORG_ID } from "../../_shared/tenant.ts";
-import { KEEP_RUNS, SNAPSHOT_TABLES, fixAnswer, pageAnswer, parseFixReport, parseReport, runState } from "../../_shared/bom-test-core.mjs";
+import { KEEP_RUNS, SNAPSHOT_TABLES, fixAnswer, pageAnswer, parseFixReport, parseReport, parseReview, reviewAnswer, runState } from "../../_shared/bom-test-core.mjs";
 
-export const BOM_TEST_AGENT_ACTIONS = new Set(["bomTestSnapshot", "reportBomTestRun", "reportBomFixRun"]);
-export const BOM_TEST_ACTIONS = new Set(["listBomTestRuns", "getBomTestRun"]);
+export const BOM_TEST_AGENT_ACTIONS = new Set(["bomTestSnapshot", "reportBomTestRun", "reportBomFixRun", "reportBomReview"]);
+export const BOM_TEST_ACTIONS = new Set(["listBomTestRuns", "getBomTestRun", "markBomReviewDeployed"]);
 
 type Tdb = (table: string) => any;
 const MIN_KEY_LENGTH = 32;
@@ -76,6 +78,22 @@ export async function handleBomTestAgent(action: string, body: any, req: Request
     return json({ ok: true, run_id: f.runId });
   }
 
+  if (action === "reportBomReview") {
+    const v = parseReview(body);
+    if (v.error) return json({ error: v.error }, 400);
+    if (v.rows!.length) {
+      const { error } = await db.from("bom_review_decisions").upsert(v.rows!.map((r: any) => ({ ...r, organization_id: RUSHROOM_ORG_ID })), { onConflict: "organization_id,pull_number,head_sha" });
+      if (error) return json({ error: error.message }, 502);
+    }
+    // A pull request left to Matte that is no longer open has been decided.
+    if (v.open) {
+      const { data: waiting } = await db.from("bom_review_decisions").select("id, pull_number").eq("organization_id", RUSHROOM_ORG_ID).eq("verdict", "needs_matte").is("resolved_at", null);
+      const gone = (waiting || []).filter((w: any) => !v.open!.includes(w.pull_number)).map((w: any) => w.id);
+      if (gone.length) await db.from("bom_review_decisions").update({ resolved_at: new Date().toISOString() }).in("id", gone);
+    }
+    return json({ ok: true, kept: v.rows!.length });
+  }
+
   // reportBomTestRun
   const p = parseReport(body);
   if (p.error) return json({ error: p.error }, 400);
@@ -108,9 +126,16 @@ export async function handleBomTestAgent(action: string, body: any, req: Request
 const RUN_COLUMNS = "id, status, phase, started_at, heartbeat_at, finished_at, commit_sha, branch, trigger, run_url, data_source, summary";
 
 /** The page's two actions. Rushroom only: the findings name parts and keys. */
-export async function handleBomTest(action: string, body: any, ctx: { role: string; tdb: Tdb }): Promise<Response> {
+export async function handleBomTest(action: string, body: any, ctx: { role: string; tdb: Tdb; isAdmin?: boolean; label?: string }): Promise<Response> {
   if (ctx.role !== "rushroom") return json({ error: "Rushroom only" }, 403);
   const { tdb } = ctx;
+
+  if (action === "markBomReviewDeployed") {
+    if (!ctx.isAdmin) return json({ error: "Admins only" }, 403);
+    const { data, error } = await tdb("bom_review_decisions").update({ deployed_at: new Date().toISOString(), deployed_by: ctx.label || null }).eq("verdict", "merge").is("deployed_at", null).select("id");
+    if (error) return json({ error: error.message }, 502);
+    return json({ ok: true, marked: (data || []).length });
+  }
 
   if (action === "listBomTestRuns") {
     const { data, error } = await tdb("bom_test_runs").select(RUN_COLUMNS).order("started_at", { ascending: false }).limit(KEEP_RUNS);
@@ -147,5 +172,8 @@ export async function handleBomTest(action: string, body: any, ctx: { role: stri
   // The fix agent's latest real run: what it left for a person. Missing before 0101 is live: then nothing.
   const { data: fixes } = await tdb("bom_fix_runs").select("id, status, phase, started_at, heartbeat_at, commit_sha, run_url, cases").eq("dry", false).order("started_at", { ascending: false }).limit(1);
   answer.fix = fixAnswer(fixes?.[0] || null);
+  // The review agent: what Matte must decide, and what it merged that is not deployed. Missing before 0103 is live: then nothing.
+  const { data: reviews } = await tdb("bom_review_decisions").select("id, title, pull_url, verdict, reasons, deploy, merged_sha, resolved_at, deployed_at").order("decided_at", { ascending: false }).limit(100);
+  answer.review = reviewAnswer(reviews || []);
   return json(answer);
 }

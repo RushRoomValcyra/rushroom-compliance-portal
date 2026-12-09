@@ -8648,7 +8648,7 @@ const handleRequest = async (req: Request): Promise<Response> => {
 
   // --- BOM test agent: its runs and gaps, for BOM → Test agent (0100, docs/BOM_TEST_AGENT.md) --
   if (BOM_TEST_ACTIONS.has(action)) {
-    return await handleBomTest(action, body, { role, tdb });
+    return await handleBomTest(action, body, { role, tdb, isAdmin, label: actorLabel(session) });
   }
 
   // --- Storefront geometry: released CAD → the storefront's meshes (0098, docs/STOREFRONT_GEOMETRY.md) --

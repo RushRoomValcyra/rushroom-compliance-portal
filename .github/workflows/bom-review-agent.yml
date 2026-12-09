@@ -1,0 +1,144 @@
+name: BOM review agent
+
+# docs/BOM_REVIEW_AGENT.md. After the BOM fix agent has run, this job judges the draft pull
+# requests it opened. It did not write them. Per pull request it decides one of:
+#   merge        server code, tests and docs only; proven by the test agent on main as it is now;
+#                small; enforces a rule that is already written down. Merged here, never deployed.
+#   needs-matte  a migration, a page change, a new rule, or anything the review is unsure of
+#   rejected     the proof does not hold or the review found a fault; closed, the fix agent tries again
+#
+# Two jobs on purpose. "judge" runs the pull request's code (unit tests, the test agent), so it
+# can only read. "act" can merge, so it runs main's code only and never the pull request's.
+#
+# Repository variable BOM_REVIEW_AGENT: off = nothing runs; advise = judges and reports, never
+# merges, labels or closes; anything else = as above.
+# Needs the secrets ANTHROPIC_API_KEY and BOM_TEST_AGENT_KEY.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull:
+        description: "Only this pull request number (empty = every fix pull request that waits)"
+        required: false
+      dry:
+        description: "Dry: judge and say what it would do; change nothing"
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ["BOM fix agent"]
+    types: [completed]
+
+concurrency:
+  group: bom-review-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  judge:
+    if: >-
+      vars.BOM_REVIEW_AGENT != 'off' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.key.outputs.run }}
+    env:
+      BOM_REVIEW_AGENT: ${{ vars.BOM_REVIEW_AGENT }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      BOM_TEST_AGENT_KEY: ${{ secrets.BOM_TEST_AGENT_KEY }}
+      BOM_REVIEW_BUDGET_USD: ${{ vars.BOM_REVIEW_BUDGET_USD || '4' }}
+      BOM_REVIEW_MODEL: ${{ vars.BOM_REVIEW_MODEL }}
+      BOM_TEST_SNAPSHOT_URL: ${{ vars.PORTAL_API_URL || 'https://iwoqujpwhsoywudjtsnj.supabase.co/functions/v1/portal-api' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false   # no token on disk: the code under review must not find one
+      - name: Are the keys set?
+        id: key
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] || [ -z "$BOM_TEST_AGENT_KEY" ]; then
+            echo "The BOM review agent did not run: it needs the secrets ANTHROPIC_API_KEY and BOM_TEST_AGENT_KEY." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.key.outputs.run == 'yes'
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        if: steps.key.outputs.run == 'yes'
+        with:
+          deno-version: v2.x
+      - name: Postgres
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          BIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)
+          if [ -z "$BIN" ] || [ ! -x "$BIN/initdb" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql
+            BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
+          fi
+          echo "BOM_TEST_PG_BIN=$BIN" >> "$GITHUB_ENV"
+      - name: PostgREST
+        if: steps.key.outputs.run == 'yes'
+        run: curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v13.0.4/postgrest-v13.0.4-linux-static-x86-64.tar.xz | tar -xJ -C /usr/local/bin
+      - name: Claude Code
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude --version
+      - name: Judge
+        if: steps.key.outputs.run == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}   # read only in this job
+          PULL: ${{ inputs.pull }}
+        run: |
+          ARGS=(--out bom-review-out)
+          [ -n "$PULL" ] && ARGS+=(--pull "$PULL")
+          node tools/bom-review-agent/judge.mjs "${ARGS[@]}"
+      - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.run == 'yes'
+        with:
+          name: bom-review-decisions
+          path: bom-review-out/decisions.json
+
+  act:
+    needs: judge
+    if: needs.judge.outputs.run == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # merge, delete the fix branch
+      pull-requests: write   # ready, label, comment, close
+      actions: write         # start the test agent on the new main
+    env:
+      BOM_REVIEW_AGENT: ${{ vars.BOM_REVIEW_AGENT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main              # main's code only: never the pull request's
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: bom-review-decisions
+          path: bom-review-out
+      - name: Act
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOM_TEST_AGENT_KEY: ${{ secrets.BOM_TEST_AGENT_KEY }}
+          BOM_TEST_REPORT_URL: ${{ vars.PORTAL_API_URL || 'https://iwoqujpwhsoywudjtsnj.supabase.co/functions/v1/portal-api' }}
+          DRY: ${{ inputs.dry }}
+        run: |
+          ARGS=(--decisions bom-review-out/decisions.json)
+          if [ "$DRY" = "true" ] || [ "$BOM_REVIEW_AGENT" = "advise" ]; then ARGS+=(--dry); fi
+          node tools/bom-review-agent/act.mjs "${ARGS[@]}"

@@ -98,6 +98,19 @@
           ...fx.needs_person.map((c) => el("div", { style: row }, [el("span", { style: "flex:1;font-weight:600;color:var(--danger,#c0392b)" }, c.title), el("span", { style: "flex:2" }, longText(`Not repaired: ${c.why || ""}`))])),
         ]));
       }
+      // The review agent (docs/BOM_REVIEW_AGENT.md): a pull request it left to a person, and merges that are not deployed.
+      const rv = data.review;
+      if (rv && (rv.decide.length || rv.deploy.length)) {
+        parts.push(el("h3", { style: "margin:1.25rem 0 0.25rem;font-size:0.9375rem" }, "Review agent"));
+        parts.push(el("div", {}, [
+          ...rv.decide.map((c) => el("div", { style: row }, [el("span", { style: "flex:1;font-weight:600" }, c.title), el("span", { style: "flex:2" }, longText(c.reasons.join(" · "))), el("a", { class: "btn btn-sm", href: c.pull_url, target: "_blank", rel: "noopener" }, "Decide")])),
+          ...rv.deploy.map((c) => el("div", { style: row }, [el("a", { style: "flex:1;font-weight:600", href: c.pull_url, target: "_blank", rel: "noopener" }, c.title), el("span", { style: "flex:2" }, `Merged, not deployed: ${c.deploy}`)])),
+          rv.deploy.length ? el("div", { style: "padding:0.5rem 0" }, el("button", { class: "btn btn-sm", type: "button", onclick: async (ev) => {
+            ev.target.disabled = true;
+            try { await post(token, "markBomReviewDeployed", {}); await load(); } catch (ex) { ev.target.disabled = false; window.alert(ex.message); }
+          } }, "Mark as deployed")) : null,
+        ]));
+      }
       for (const [sev, title, colour] of SEVERITY) {
         const list = data.gaps.filter((g) => g.severity === sev);
         if (!list.length) continue;

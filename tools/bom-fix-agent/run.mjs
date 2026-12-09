@@ -20,6 +20,8 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { LIMITS, brief, checkDiff, newTestFailures, pickCases, slug, verdict } from "./guard.mjs";
 import { fixReportMarkdown, pullBody } from "./report.mjs";
+import { changedFiles, git, testAgent, tryGit, unitFailures } from "./judge.mjs";
+import { LABELS, REVIEW_LIMITS, readComment } from "../bom-review-agent/rules.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const arg = (name, fallback = null) => { const i = process.argv.indexOf(`--${name}`); return i > -1 ? (process.argv[i + 1] ?? true) : fallback; };
@@ -29,8 +31,6 @@ const dry = flag("dry");
 const started = Date.now();
 const deadline = started + LIMITS.minutesPerRun * 60_000;
 const work = mkdtempSync(join(tmpdir(), "bom-fix-"));
-const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
-const tryGit = (cwd, ...a) => { try { return git(cwd, ...a); } catch { return ""; } };
 const log = (m) => console.log(`[fix] ${m}`);
 
 const run = { id: process.env.BOM_FIX_RUN_ID || randomUUID(), status: "running", phase: "Starting", started_at: new Date().toISOString(), finished_at: null,
@@ -51,25 +51,6 @@ async function report() {
 }
 const phase = async (p) => { run.phase = p; log(p); await report(); };
 
-// ---- The two judges ---------------------------------------------------------------------------
-// Verification runs are not posted to the Gateway as test runs: the page's "latest run" stays the real one.
-function judgeEnv(portBase) {
-  const env = { ...process.env, BOM_TEST_PORT_BASE: String(portBase) };
-  for (const k of ["BOM_TEST_REPORT_URL", "BOM_TEST_SNAPSHOT_URL", "BOM_TEST_AGENT_KEY", "GITHUB_STEP_SUMMARY", "GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY"]) delete env[k];
-  return env;
-}
-function testAgent(dir, snapshot, outDir, portBase) {
-  const r = spawnSync("node", [join(dir, "tools/bom-test-agent/run.mjs"), "--snapshot", snapshot, "--out", outDir], { cwd: dir, env: judgeEnv(portBase), encoding: "utf8", maxBuffer: 256 << 20, timeout: 25 * 60_000 });
-  writeFileSync(join(outDir, "..", `${outDir.split("/").pop()}.log`), `${r.stdout || ""}\n${r.stderr || ""}`);
-  const file = join(outDir, "report.json");
-  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { run: { status: "failed", phase: (r.stderr || r.error?.message || "the test agent wrote no report").split("\n").filter(Boolean).slice(-1)[0] }, results: [] };
-}
-function unitFailures(dir) {
-  const files = readdirSync(join(dir, "tests")).filter((f) => f.endsWith(".test.mjs")).map((f) => join("tests", f));
-  const r = spawnSync("node", ["--test", ...files], { cwd: dir, env: judgeEnv(0), encoding: "utf8", maxBuffer: 256 << 20, timeout: 20 * 60_000 });
-  return [...(r.stdout || "").matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1].trim());
-}
-
 // ---- The fixer --------------------------------------------------------------------------------
 // It gets the brief and a working tree. It does not get the keys, the token or the network tools.
 const DEFAULT_FIXER = `claude -p "Read the file $BOM_FIX_BRIEF and do exactly what it says." --tools "Read,Edit,Write,Glob,Grep,Bash" --allowedTools "Read" "Edit" "Write" "Glob" "Grep" "Bash(node --test:*)" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(ls:*)" --max-budget-usd "\${BOM_FIX_BUDGET_USD:-8}"\${BOM_FIX_MODEL:+ --model "$BOM_FIX_MODEL"}`;
@@ -80,19 +61,6 @@ function fixer(dir, briefFile) {
   return { ok: r.status === 0, timedOut: r.error?.code === "ETIMEDOUT", tail: `${r.stdout || ""}\n${r.stderr || ""}`.trim().split("\n").slice(-15).join("\n") };
 }
 
-// ---- What the fixer touched ---------------------------------------------------------------------
-function changedFiles(dir, base) {
-  git(dir, "add", "-A");
-  const status = git(dir, "diff", "--cached", "--name-status", "--no-renames", base).split("\n").filter(Boolean).map((l) => l.split("\t"));
-  const stat = Object.fromEntries(git(dir, "diff", "--cached", "--numstat", "--no-renames", base).split("\n").filter(Boolean).map((l) => { const [a, r, p] = l.split("\t"); return [p, { added: Number(a) || 0, removed: Number(r) || 0 }]; }));
-  const tests = (text) => (text.match(/^\s*(test|it)\(/gm) || []).length;
-  return status.map(([st, path]) => {
-    const f = { path, status: st, ...(stat[path] || { added: 0, removed: 0 }) };
-    f.addedLines = st === "D" ? [] : tryGit(dir, "diff", "--cached", "-U0", "--no-renames", base, "--", path).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
-    if (/\.test\.mjs$/.test(path) && st === "M") { f.testsBefore = tests(tryGit(dir, "show", `${base}:${path}`)); f.testsAfter = tests(readFileSync(join(dir, path), "utf8")); }
-    return f;
-  });
-}
 function putBack(dir, base, f) {
   if (f.status === "A") { tryGit(dir, "rm", "-f", "--cached", "--", f.path); try { unlinkSync(join(dir, f.path)); } catch { /* gone */ } }
   else git(dir, "checkout", base, "--", f.path);
@@ -111,6 +79,15 @@ function pushBranch(dir, branch) {
 function openFixPulls() {
   try { return JSON.parse(gh(`repos/${ghRepo}/pulls?state=open&per_page=100`)).filter((p) => p.head.ref.startsWith("bom-fix/")).map((p) => p.head.ref); }
   catch (e) { if (dry) return []; throw new Error(`open pull requests could not be read: ${e.message.split("\n")[0]}`); }
+}
+
+// What the review agent (docs/BOM_REVIEW_AGENT.md) said about earlier fixes for a case: its reasons go into the brief.
+function rejections(key) {
+  try {
+    const closed = JSON.parse(gh(`repos/${ghRepo}/pulls?state=closed&base=main&per_page=100`)).filter((p) => !p.merged_at && p.head.ref.startsWith(`bom-fix/${slug(key)}-`) && (p.labels || []).some((l) => l.name === LABELS.reject));
+    const reasons = closed.slice(0, 3).flatMap((p) => JSON.parse(gh(`repos/${ghRepo}/issues/${p.number}/comments?per_page=50`)).map(readComment).filter((c) => c?.verdict === "reject").flatMap((c) => c.reasons));
+    return { count: closed.length, reasons };
+  } catch { return { count: 0, reasons: [] }; }
 }
 
 // ---- The run ------------------------------------------------------------------------------------------
@@ -138,6 +115,9 @@ try {
   state.left = picked.left;
   if (!dry && room === 0) state.left.unshift({ id: "limit", title: "No new fixes this run", why: `${open.length} fix pull requests are waiting for review (at most ${LIMITS.maxOpenFixPulls})` });
   state.cases = picked.cases.map((c) => ({ ...c, status: "waiting", round: 0, rounds: [] }));
+  for (const cs of state.cases) { const r = rejections(cs.key); cs.rejected = r.reasons;
+    if (r.count >= REVIEW_LIMITS.maxRejectionsPerCase) { cs.drop = true; state.left.push({ id: cs.key, title: cs.title, why: `the review agent rejected ${r.count} fixes for this: a person takes over` }); } }
+  state.cases = state.cases.filter((c) => !c.drop);
   if (!state.cases.length) { log("nothing for the fix agent to do"); }
   const baseTests = state.cases.length ? unitFailures(REPO) : [];
   const lastMigration = Math.max(...readdirSync(join(REPO, "supabase/migrations")).map((f) => Number(f.slice(0, 4)) || 0));
@@ -152,10 +132,10 @@ try {
     let feedback = null;
     try {
       for (let round = 1; round <= LIMITS.maxRoundsPerCase; round++) {
-        cs.status = "working"; cs.round = round;
+        cs.status = "fixing"; cs.round = round;
         await phase(`Fixing "${cs.title}", round ${round} of ${LIMITS.maxRoundsPerCase}`);
         const briefFile = join(work, `case-${i}-round-${round}.md`);
-        writeFileSync(briefFile, brief(cs, { round, migrationNumber: cs.migration, feedback }));
+        writeFileSync(briefFile, brief(cs, { round, migrationNumber: cs.migration, feedback, rejected: cs.rejected }));
         const fx = fixer(dir, briefFile);
         const notesFile = join(dir, "FIX_NOTES.md");
         if (existsSync(notesFile)) { cs.notes = readFileSync(notesFile, "utf8").slice(0, 4000); unlinkSync(notesFile); }
@@ -175,6 +155,7 @@ try {
           feedback = { reasons: [fx.ok ? "nothing was changed" : `the fixer stopped before changing anything: ${fx.tail.split("\n").slice(-2).join(" ")}`], violations: guard.violations };
           entry.verdict = feedback.reasons; continue;
         }
+        cs.status = "judging";
         await phase(`Judging "${cs.title}", round ${round}: unit tests and the test agent`);
         const tests = newTestFailures(baseTests, unitFailures(dir));
         const outDir = join(work, `case-${i}-after-${round}`); mkdirSync(outDir, { recursive: true });
@@ -185,7 +166,7 @@ try {
         if (v.accepted && !tests.length) { cs.status = "fixed"; cs.files = files.map((f) => f.path); cs.lines = files.reduce((s, f) => s + f.added + f.removed, 0); cs.after = { gaps: after.summary?.gaps, pass: after.summary?.pass }; break; }
         feedback = { ...v, tests, violations: guard.violations };
       }
-      if (cs.status === "working") { cs.status = "needs_person"; cs.why = `not repaired in ${LIMITS.maxRoundsPerCase} rounds: ${(cs.rounds.at(-1)?.verdict || []).join("; ")}`; }
+      if (cs.status === "fixing" || cs.status === "judging") { cs.status = "needs_person"; cs.why = `not repaired in ${LIMITS.maxRoundsPerCase} rounds: ${(cs.rounds.at(-1)?.verdict || []).join("; ")}`; }
       if (cs.status === "fixed") {
         git(dir, "add", "-A");
         git(dir, "-c", "user.name=BOM fix agent", "-c", "user.email=bom-fix-agent@users.noreply.github.com", "commit", "-q", "-m", `BOM fix agent: ${cs.title}\n\nGap found by the BOM test agent; the same agent confirmed the repair on a throwaway Gateway.\n${cs.gaps.map((g) => `- ${g.title}`).join("\n")}`);

@@ -223,6 +223,15 @@ export function discover(repo = REPO_DEFAULT) {
   }
 
   // --- 3. describe + scope ----------------------------------------------
+  // An admin check belongs to the action it stands under. In a handler that serves several actions, the check
+  // after `action === "another"` is that other action's: getBomTestRun (reached by falling through) was read as
+  // admin only because markBomReviewDeployed's check stands above it.
+  const adminGate = (a) => {
+    const m = /if\s*\(\s*!(?:ctx\.)?isAdmin\s*\)\s*return/.exec(a.text.slice(0, 900));
+    if (!m) return false;
+    const named = [...a.text.slice(0, m.index).matchAll(/action\s*===\s*"([A-Za-z0-9_]+)"/g)].map((x) => x[1]);
+    return !named.length || named[named.length - 1] === a.name;
+  };
   const list = [];
   for (const a of actions.values()) {
     const c = closure(a.text);
@@ -238,7 +247,7 @@ export function discover(repo = REPO_DEFAULT) {
     const head = a.text.slice(0, 1500);
     const gateText = (a.handler_head || "") + a.text.slice(0, 2500);
     const gate = /operationsServiceRefusal|serviceRefusal/.test(head) ? "service_key"
-      : /if\s*\(\s*!(?:ctx\.)?isAdmin\s*\)\s*return/.test(a.text.slice(0, 900)) ? "admin"
+      : adminGate(a) ? "admin"
       : /role\s*!==\s*"rushroom"/.test(gateText) ? "rushroom" : "session";
     const bomWrites = [...writes].filter(isBomTable).filter((t) => t !== "bom_component_history");
     const bomReads = [...c.reads].filter(isBomTable);

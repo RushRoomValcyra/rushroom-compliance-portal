@@ -91,6 +91,30 @@
     }
     return { steps: STEPS.map((label, i) => ({ label, state: s[i] })), note, link };
   }
+  // What closes a finding, and whose move it is (Matte 2026-12-09: "it cannot just stale at some review").
+  // { who, text, act }: act is { agent } (a start button), { href } (a pull request), { tab } (a Product BOM tab) or null.
+  const DATA_NEXT = {
+    "data:keys:missing_or_inactive_mapping": ["Map the keys or mark them storefront only", "VALCYRA Studio BOM Link"],
+    "data:keys:missing_variant": ["Create the missing variants", "Variants"],
+    "data:check:variant_drift": ["Match the generic in the BOM check", "VALCYRA Studio BOM Link"],
+    "data:check:identical": ["Merge them in the BOM check", "VALCYRA Studio BOM Link"],
+  };
+  function nextAction(g, gh) {
+    const t = (g && g.track) || {}; const f = t.fix || { state: "none" }; const r = t.review || { state: "none" };
+    const you = (text, act = null) => ({ who: "You", text, act }); const agent = (name) => ({ who: "Agent", text: "", act: { agent: name } });
+    if (f.state === "data") { const d = DATA_NEXT[g.id]; return d ? you(d[0], { tab: d[1] }) : you("Repair the rows in the Gateway"); }
+    if (f.state === "recipe") return { who: "Developer", text: "Repair the test recipe", act: null };
+    if (f.state === "working") return null;
+    if (f.state === "failed") return { who: "Developer", text: "Repair by hand: the fix agent gave up", act: null };
+    if (f.state !== "done") return g.group === "Fresh database" ? you("Decide: a seed migration, or drop the check") : agent("fix");
+    const n = pullNumber(f.pull_url); const closed = !!(gh && n && !gh.open.has(n));
+    if (t.merged) return t.deployed ? agent("test") : you("Deploy, then mark as deployed");
+    if (closed) return agent("fix");
+    if (r.state === "rejected") return you(`Close #${n}, then start a fix run`, { href: f.pull_url });
+    if (r.state === "needs_matte") return you(`Decide on #${n}`, { href: f.pull_url });
+    if (r.state === "approved") return you(`Merge #${n}`, { href: f.pull_url });
+    return agent("review");
+  }
   function trackEl(t, gh) {
     const v = trackView(t, gh); const at = v.steps.map((x) => x.state).lastIndexOf("stop") > -1 ? v.steps.findIndex((x) => x.state === "stop") : v.steps.findIndex((x) => x.state === "wait");
     const colour = at > -1 ? STEP_COLOUR[v.steps[at].state] : "var(--text-muted,#64748b)";
@@ -104,7 +128,7 @@
     ]);
   }
 
-  function gapCard(g, colour, gh) {
+  function gapCard(g, colour, gh, nextEl) {
     const line = (label, value) => el("div", { style: "display:grid;grid-template-columns:5.5rem 1fr;gap:0.5rem;font-size:0.8125rem;margin-top:0.2rem" }, [el("span", { style: MUTED }, label), el("span", { style: "overflow-wrap:anywhere" }, [value])]);
     const where = [g.group, g.scenario, g.action].filter(Boolean).join(" · ");
     return el("div", { style: `border-left:3px solid ${colour === "inherit" ? "var(--border,#e2e8f0)" : colour};padding:0.55rem 0.75rem;margin:0 0 0.6rem;background:var(--surface,transparent)` }, [
@@ -115,6 +139,7 @@
       g.fix ? line("Fix", longText(g.fix)) : null,
       g.source ? line("Rule from", el("span", { style: MUTED }, g.source)) : null,
       g.track ? trackEl(g.track, gh) : null,
+      g.track && nextEl ? nextEl(g) : null,
     ]);
   }
 
@@ -153,7 +178,16 @@
       const live = b.kind === "running" || b.kind === "starting";
       return el("a", { class: cls, href: b.href, target: "_blank", rel: "noopener", style: live ? "color:var(--warning,#b26a00);font-weight:700" : "" }, live ? `● ${b.label}` : b.label);
     }
-    function drawAgents() { agentBar.replaceChildren(...AGENTS.map(agentEl), agentMsg); }
+    function drawAgents() { agentBar.replaceChildren(...AGENTS.map(agentEl), agentMsg); if (data && data.run) render(); }
+    // The finding's next move: the agent's own button, the pull request, or the Product BOM tab that repairs the rows.
+    function nextEl(g) {
+      const nx = nextAction(g, gh); if (!nx) return null; const a = nx.act;
+      const btn = !a ? null : a.agent ? agentEl(AGENTS.find((x) => x[3] === a.agent).map((v, i) => (i === 2 ? false : v)))
+        : a.href ? el("a", { class: "btn btn-sm", href: a.href, target: "_blank", rel: "noopener" }, "Open")
+        : el("button", { class: "btn btn-sm", type: "button", onclick: () => { const b = [...document.querySelectorAll("button.subtab")].find((x) => x.textContent.trim() === a.tab); if (b) b.click(); } }, `Open ${a.tab}`);
+      return el("div", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;margin-top:0.4rem;font-size:0.8125rem" }, [
+        el("span", { style: "font-weight:700" }, `Next: ${nx.who}`), nx.text ? el("span", {}, nx.text) : null, btn]);
+    }
     async function startAgent(agent) {
       agentMsg.textContent = ""; startedAt[agent[3]] = Date.now(); drawAgents();
       try { await post(token, "startBomAgent", { agent: agent[3] }); }
@@ -217,7 +251,7 @@
         const list = data.gaps.filter((g) => g.severity === sev);
         if (!list.length) continue;
         parts.push(el("h3", { style: `margin:1.25rem 0 0.5rem;font-size:0.9375rem;color:${colour}` }, `${title} (${list.length})`));
-        parts.push(el("div", {}, list.map((g) => gapCard(g, colour, gh))));
+        parts.push(el("div", {}, list.map((g) => gapCard(g, colour, gh, nextEl))));
       }
       if (data.fixed.length) {
         parts.push(el("h3", { style: "margin:1.25rem 0 0.25rem;font-size:0.9375rem" }, `Fixed since the run before (${data.fixed.length})`));
@@ -271,5 +305,5 @@
     return box;
   }
 
-  window.PortalBomTest = { view, githubState, stillOpen, trackView, agentButton };
+  window.PortalBomTest = { view, githubState, stillOpen, trackView, agentButton, nextAction };
 })();

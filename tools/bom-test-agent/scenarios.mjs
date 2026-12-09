@@ -226,15 +226,20 @@ export const SCENARIOS = [
       await t.must("addBomEdge", { parent_id: x.id, child_id: p1.id, quantity: 2 });
       await t.must("addBomEdge", { parent_id: x.id, child_id: p2.id, quantity: 6 });
       await t.must("addBomEdge", { parent_id: a.id, child_id: x.id, quantity: 1 });
-      await t.must("setComponentStatus", { component_id: x.id, lifecycle_status: "inactive", replacement_note: "test" }, "Inactive is saved");
-      const held = t.sql(`select closed_reason from bom_edges where parent_id='${x.id}' and effective_to is null`);
-      const closed = t.sql(`select closed_reason from bom_edges where parent_id='${x.id}' and effective_to is not null`);
-      t.expect("The retired assembly holds no open links", "0 open, 2 closed with reason retired", held.length === 0 && closed.length === 2 && closed.every((c) => c.closed_reason === "retired"), { open: held.length, closed });
-      t.expect("The link that holds the retired assembly is not touched", "still open", !!linkTo(t, a.id, x.id), linkTo(t, a.id, x.id));
+      const before = await t.resolve(a.source_type, a.source_key);
+      await t.refused("setComponentStatus", { component_id: x.id, lifecycle_status: "inactive", replacement_note: "test" }, "Retiring a part that a live assembly holds is refused", { because: "held", severity: "high", fix: "setComponentStatus must refuse inactive/replaced while a live assembly holds the part through an open link (retire-guard.ts): replace it everywhere or remove it first." });
+      const same = await t.resolve(a.source_type, a.source_key);
+      t.expect(`An order for ${a.source_key} gets the same parts after the refusal`, "unchanged", JSON.stringify(same.lines) === JSON.stringify(before.lines), same.lines.slice(0, 3), { severity: "high" });
+      // A retired part still in a live assembly can only come from older data: the BOM check must list it.
+      t.exec(`update bom_components set lifecycle_status='inactive' where id='${x.id}'`);
       const check = (await t.api("checkBomConsistency")).json || {};
-      t.expect("The BOM check lists the retired assembly as still in use", "retired.in_live names it", JSON.stringify(check.retired || {}).includes(x.id), JSON.stringify(check.retired || {}).slice(0, 200), { action: "checkBomConsistency", source: "docs/BOM_CONSISTENCY.md §6" });
-      const r = await t.resolve(a.source_type, a.source_key);
-      t.expect(`An order for ${a.source_key} does not get the retired assembly or its parts`, "none of the three in the resolver's answer", !r.lines.some((l) => [x, p1, p2].some((c) => l.includes(c.part_number))), r.lines.filter((l) => [x, p1, p2].some((c) => l.includes(c.part_number))), { severity: "high", fix: "Decide and build one rule: the resolver blocks a key whose tree holds a retired part (reason retired_part), or retiring refuses while a live assembly holds the part. Today the order gets the retired article." });
+      t.expect("The BOM check lists a retired assembly that is still in use", "retired.in_live names it", JSON.stringify(check.retired || {}).includes(x.id), JSON.stringify(check.retired || {}).slice(0, 200), { action: "checkBomConsistency", source: "docs/BOM_CONSISTENCY.md §6" });
+      await t.must("setComponentStatus", { component_id: x.id, lifecycle_status: "active" }, "Active again is saved");
+      await t.must("removeBomEdge", { edge_id: linkTo(t, a.id, x.id).id }, "The row that holds it is removed");
+      await t.must("setComponentStatus", { component_id: x.id, lifecycle_status: "inactive", replacement_note: "test" }, "Inactive is saved once nothing live holds it");
+      const held = t.sql(`select closed_reason from bom_edges where parent_id='${x.id}' and effective_to is null`);
+      const closed = t.sql(`select closed_reason from bom_edges where parent_id='${x.id}' and effective_to is not null and closed_reason='retired'`);
+      t.expect("The retired assembly holds no open links", "0 open, closed with reason retired", held.length === 0 && closed.length >= 2, { open: held.length, closed: closed.length });
       await t.must("setComponentStatus", { component_id: x.id, lifecycle_status: "active" }, "Active again is saved");
       const back = t.sql(`select e.quantity::float as quantity, e.closed_reason from bom_edges e where e.parent_id='${x.id}' and e.effective_to is null order by 1`);
       t.expect("Reactivating reopens the links it held", "2 open links, quantities 2 and 6", back.length === 2 && back[0].quantity === 2 && back[1].quantity === 6, back);

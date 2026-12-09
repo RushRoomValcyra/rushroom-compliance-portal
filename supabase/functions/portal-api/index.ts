@@ -100,6 +100,7 @@ import { BOM_TEST_ACTIONS, BOM_TEST_AGENT_ACTIONS, handleBomTest, handleBomTestA
 import { loadVariantModel, missingVariants } from "./handlers/variant-coverage.ts";
 import { mappingLookup, plainEdges } from "../_shared/variant-core.mjs";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
+import { retireRefusal } from "./handlers/retire-guard.ts";
 import { COST_REVIEW_ACTIONS, handleCostReviewAction } from "./handlers/cost-review.ts";
 import { STANDARD_COST_ACTIONS, handleListStandardCosts, handleStandardCostAction } from "./handlers/standard-costs.ts";
 
@@ -4310,7 +4311,7 @@ function planAssemblyCopy(rootId, childrenOf, visited, subs) {
  */
 async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOverride?: string) {
   const { data: src } = await tdb("bom_components")
-    .select("part_number, oem_number, name, description, type, unit_of_measure, notes, make_or_buy, category_id")
+    .select("part_number, oem_number, name, description, type, unit_of_measure, notes, make_or_buy, category_id, attributes")
     .eq("id", srcId).maybeSingle();
   if (!src) return { error: "Component not found" };
 
@@ -4323,7 +4324,7 @@ async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOver
     part_number, name, type: src.type,
     oem_number: src.oem_number, description: src.description,
     unit_of_measure: src.unit_of_measure, notes: src.notes,
-    make_or_buy: src.make_or_buy, category_id: src.category_id,
+    make_or_buy: src.make_or_buy, category_id: src.category_id, attributes: src.attributes ?? null,
     lifecycle_status: "active",
     created_by: session?.uid || null,
   }).select("id").maybeSingle();
@@ -8136,6 +8137,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
     } else {
       patch.replacement_note = null;
       patch.flag_reason = null;
+    }
+    if (lifecycle_status === "inactive" || lifecycle_status === "replaced") {
+      const { data: now } = await tdb("bom_components").select("lifecycle_status").eq("id", component_id).maybeSingle();
+      const refusal = now && !["inactive", "replaced"].includes(now.lifecycle_status) ? await retireRefusal(tdb, component_id) : null;
+      if (refusal) return json({ error: refusal }, 400);
     }
     const { error } = await tdb("bom_components").update(patch).eq("id", component_id);
     if (error) return json({ error: error.message }, 400);

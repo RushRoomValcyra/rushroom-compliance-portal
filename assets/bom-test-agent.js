@@ -10,7 +10,9 @@
  */
 (() => {
   const post = (token, action, body) => window.PortalAPI.post(token, action, body);
-  const WORKFLOW = "https://github.com/rushroomvalcyra/rushroom-compliance-portal/actions/workflows/bom-test-agent.yml";
+  // One button per agent (Matte, 2026-12-09). Each opens the agent's workflow, where "Run workflow" starts it.
+  const ACTIONS = "https://github.com/rushroomvalcyra/rushroom-compliance-portal/actions/workflows/";
+  const AGENTS = [["Start a test run", "bom-test-agent.yml", true], ["Start a fix run", "bom-fix-agent.yml"], ["Start a review", "bom-review-agent.yml"]];
   const LIVE_MS = 2000;   // while a run reports
   const IDLE_MS = 20000;  // waiting for the next run
 
@@ -155,7 +157,7 @@
     box.append(
       el("div", { style: "display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;justify-content:space-between" }, [
         el("h1", { class: "var-title", style: "margin:0" }, "Test agent"),
-        el("span", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center" }, [picker, copy, el("a", { class: "btn btn-sm btn-primary", href: WORKFLOW, target: "_blank", rel: "noopener" }, "Start a run")]),
+        el("span", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center" }, [picker, copy, ...AGENTS.map(([label, file, main]) => el("a", { class: `btn btn-sm${main ? " btn-primary" : ""}`, href: ACTIONS + file, target: "_blank", rel: "noopener" }, label))]),
       ]),
       status, body,
     );

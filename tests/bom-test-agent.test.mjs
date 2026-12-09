@@ -116,3 +116,22 @@ test("the gap report says expected, actual and the proposed fix for every gap", 
   });
   for (const part of ["## Critical", "**Expected:** refused", "**Actual:** 200", "**Proposed fix:** Guard it"]) assert.ok(md.includes(part), part);
 });
+
+test("the page says when main has moved since the run, and drops pull requests that are closed", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../assets/bom-test-agent.js", import.meta.url), "utf8");
+  const win = { PortalAPI: {}, fetch: () => {} };
+  new Function("window", "document", src)(win, {});
+  const { githubState, stillOpen } = win.PortalBomTest;
+  const calls = [];
+  const fetcher = (files) => async (url) => { calls.push(url); return { ok: true, json: async () => (url.includes("/compare/") ? { files } : [{ number: 74 }, { number: 78 }]) }; };
+  const moved = await githubState("abc1234", fetcher([{ filename: "docs/X.md" }, { filename: "supabase/functions/portal-api/index.ts" }]));
+  assert.equal(moved.changed, true);
+  assert.ok(calls.some((u) => u.endsWith("/compare/abc1234...main")));
+  assert.equal((await githubState("abc1234", fetcher([{ filename: "docs/X.md" }, { filename: ".github/workflows/bom-fix-agent.yml" }]))).changed, false, "docs and workflows are not what the agent tests");
+  const rows = [{ title: "a", pull_url: "https://github.com/o/r/pull/73" }, { title: "b", pull_url: "https://github.com/o/r/pull/74" }, { title: "c" }];
+  assert.deepEqual(stillOpen(rows, moved).map((r) => r.title), ["b", "c"]);
+  assert.equal(stillOpen(rows, null).length, 3, "without GitHub's answer nothing is dropped");
+  await assert.rejects(githubState("abc1234", async () => ({ ok: false, status: 403 })));
+  assert.match(src, /Main has changed since this run/);
+});

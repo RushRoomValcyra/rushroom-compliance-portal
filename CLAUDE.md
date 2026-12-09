@@ -164,6 +164,19 @@ Names from fields (0093, three new tables; docs/BOM_CONSISTENCY.md §10): naming
         (Position/Type words, never renamed); bom_components.name_series_id, name_size_id, name_position_id, name_type_id,
         module_depth_mm, module_height_mm, name_variant, main_component_id, supplier_description; part_types.drawn. The name
         is built in _shared/naming-core.mjs; the BOM check compares it exactly for parts whose fields are filled
+Assembly names, step 2 (0095, no new table; docs/BOM_CONSISTENCY.md §10 "Step 2"): 34 main parts and 56 Prepared
+        assemblies carry their fields and the built name (White is said Snow White); hanger_* keys map to the Rod Seat
+        assemblies; a retired stocked variant is never picked by the resolver
+Drawers as box + front (0096, no new table; docs/BOM_CONSISTENCY.md §10 "Step 3"): the drawer set holds a generic box
+        (profile set, bottom and back groups, panhead) and a generic front (front and grip groups); each resolves to a
+        stocked variant combined at the hub; Left/Right runner panels go on site; the grip group varies by handle_type,
+        handle_colour; an assembly that holds a generic is generic (genericAssemblies); 4 Hettich parts with costs
+Released names locked (0097, no new table; docs/BOM_CONSISTENCY.md §10 "Step 4"): component_is_released() is the ONE
+        release rule (a released drawing; with no drawing, used in a live assembly or by an active key). A trigger
+        refuses a released article's name, filled naming fields, Item (when the name is built) and colour attributes
+        (BOM_RULE); filling an empty field is allowed; migrations bypass with SET LOCAL app.name_lock = 'off'.
+        Copy and change = component_copy_and_change(): a new draft article with the changed fields and the same links,
+        then Replace everywhere. Renames and the rename cascade skip released assemblies
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -174,11 +187,11 @@ Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_cat
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
         (listStorefrontKeys); its trigger strips them from new order lines
 Family recipes (v508, no new table; docs/DRAWING_TEMPLATES.md "Recipe"): a part type's body may carry
-        recipe: "<name>" (plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front, universal_plinth, edge_drilled_shelf, door, side_panel); the engine then draws the type's parts with
+        recipe: "<name>" (plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front, universal_plinth, edge_drilled_shelf, door, side_panel, side_panel_shared); the engine then draws the type's parts with
         recipes/<name>.py on recipe_kit.py instead of the type's rules. Set in the type sandbox, one Save.
         The Base and a drawing's patch refuse the key. A new family = the engine's recipe first, then its
         name in TYPE_RECIPE_CHOICES (_shared/drawing-spec-core.mjs)
-Storefront geometry (0094, four new tables; docs/STOREFRONT_GEOMETRY.md): storefront_geometry_links (part ↔
+Storefront geometry (0098, four new tables; docs/STOREFRONT_GEOMETRY.md): storefront_geometry_links (part ↔
         module mesh, or not on the storefront), storefront_geometry_nodes (the live GLBs measured by the geometry
         worker), cad_geometry_exports (STEP → GLB per released revision), storefront_geometry_decisions (approved /
         rejected, pinned to the storefront GLB's sha; sandbox approved → in_sandbox → published | withdrawn).
@@ -197,6 +210,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=539 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=536, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=537; storefront-geometry.js ?v=539)
+Frontend cache version: ?v=542 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

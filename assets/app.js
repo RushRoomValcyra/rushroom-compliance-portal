@@ -6792,7 +6792,8 @@
     try {
       r = await API.post(token, "previewRenameCascade", { component_id: componentId, old_name: oldName, new_name: newName });
     } catch { return; }
-    const cands = (r && r.candidates) || [];
+    // A released assembly keeps its name (0097): it is not offered.
+    const cands = ((r && r.candidates) || []).filter((c) => !c.released);
     if (!cands.length) return;
     const chosen = new Map(cands.map((c) => [c.id, c.suggested_name]));
     const box = el("div", {});
@@ -7129,7 +7130,7 @@
             ...twin.flatMap((t, i) => [i ? ", " : "", el("strong", {}, t.name)]),
             " holds. Do not rename it: merge it there afterwards (offered when the replace is done).",
           ]));
-        } else if (rep && !r.blocked && r.suggested_name && state.edges.has(r.edge_id)) {
+        } else if (rep && !r.blocked && r.suggested_name && !r.released && state.edges.has(r.edge_id)) {
           const rn = el("input", {
             type: "checkbox",
             onchange: (e) => { if (e.target.checked) state.renames[r.parent_id] = r.suggested_name; else delete state.renames[r.parent_id]; },
@@ -12720,21 +12721,31 @@
       }
       if (naming.renames.length) {
         parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Names that differ from their fields"));
+        // A released article keeps its name (0097): it gets a new, right-named article instead.
+        const free = naming.renames.filter((n) => !n.released);
         const all = el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
           all.disabled = true; all.textContent = "Renaming…";
-          try { await API.post(token, "applyRenames", { renames: naming.renames.map((n) => ({ id: n.id, name: n.built_name })) }); await reload(); await runConsistency(); }
+          try { await API.post(token, "applyRenames", { renames: free.map((n) => ({ id: n.id, name: n.built_name })) }); await reload(); await runConsistency(); }
           catch (ex) { all.disabled = false; all.textContent = ex.message; }
-        } }, `Rename all ${naming.renames.length}`);
+        } }, `Rename all ${free.length}`);
         parts.push(box([
           ...naming.renames.map((n) => el("div", { style: rowStyle + ";display:flex;gap:0.5rem;align-items:center" }, [
             el("span", { style: "flex:1" }, [el("strong", {}, n.name), " → ", el("strong", {}, n.built_name)]),
-            el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
-              e.target.disabled = true;
-              try { await API.post(token, "applyRenames", { renames: [{ id: n.id, name: n.built_name }] }); await reload(); await runConsistency(); }
-              catch (ex) { e.target.disabled = false; e.target.textContent = ex.message; }
-            } }, "Rename"),
+            n.released
+              ? el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
+                  e.target.disabled = true;
+                  try {
+                    const r = await API.post(token, "copyAndChange", { component_id: n.id, fields: {} });
+                    replaceEverywhereModal({ id: n.id, name: n.name }, token, { replacement: r.copy, onDone: async () => { await reload(); await runConsistency(); } });
+                  } catch (ex) { e.target.textContent = ex.message; }
+                } }, "Copy and change…")
+              : el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
+                  e.target.disabled = true;
+                  try { await API.post(token, "applyRenames", { renames: [{ id: n.id, name: n.built_name }] }); await reload(); await runConsistency(); }
+                  catch (ex) { e.target.disabled = false; e.target.textContent = ex.message; }
+                } }, "Rename"),
           ])),
-          naming.renames.length > 1 ? el("div", { style: "padding:0.4rem 0.6rem;display:flex;justify-content:flex-end" }, all) : null,
+          free.length > 1 ? el("div", { style: "padding:0.4rem 0.6rem;display:flex;justify-content:flex-end" }, all) : null,
         ].filter(Boolean)));
       }
       // §7: names that say something else than the contents (names not yet built from fields).
@@ -12743,13 +12754,15 @@
         parts.push(box(names.map((n) => el("div", { style: rowStyle }, [
           el("div", { style: "display:flex;gap:0.5rem;align-items:center" }, [
             el("span", { style: "flex:1" }, n.suggested_name ? [el("strong", {}, n.name), " → ", el("strong", {}, n.suggested_name)] : el("strong", {}, n.name)),
-            n.suggested_name ? el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
+            n.suggested_name && !n.released ? el("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
               e.target.disabled = true;
               try { await API.post(token, "applyRenames", { renames: [{ id: n.id, name: n.suggested_name }] }); await reload(); await runConsistency(); }
               catch (ex) { e.target.disabled = false; e.target.textContent = ex.message; }
             } }, "Rename") : null,
           ].filter(Boolean)),
-          el("div", { class: "muted", style: "font-size:0.75rem" }, n.renamed_part
+          el("div", { class: "muted", style: "font-size:0.75rem" }, n.released
+            ? "Released, so its name stays. Set its Name fields, then Copy and change."
+            : n.renamed_part
             ? `It carries an earlier name of “${n.renamed_part.name}”.`
             : `Holds: ${n.holds.join("; ")}. Rename it in its Properties if the name is wrong.`),
         ]))));
@@ -13058,8 +13071,15 @@
       for (const k of held) comps[k.id] = k;
       const b = Core.buildName(me, comps, L, { generic: current.generic });
       out.textContent = b.name || `Missing ${b.missing.map((m) => m.replace(/_/g, " ")).join(", ")}`;
+      if (save) save.textContent = copyMode() ? "Copy and change" : "Save";
     }
-    if (current.release_state === "released") warn.textContent = "Released: a change that keeps fit and function is a new revision with the same name. Changing a naming field means a new article (Copy and change).";
+    const released = current.release_state === "released";
+    const NAME_KEYS = ["name_series_id", "name_size_id", "name_position_id", "name_type_id", "module_depth_mm", "module_height_mm", "name_variant", "main_component_id"];
+    // A released article keeps its name (0097): a changed naming field or Item makes a new article.
+    const nameChanged = () => (f.part_type_id || null) !== (current.fields.part_type_id || null)
+      || NAME_KEYS.some((k) => (f[k] ?? null) !== (current.fields[k] ?? null));
+    const copyMode = () => released && nameChanged();
+    if (released) warn.textContent = "Released. A changed name field makes a new article; this one stays for stock and open orders.";
     const status = el("p", { class: "up-status", role: "status", "aria-live": "polite", style: "margin:0.25rem 0;color:#e05454" }, "");
     const field = (label, ctrl) => el("label", { style: "display:flex;flex-direction:column;gap:3px;font-size:0.75rem;font-weight:600" }, [label, ctrl]);
     const save = el("button", { class: "btn btn-primary", type: "button" }, "Save");
@@ -13078,6 +13098,19 @@
     const close = openModal("Name fields", body);
     save.onclick = async () => {
       status.textContent = "";
+      if (copyMode()) {
+        try { await drBusy(save, async () => {
+          const fields = {};
+          for (const k of [...NAME_KEYS, "supplier_description"]) if ((f[k] ?? null) !== (current.fields[k] ?? null)) fields[k] = f[k] ?? null;
+          if ((f.part_type_id || null) !== (current.fields.part_type_id || null)) fields.part_type_id = f.part_type_id || null;
+          const r = await API.post(token, "copyAndChange", { component_id: componentId, fields });
+          close();
+          replaceEverywhereModal({ id: componentId, name: current.name }, token, {
+            replacement: r.copy, onDone: () => { try { refreshBomList && refreshBomList(); } catch { /* list not mounted */ } onSaved(null); },
+          });
+        }); } catch (ex) { status.textContent = ex.message; save.disabled = false; }
+        return;
+      }
       try { await drBusy(save, async () => {
         if ((f.part_type_id || null) !== (current.fields.part_type_id || null)) {
           const r = await API.post(token, "setComponentPartType", { component_id: componentId, part_type_id: f.part_type_id || null });
@@ -20180,7 +20213,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
     }
 
     // ---- A type sandbox: the family recipe that draws its parts ("Recipe") ----
-    // One row, as the 3D cover face row above it: Recipe · None / Plinth / Removable back panel / Fixed back panel / Loose shelf / top panel / Fixed / LED shelf / Bottom panel / Drawer front / Universal plinth / Edge-drilled shelf / Door / Side panel, one Set.
+    // One row, as the 3D cover face row above it: Recipe · None / Plinth / Removable back panel / Fixed back panel / Loose shelf / top panel / Fixed / LED shelf / Bottom panel / Drawer front / Universal plinth / Edge-drilled shelf / Door / Side panel / Shared side panel, one Set.
     // "None" is sent as null (the key leaves the type body and the type's rules draw).
     function dtplSbTypeRecipe(S) {
       const SC = specCore();

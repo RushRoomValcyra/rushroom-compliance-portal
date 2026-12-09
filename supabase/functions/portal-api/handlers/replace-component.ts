@@ -13,6 +13,7 @@ import { db } from "../../_shared/env.ts";
 import { bomRuleError } from "./bom-structure.ts";
 import { costDelta, planReplacement, plannedCost, replaceFallout, validateReplaceRequest } from "../../_shared/replace-part-core.mjs";
 import { loadActiveBom } from "./bom-consistency.ts";
+import { releasedIds } from "./naming.ts";
 
 export const REPLACE_ACTIONS = new Set(["previewReplaceComponent", "replaceComponentEverywhere"]);
 
@@ -91,6 +92,8 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
     const built: any = await buildPlan(tdb, oldId, newId);
     if (built.error) return json({ error: built.error }, built.status);
     const { oldPart, newPart, plan, parentIds, oldNames } = built;
+    // Step 3 (0097): a released holder keeps its name; the swap is offered, the rename is not.
+    const released = await releasedIds(ctx.organizationId, parentIds);
 
     if (action === "previewReplaceComponent") {
       const { data: maps, error: me } = await tdb("planner_mappings")
@@ -117,7 +120,7 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
         old_names: oldNames,
         fallout,
         replacement: newPart,
-        rows: plan.rows.map((r: any) => ({ ...r, cost_delta: newPart ? costDelta(r.quantity, oldCost, newCost) : null })),
+        rows: plan.rows.map((r: any) => ({ ...r, released: released.has(r.parent_id), cost_delta: newPart ? costDelta(r.quantity, oldCost, newCost) : null })),
         warnings: plan.warnings,
         replaceable: plan.replaceable,
         planner_mappings: maps || [],
@@ -129,6 +132,8 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
     if (!newPart) return json({ error: "replacement_id required" }, 400);
     const checked: any = validateReplaceRequest(plan, body);
     if (checked.error) return json({ error: checked.error }, 400);
+    const lockedName = checked.renames.find((r: any) => released.has(r.id));
+    if (lockedName) return json({ error: "A released assembly keeps its name. Untick its rename; Copy and change makes a new article if the name must change." }, 400);
     const mappingIds = Array.isArray(body.mapping_ids) ? [...new Set(body.mapping_ids.map(String))] : [];
     const { data, error } = await db.rpc("bom_replace_component", {
       p_org: ctx.organizationId,

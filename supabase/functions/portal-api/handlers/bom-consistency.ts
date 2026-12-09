@@ -15,14 +15,15 @@
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
 import { plainEdges } from "../../_shared/variant-core.mjs";
-import { hasNamingFields, namingFindings, namingLists } from "../../_shared/naming-core.mjs";
-import { loadNamingLists, NAMING_FIELDS } from "./naming.ts";
+import { genericAssemblies, hasNamingFields, namingFindings, namingLists } from "../../_shared/naming-core.mjs";
+import { loadNamingLists, NAMING_FIELDS, releasedIds } from "./naming.ts";
+import { bomRuleError } from "./bom-structure.ts";
 import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets } from "../../_shared/bom-consistency-core.mjs";
 
 export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks"]);
 
 type Tdb = (table: string) => any;
-type Ctx = { role: string; tdb: Tdb; uid: string | null };
+type Ctx = { role: string; tdb: Tdb; uid: string | null; organizationId: string };
 
 /** PostgREST answers at most 1000 rows per request: read in pages. */
 const PAGE = 1000;
@@ -95,8 +96,14 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const keyCounts: Record<string, number> = {};
       for (const m of mappings) keyCounts[m.target_component_id] = (keyCounts[m.target_component_id] || 0) + 1;
       const [past, labels, lists] = await Promise.all([pastNames(ctx.tdb, components), valueLabels(ctx.tdb), loadNamingLists(ctx.tdb)]);
-      // An assembly that holds a variant group is generic: its name leaves the values out.
-      const generic = new Set(edges.filter((e: any) => e.family_group_id).map((e: any) => e.parent_id));
+      // An assembly that holds a variant group, or a generic, is generic: its name leaves the values out.
+      const generic = genericAssemblies(edges);
+      // Step 3 (0097): a released article keeps its name, so its finding offers Copy and change.
+      const released = await releasedIds(ctx.organizationId, null);
+      const naming = namingFindings(components, namingLists(lists), generic);
+      for (const r of naming.renames) r.released = released.has(r.id);
+      const mismatches = nameMismatches(edges, components, past, labels).filter((m: any) => !hasNamingFields(components[m.id]))
+        .map((m: any) => ({ ...m, released: released.has(m.id) }));
       return json({
         checked_keys: mappings.length,
         key_findings: keyOutliers(mappings, edges, components),
@@ -104,9 +111,9 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
         // docs/BOM_CONSISTENCY.md §4 and §7
         retired: retiredLinks(edges, components),
         // The loose check only for names not yet built from fields (§8 takes over the rest).
-        name_mismatches: nameMismatches(edges, components, past, labels).filter((m: any) => !hasNamingFields(components[m.id])),
+        name_mismatches: mismatches,
         // §8: names built from fields
-        naming: namingFindings(components, namingLists(lists), generic),
+        naming,
         // §8 and §9
         retired_targets: retiredTargets(mappings, components),
         conditional_links: conditionalLinks(edges, components),
@@ -124,7 +131,10 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
         id, name: components[id]?.name ?? id, part_number: components[id]?.part_number ?? null,
         lifecycle_status: components[id]?.lifecycle_status ?? null, depth: a.depth,
       }));
-      return json({ candidates: renameCascade(list, oldName, newName) });
+      // A released assembly keeps its name (0097): listed, but not offered for a rename.
+      const cands = renameCascade(list, oldName, newName);
+      const released = await releasedIds(ctx.organizationId, cands.map((c: any) => c.id));
+      return json({ candidates: cands.map((c: any) => ({ ...c, released: released.has(c.id) })) });
     }
 
     if (action === "closeRetiredLinks") {
@@ -156,7 +166,7 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const { data, error } = await ctx.tdb("bom_components")
         .update({ name: r.name, updated_at: new Date().toISOString(), updated_by: ctx.uid })
         .eq("id", r.id).neq("name", r.name).select("id");
-      if (error) return json({ error: error.message, renamed }, 400);
+      if (error) return json({ error: bomRuleError(error.message) ?? error.message, renamed }, 400);
       renamed += (data || []).length;
     }
     return json({ ok: true, renamed });

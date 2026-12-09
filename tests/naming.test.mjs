@@ -3,12 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  namingLists, buildName, namingFindings, hasNamingFields, releaseStates, handleEnding,
+  namingLists, buildName, namingFindings, hasNamingFields, handleEnding,
 } from "../supabase/functions/_shared/naming-core.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
-const L = namingLists({
+const rawLists = {
   series: [{ id: "w", code: null, is_default: true }, { id: "hw", code: "HW", is_default: false }],
   sizes: [
     { id: "L", series_id: "w", label: "L", width_mm: 800, depth_mm: 580, height_mm: 2314 },
@@ -27,7 +27,8 @@ const L = namingLists({
     { key: "handle_type", kind: "type", sort_order: 7, values: [{ value: "knob", label: "Knob" }, { value: "none", label: "No handle" }] },
     { key: "door_type", kind: "type", sort_order: 8, values: [{ value: "flat", label: "Flat" }] },
   ],
-});
+};
+const L = namingLists(rawLists);
 
 const door = { id: "d1", name: "L Left/Right Flat Door - Snow White", name_size_id: "L", name_position_id: "lr",
   name_type_id: "flat", part_type_id: "door", attributes: { panel_colour: "white", door_type: "flat" } };
@@ -73,6 +74,23 @@ test("a generic Prepared assembly leaves out the Type word, values and ending", 
   assert.equal(buildName(g, comps, L, { generic: true }).name, "Prepared L Left/Right Door");
 });
 
+test("a generic keeps a Type word no variant group chooses (the drawer front's Cutout)", () => {
+  const front = { id: "f", name_size_id: "L", name_type_id: "cut", part_type_id: "dfront", attributes: { panel_colour: "white" } };
+  const L2 = namingLists({ ...rawLists, items: [...rawLists.items, { id: "dfront", name: "Drawer Front" }] });
+  const g = { id: "gf", main_component_id: "f", attributes: {} };
+  assert.equal(buildName(g, { f: front }, L2, { generic: true }).name, "Prepared L Cutout Drawer Front");
+  const v = { id: "vf", main_component_id: "f", attributes: { panel_colour: "white", handle_type: "knob", handle_colour: "gold" } };
+  assert.equal(buildName(v, { f: front }, L2).name, "Prepared L Cutout Drawer Front - Snow White - Gold Knob Handle");
+});
+
+test("an assembly's own part type replaces the main part's Item word", () => {
+  const bottom = { id: "b", name_size_id: "L", part_type_id: "shelf", attributes: { panel_colour: "white" } };
+  const L2 = namingLists({ ...rawLists, items: [...rawLists.items, { id: "box", name: "Drawer Box" }] });
+  const box = { id: "bx", main_component_id: "b", part_type_id: "box", attributes: {} };
+  assert.equal(buildName(box, { b: bottom }, L2).name, "Prepared L Drawer Box - Snow White");
+  assert.equal(buildName(box, { b: bottom }, L2, { generic: true }).name, "Prepared L Drawer Box");
+});
+
 test("a Prepared assembly whose main part lacks an Item reports it", () => {
   const a = { id: "p", main_component_id: "q" };
   assert.deepEqual(buildName(a, { q: { id: "q" } }, L).missing, ["main_part_item"]);
@@ -97,13 +115,6 @@ test("findings: rename, incomplete, duplicates; retired parts are left out", () 
   assert.deepEqual(f.incomplete.map((r) => r.id), ["n"]);
   assert.equal(f.duplicates.length, 1);
   assert.deepEqual(f.duplicates[0].components.map((c) => c.id).sort(), ["d1", "d2"]);
-});
-
-test("release: a released drawing releases; an undrawn part is released by its first use", () => {
-  const s = releaseStates(["a", "b", "c", "d"],
-    [{ component_id: "a", released: true }, { component_id: "b", released: false }],
-    [{ parent_id: "p", child_id: "b" }, { parent_id: "p", child_id: "c" }]);
-  assert.deepEqual(s, { a: "released", b: "draft", c: "released", d: "draft" });
 });
 
 test("migration 0093 adds the lists to TENANT_TABLES and changes no name", () => {

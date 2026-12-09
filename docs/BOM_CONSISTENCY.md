@@ -168,7 +168,7 @@ nothing and changes no BOM data.
   a word can be retired. Item = the part's drawing template (`part_types`; `drawn` marks types that make no drawing).
 - **Release state** (computed, not stored): released when a drawing of the part has a released revision; an
   undrawn part is released at first use in an active assembly; else draft. The Name fields dialog warns on a
-  released part. Refusing a name change on a released part is step 3.
+  released part. Refusing a name change on a released part is step 4 (0097), where the rule moved into the database.
 - **The BOM check** lists, for parts whose fields are filled: two parts that build the same name, missing
   fields, and names that differ from their fields (Rename, Rename all). Parts with no fields keep the loose
   check of §7. The part card's Overview shows the built name with Rename and Edit.
@@ -177,8 +177,106 @@ nothing and changes no BOM data.
   lines are not flagged; they show the old name until they are resolved again. Costing and picking unchanged.
 - **Code:** `_shared/naming-core.mjs` (builder, findings, release state; tests/naming.test.mjs), portal-api
   `handlers/naming.ts` (getNamingLists, getComponentNaming, saveComponentNaming, saveNamingWord).
-- **Not done:** filling the fields on the live parts (step 2, with the rename batch), refusing changes on
-  released parts (step 3), and Drawing Templates still list every part type, `drawn` or not.
+- **Not done:** Drawing Templates still list every part
+  type, `drawn` or not.
+
+### Step 2: the clean sheet (2026-12-09, migration 0095)
+
+Matte 2026-12-09, "Apply as recommended" on the rename sheet (https://claude.ai/artifact/UFXrYyKyKmCQgeVMWPKHnw),
+after the staging orders were wiped (Dec 8).
+
+- **34 main parts** get Size, Position, Type and Item, and the built name. White is said Snow White (the register's
+  label). Doors with the cutout say Cutout. The 388 door is "S Left/Right Cutout Door (L Middle)": the Variant word
+  may now carry parentheses (CHECK widened). Part types Back panel / Side panel are said Back Panel / Side Panel.
+- **56 Prepared assemblies** get their main part and the built name. The five No Handle doors get
+  `handle_type: none`, so their name says it. A generic keeps a Type word that no variant group of its own picks
+  (a generic drawer front stays "Cutout"), and an assembly with a part type of its own uses it as the Item
+  ("Prepared L Drawer Box"): two builder rules added in naming-core.mjs.
+- **hanger_s / _m / _l** point at the Rod Seat and Rod Assemblies (hanger ×1 + EURO 10.5 ×4), new mapping
+  revision each. The kits are "Module Common Parts Kit - Snow White" (free names). The panel-only door
+  RR-202609-H7EEGK5Z (no key, nothing holds it) is retired.
+- **Resolver:** a retired stocked variant is no longer taken from the shelf (planner-resolver-core.mjs); the
+  generic builds instead. Needed when the old drawer sets are retired.
+- **End to end:** keys unchanged except the three hanger keys, which now bring 4 EURO 10.5 screws each to the
+  order, the pick list and the cost. Every other key resolves to the same articles; names only change in display.
+  No open orders on staging. The 33 panels get a part type; only Side Panel has a template, so the Middle Side
+  Panel joins it at the next render and the others keep the Base.
+- **Checked:** the names in 0095 against the builder (tests/assembly-names.test.mjs); 0095 run on a local
+  database; every precondition (one component per suffix, main part held, words and types present, hanger
+  targets, H7EEGK5Z unused) read on live before the PR.
+- **Deployed** 2026-12-09 08:18 UTC by Matte (0095 live; portal-ai v96, portal-cellar v57, portal-api v299).
+
+### Step 3: drawers follow the door pattern (2026-12-09, migration 0096)
+
+Approved with the rename sheet (Matte 2026-12-09 07:54 UTC). Drawers are a stocked **box** and a stocked **front
+with its grip**, combined at the hub, like the doors. Bottom and back are variant groups from the start, though
+only Snow White exists: they will come in three colours.
+
+| Assembly | Holds | Stage |
+|---|---|---|
+| Prepared L Drawer Box (generic) | Hettich side profile set ×1, bottom group ×1 and back group ×1 (fixed Snow White), panhead ×6 | hub |
+| Prepared L Drawer Box - Snow White | the same, plain links; variant of the box | hub |
+| Prepared L Cutout Drawer Front (generic) | front group ×1 (key colour), grip group ×1 (cutout, colour by grip_from_handle), Hospa ×3 (M ×6), Hettich front fastener set ×1 | hub |
+| Prepared L Cutout Drawer Front - Snow White - Silver / White Cutout Handle | the same, plain links; variants of the front | hub |
+| Prepared Left / Right Drawer Runner Panel (shared by L and M) | universal installation panel ×1, Hettich runner L or R ×2, EURO ×6 | site |
+| Prepared L Drawer Set (the key's target, same id) | box ×2 and front ×2 (no stage), Left and Right runner panel ×1 (site), panel fixing screw ×8 (site) | |
+
+- **New parts:** Drawer Side Profile Set 9255307 (alt. 9353406) €19.08, Drawer Runner - Left 9256872 (alt.
+  9303780) €9.53, Right 9256873 (alt. 9303781) €9.53, Drawer Front Fastener Set 9255838 €1.36. OEM number in
+  `manufacturer_part_number`, the alternative in `custom_specs.alternative_order_no`, cost EUR ex VAT, not landed.
+- **The grip group** varies by handle_type and handle_colour (was grip_colour); the grips are cutout. So a front
+  variant reads "… - Silver Cutout Handle" like a door.
+- **Part types** Drawer Front, Drawer Back, Drawer Bottom (drawn), Drawer Box, Drawer Set (not drawn). Drawer Back and
+  Drawer Bottom are their own types, since "L Bottom - Snow White" already is the carcass bottom.
+- **Generic:** an assembly that holds a generic is generic too (`genericAssemblies` in naming-core.mjs), so the set
+  is named "Prepared L Drawer Set", not "… - Snow White".
+- **Retired** (0083 closes their links): the four COMPLETE Drawer Set variants, the two "Prepared Drawer Set
+  Excluding Front" assemblies and the two purchased "Drawer Set ex Front" parts.
+- **ASSUMED:** Hospa screws per front = half the old set's (L 3, M 6); bottom and back fixed Snow White (switch the
+  slot to the key's colour when they come in more); box and front links on the set have no stage, so the set is
+  never one pick article. The new bottom and back groups are not added to the Wardrobe product family yet: their slot
+  is fixed, so a Cashmere bottom would show as missing in the grid without any key needing it.
+- **End to end:** the keys drawer_set_l / _m still point at the same set ids. A key now takes 2 boxes and 2 fronts
+  off the shelf (two pre-assembly articles instead of one), and on site the 2 installation panels, 4 runners (2 L,
+  2 R), 12 EURO and 8 panel fixing screws. The 500 SEK purchased "Drawer Set ex Front" leaves the cost; the Hettich
+  parts come in. A colour with no front yet (Cashmere) blocks the key as before. No open orders on staging. The
+  grip column in the family grid moves to handle colour, so black and gold show as Not created there, as for the door
+  cutout handle row.
+- **Checked:** 0096 on a local copy with the live drawer rows: before, each key took the old COMPLETE set variant;
+  after, the articles above, the BOM check lists no name finding, and only the six box and front variants are
+  pre-assemblies. tests/drawer-restructure.test.mjs.
+
+### Step 4: released names locked (2026-12-09, migration 0097)
+
+Matte 2026-12-08: a released article's name never changes; changing a naming field makes a new article, and the
+old one stays for stock and open orders. Matte 2026-12-09 ("Build as planned"): an assembly a storefront key maps to
+counts as released.
+
+- **The rule, in one place:** `component_is_released(id)`, a database function. Released when a drawing that
+  depicts the part has a released revision. A part with no such drawing is released when an assembly that is not
+  retired holds it (directly, or through a variant group it is a member of), or an active planner mapping points at
+  it. Screens and handlers read it through `component_released_ids()` (`releasedIds` in handlers/naming.ts); there
+  is no copy of the rule in JavaScript.
+- **The lock:** a trigger on `bom_components` refuses, on a released article, a new name, a changed or emptied
+  naming field, a changed Item when the name is built from fields, and a removed or changed colour attribute
+  (`BOM_RULE: … is released, so its … cannot change. Use Copy and change …`). Filling an empty field and adding an
+  attribute are allowed, so a released article with no fields can still get them. Drafts are free. A migration
+  that must rename turns the lock off for its transaction: `SET LOCAL app.name_lock = 'off'`.
+- **Copy and change:** on a released part, the Name fields dialog's Save becomes Copy and change when a naming field
+  or the Item changed. `copyAndChange` builds the new name (it must be complete, differ from the old, and not be
+  another active article's name), and `component_copy_and_change()` makes a new draft article: new part number,
+  the same type, unit, category, attributes and open links, the changed fields, revision A, history. Drawings,
+  costs, supplier data and variant membership are not copied. Replace everywhere then opens with the copy chosen,
+  so holders and keys move with the usual preview and proof; the old article stays.
+- **Renames:** the BOM check gives a released row Copy and change instead of Rename (Rename all covers the rest);
+  a released assembly whose name misses its contents gets no Rename. The rename cascade and Replace everywhere do
+  not offer to rename a released assembly, and `replaceComponentEverywhere` refuses it.
+- **End to end:** nothing moves on its own. Keys, mappings, the resolver, picking and costing read ids and part
+  numbers. A Copy and change only creates a draft; holders and keys move through Replace everywhere, which shows
+  its impact before Save as before.
+- **Checked:** 0097 on a local copy of the live rows: renaming a released part is refused, the same name and a
+  draft rename pass, filling an empty field passes, changing a filled field or removing an attribute is refused,
+  the bypass works, and a copy of a drawer set carries its 5 links. tests/name-lock.test.mjs.
 
 ## End to end
 

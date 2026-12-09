@@ -39,7 +39,10 @@ export function resolvePlannerGraph({ requirements, mappings, components, edges,
   const familyById = new Map(families.map((f) => [f.id, f]));
   // Materialised variants (v4): generic assembly id → its stocked variants.
   const variantsOf = new Map();
-  if (v4) for (const c of components) if (c.variant_of_id) variantsOf.set(c.variant_of_id, [...(variantsOf.get(c.variant_of_id) || []), c]);
+  // A retired stocked variant is never taken from the shelf (0095: the old drawer sets).
+  if (v4) for (const c of components) {
+    if (c.variant_of_id && !["inactive", "replaced"].includes(c.lifecycle_status)) variantsOf.set(c.variant_of_id, [...(variantsOf.get(c.variant_of_id) || []), c]);
+  }
   const children = new Map();
   for (const edge of edges) {
     if (!v4 && !edge.child_id) continue; // a family link means nothing before v4

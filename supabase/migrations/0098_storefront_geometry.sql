@@ -1,4 +1,4 @@
--- 0094 — Storefront geometry: released CAD → the storefront's 3D modules, checked and approved
+-- 0098 — Storefront geometry: released CAD → the storefront's 3D modules, checked and approved
 -- before anything moves (docs/STOREFRONT_GEOMETRY.md).
 -- ============================================================================
 -- Matte, 2026-12-08: "connect the STEPs to the Blender files and push every change in those

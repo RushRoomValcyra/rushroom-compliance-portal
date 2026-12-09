@@ -4122,7 +4122,7 @@ async function assignPartTypeForIssue(tdb: any, session: any, organizationId: st
   if (decision.kind === "unchanged" || opts.check) return null;
   const { data: fromType } = decision.from ? await tdb("part_types").select("name").eq("id", decision.from).maybeSingle() : { data: null };
   const { error: uErr } = await tdb("bom_components").update({ part_type_id: partTypeId }).eq("id", componentId);
-  if (uErr) return uErr.message;
+  if (uErr) return bomRuleError(uErr.message) ?? uErr.message;
   const { error: hErr } = await tdb("bom_component_history").insert({
     organization_id: organizationId, component_id: componentId,
     changed_at: new Date().toISOString(), changed_by: session.uid ?? null,
@@ -8640,7 +8640,7 @@ const handleRequest = async (req: Request): Promise<Response> => {
     return await handleVariantFamilyAction(action, body, { role, tdb, organizationId, fetchStorefrontKeys });
   }
 
-  // --- Storefront geometry: released CAD → the storefront's meshes (0094, docs/STOREFRONT_GEOMETRY.md) --
+  // --- Storefront geometry: released CAD → the storefront's meshes (0098, docs/STOREFRONT_GEOMETRY.md) --
   if (STOREFRONT_GEOMETRY_ACTIONS.has(action)) {
     return await handleStorefrontGeometry(action, body, { role, isAdmin, tdb, uid: (session.uid as string) || null, orgPrefix });
   }
@@ -8656,12 +8656,12 @@ const handleRequest = async (req: Request): Promise<Response> => {
 
   // --- BOM: consistency — keys against their family, identical assemblies, renames (docs/BOM_CONSISTENCY.md) --
   if (CONSISTENCY_ACTIONS.has(action)) {
-    return await handleConsistencyAction(action, body, { role, tdb, uid: (session.uid as string) || null });
+    return await handleConsistencyAction(action, body, { role, tdb, organizationId, uid: (session.uid as string) || null });
   }
 
   // --- BOM: names built from fields — lists, fields per part (docs/BOM_CONSISTENCY.md §8) --
   if (NAMING_ACTIONS.has(action)) {
-    return await handleNamingAction(action, body, { role, isAdmin, tdb, uid: (session.uid as string) || null });
+    return await handleNamingAction(action, body, { role, isAdmin, tdb, organizationId, uid: (session.uid as string) || null });
   }
 
   // --- BOM: wrap a bought part in a Prepared sub-assembly (PROP-067) --------
@@ -13175,7 +13175,7 @@ const handleRequest = async (req: Request): Promise<Response> => {
       if (decision.kind === "unchanged") { unchanged++; continue; }
       const from = decision.from;
       const { error: uErr } = await tdb("bom_components").update({ part_type_id: targetId }).eq("id", cid);
-      if (uErr) { refused.push({ component_id: cid, reason: uErr.message }); continue; }
+      if (uErr) { refused.push({ component_id: cid, reason: bomRuleError(uErr.message) ?? uErr.message }); continue; }
       // Written here, not through writeBomHistory (which swallows errors), and
       // checked: the 0009 trigger does not fire on part_type_id, so this row is
       // the only record of the change.

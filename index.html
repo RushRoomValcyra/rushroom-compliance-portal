@@ -20,7 +20,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="./assets/styles.css?v=539" />
+  <link rel="stylesheet" href="./assets/styles.css?v=542" />
   <!-- Online3DViewer: in-browser STEP + GLB preview (CAD Models tab) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/online-3d-viewer@0.18.0/build/engine/o3dv.min.css" />
 </head>
@@ -127,7 +127,7 @@
   <script src="./assets/config.js?v=321"></script>
   <script src="./assets/api.js?v=434"></script>
   <script src="./assets/gdocs.js?v=321"></script>
-  <script src="./assets/viewer.js?v=539"></script>
+  <script src="./assets/viewer.js?v=542"></script>
   <script src="./assets/bom-structure.js?v=321"></script>
   <!-- PROP-072: BOM cost simulation — index.html only, never supplier.html -->
   <!-- One arithmetic file for browser, server and tests (PROP-073). A module
@@ -141,7 +141,7 @@
        portal-ai, the tests and the browser. index.html only: a supplier never
        sees a draft, a patch or a candidate. -->
   <script type="module">
-    import * as SpecCore from "./supabase/functions/_shared/drawing-spec-core.mjs?v=536";
+    import * as SpecCore from "./supabase/functions/_shared/drawing-spec-core.mjs?v=539";
     window.PortalSpecCore = SpecCore;
     import * as RulesCore from "./supabase/functions/_shared/template-rules-core.mjs?v=508";
     window.PortalRulesCore = RulesCore;
@@ -163,7 +163,7 @@
   <!-- Names built from fields (docs/BOM_CONSISTENCY.md §8): same file as portal-api's
        BOM check. index.html only. -->
   <script type="module">
-    import * as NamingCore from "./supabase/functions/_shared/naming-core.mjs?v=537";
+    import * as NamingCore from "./supabase/functions/_shared/naming-core.mjs?v=541";
     window.PortalNamingCore = NamingCore;
   </script>
   <script type="module">
@@ -177,8 +177,8 @@
   <script src="./assets/cost-import.js?v=321"></script>
   <script src="./assets/cost-review-view.js?v=321"></script>
   <script src="./assets/standard-costs.js?v=491"></script>
-  <script src="./assets/storefront-geometry.js?v=539"></script>
+  <script src="./assets/storefront-geometry.js?v=542"></script>
   <script src="https://cdn.jsdelivr.net/npm/online-3d-viewer@0.18.0/build/engine/o3dv.min.js"></script>
-  <script src="./assets/app.js?v=539"></script>
+  <script src="./assets/app.js?v=542"></script>
 </body>
 </html>

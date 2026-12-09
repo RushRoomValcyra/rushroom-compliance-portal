@@ -1,4 +1,4 @@
-// Storefront geometry (migration 0094, docs/STOREFRONT_GEOMETRY.md). Matte 2026-12-08.
+// Storefront geometry (migration 0098, docs/STOREFRONT_GEOMETRY.md). Matte 2026-12-08.
 // ============================================================================
 // People (Gateway screen BOM → Storefront geometry):
 //   listStorefrontGeometry     the action list (_shared/storefront-geometry-core.mjs) and the

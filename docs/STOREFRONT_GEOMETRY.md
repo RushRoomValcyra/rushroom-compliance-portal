@@ -20,7 +20,7 @@ Nothing in this feature writes to the storefront, to valcyra-site `main` or to t
 8. Johan publishes the way the site always ships (valcyra-site CLAUDE.md, "tågordningen"),
    then marks the decisions published, or withdraws them.
 
-## 2. Tables (migration 0094, all tenant-scoped)
+## 2. Tables (migration 0098, all tenant-scoped)
 
 | table | holds |
 |---|---|

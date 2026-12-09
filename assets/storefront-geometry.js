@@ -2,7 +2,7 @@
  *
  *   PortalGeometry.view(token, { isAdmin })   the action list: released CAD against the storefront's meshes
  *
- * docs/STOREFRONT_GEOMETRY.md (migration 0094). Lists only what someone must act on: a
+ * docs/STOREFRONT_GEOMETRY.md (migration 0098). Lists only what someone must act on: a
  * conversion that failed, a part not linked to a mesh, a size that differs and waits for a
  * decision, an approved change waiting for the sandbox. A matching size is not listed.
  * Loaded on index.html only — never on supplier.html.

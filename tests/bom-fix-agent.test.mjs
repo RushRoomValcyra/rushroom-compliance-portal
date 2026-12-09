@@ -103,6 +103,7 @@ test("the runner: the fixer gets no keys, the judge's runs are not posted, pull 
   assert.match(wf, /vars\.BOM_FIX_AGENT != 'off'/); assert.doesNotMatch(wf, /SUPABASE_ACCESS_TOKEN|supabase (db|functions)/);
   assert.match(wf, /persist-credentials: false/, "no token on disk for the fixer to find");
   assert.match(wf, /workflow_run\.event != 'pull_request'/, "its own pull requests never start it again");
+  assert.match(wf, /workflow_run\.event == 'schedule' \|\|\s+\(vars\.BOM_FIX_AGENT == 'auto' &&/, "a merge starts it only with BOM_FIX_AGENT = auto");
   assert.doesNotMatch(wf, /pull_request:|schedule:/);
 });
 

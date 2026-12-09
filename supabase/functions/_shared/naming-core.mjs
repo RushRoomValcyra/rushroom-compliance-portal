@@ -4,8 +4,11 @@
 // A part:              Series · Size · Position · Type · Item · Dimensions · Variant - values
 // A Prepared assembly: "Prepared " + its main part's name + the handle ending
 //                      ("Prepared L Left/Right Flat Door - Snow White - Gold Knob Handle").
-//                      A generic one (it holds a variant group) leaves out the main part's
-//                      Type word, its values and the ending ("Prepared L Left/Right Door").
+//                      A generic one (it holds a variant group) leaves out its values and the
+//                      ending, and the main part's Type word when a variant group chooses that
+//                      type ("Prepared L Left/Right Door"; the drawer front keeps Cutout).
+//                      An assembly's own part type replaces the main part's Item word
+//                      ("Prepared L Drawer Box", main part the L Bottom).
 //
 // Guards (decided 2026-12-08):
 //   1. No two active geometries build the same name: the Variant word tells them apart.
@@ -51,7 +54,7 @@ const clean = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
  * @param {ReturnType<typeof namingLists>} L
  * @param {{ withoutType?: boolean }} [opts]
  */
-export function baseWords(c, L, { withoutType = false } = {}) {
+export function baseWords(c, L, { withoutType = false, itemId = null } = {}) {
   const words = [];
   const missing = [];
   const series = c.name_series_id ? L.series[c.name_series_id] : null;
@@ -60,7 +63,8 @@ export function baseWords(c, L, { withoutType = false } = {}) {
   if (size) words.push(size.label);
   if (c.name_position_id && L.terms[c.name_position_id]) words.push(L.terms[c.name_position_id].label);
   if (!withoutType && c.name_type_id && L.terms[c.name_type_id]) words.push(L.terms[c.name_type_id].label);
-  const item = c.part_type_id ? L.items[c.part_type_id] : null;
+  const itemKey = itemId || c.part_type_id;
+  const item = itemKey ? L.items[itemKey] : null;
   if (item) words.push(clean(item.name));
   else missing.push("item");
   // The module the part is made for, only where it is not the size's standard.
@@ -105,7 +109,10 @@ export function buildName(c, components, L, { generic = false } = {}) {
   if (c.main_component_id) {
     const main = components[c.main_component_id];
     if (!main) return { name: null, missing: ["main_part"] };
-    const { words, missing } = baseWords(main, L, { withoutType: generic });
+    // A generic leaves out the Type word only when the main part's type is a variant choice
+    // (door_type: cutout or flat); a type that never varies (the drawer front's Cutout) stays.
+    const typeIsChoice = L.attributes.some((a) => a.kind === "type" && main.attributes && main.attributes[a.key] != null);
+    const { words, missing } = baseWords(main, L, { withoutType: generic && typeIsChoice, itemId: c.part_type_id || null });
     if (missing.length) return { name: null, missing: missing.map((m) => `main_part_${m}`) };
     const parts = ["Prepared " + words.join(" ")];
     if (!generic) {

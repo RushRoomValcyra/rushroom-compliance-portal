@@ -1,0 +1,79 @@
+name: BOM test agent
+
+# docs/BOM_TEST_AGENT.md. Runs every BOM action against a THROWAWAY Gateway built in
+# this job (Postgres from the migrations, the real portal-api, a copy of the live BOM
+# rows) and reports to BOM → Test agent in the Gateway while it runs. It reads the live
+# rows once (bomTestSnapshot, read only) and never writes BOM data anywhere but here.
+#
+# Needs the secret BOM_TEST_AGENT_KEY (the same value as the edge function secret).
+# Without it the job says so and passes.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"   # every night, 03:30 UTC
+  pull_request:
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/functions/**"
+      - "tools/bom-test-agent/**"
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - "supabase/functions/**"
+      - "tools/bom-test-agent/**"
+
+concurrency:
+  group: bom-test-agent-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BOM_TEST_AGENT_KEY: ${{ secrets.BOM_TEST_AGENT_KEY }}
+      # Optional repo variable; defaults to the production function.
+      GATEWAY_URL: ${{ vars.PORTAL_API_URL || 'https://iwoqujpwhsoywudjtsnj.supabase.co/functions/v1/portal-api' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is the key set?
+        id: key
+        run: |
+          if [ -z "$BOM_TEST_AGENT_KEY" ]; then
+            echo "The BOM test agent did not run: the secret BOM_TEST_AGENT_KEY is not set." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.key.outputs.run == 'yes'
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        if: steps.key.outputs.run == 'yes'
+        with:
+          deno-version: v2.x
+      - name: PostgREST
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v13.0.4/postgrest-v13.0.4-linux-static-x64.tar.xz | tar -xJ -C /usr/local/bin
+          postgrest --version
+      - name: Run the agent
+        if: steps.key.outputs.run == 'yes'
+        env:
+          BOM_TEST_REPORT_URL: ${{ env.GATEWAY_URL }}
+          BOM_TEST_SNAPSHOT_URL: ${{ env.GATEWAY_URL }}
+          BOM_TEST_PG_BIN: /usr/lib/postgresql/16/bin
+        run: node tools/bom-test-agent/run.mjs --out bom-test-out
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.key.outputs.run == 'yes'
+        with:
+          name: bom-gap-report
+          path: |
+            bom-test-out/gap-report.md
+          if-no-files-found: ignore

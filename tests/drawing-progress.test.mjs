@@ -123,7 +123,7 @@ test("the dialogue prompt: add_pair covers a face column and an edge; 'make this
   assert.match(src, /"make this a c\/c"\. → add_pair \{D: 12, cc: 448\}/);
 });
 
-test("cache v544 on both shells (api.js 434); the spec core 542, the rules core 508; CLAUDE.md at 544", () => {
+test("cache v545 on both shells (api.js 434); the spec core 542, the rules core 508; CLAUDE.md at 545", () => {
   for (const f of ["index.html", "supplier.html"]) {
     const html = read(f);
     // 493: Drawing Controls step 4 (thickness, edge_round, pos_t): app.js changed; styles and viewer move with it (drawing-sheet's guard).
@@ -179,7 +179,8 @@ test("cache v544 on both shells (api.js 434); the spec core 542, the rules core 
     // 542: the Storefront geometry tab (Gateway migration 0098, storefront-geometry.js ?v=542): app.js changed, styles and viewer move with it.
     // 543: stocked variants follow their generic (Gateway migration 0099, bom-impact-core.mjs ?v=543): the tree row menu, drift in the BOM check.
     // 544: the thirteenth recipe, drawer_installation_panel ("Drawer installation panel", drawing-spec-core.mjs ?v=542): app.js's comment changed, styles and viewer move with it.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "544", `${f}: ${a}`);
+    // 545: the BOM test agent tab under Product BOM (bom-test-agent.js, migration 0100): app.js changed, styles and viewer move with it.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "545", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -228,7 +229,7 @@ test("cache v544 on both shells (api.js 434); the spec core 542, the rules core 
   // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel. 516: colour variants phase 2 (0086).
   // 517: the Variants page, phase A.
   // 520: the seventh recipe, drawer_front. 522: the part and assembly card simplified. 523: the eighth and ninth recipes, universal_plinth and edge_drilled_shelf. 524: the card opens with one call. 528: Retire a colour. 529: the tenth recipe, door. 530: the Variants pages redesigned. 531: the family grid aligned. 532: OEM numbers count as ready. 533: grid column widths and toolbar. 534: no Choices column. 535: the family page lists what to fix. 536: the eleventh recipe, side_panel. 537: names built from fields. 538: the variant group row says where each attribute comes from. 539: the twelfth recipe, side_panel_shared. 540: assembly names step 2. 541: released names locked. 543: stocked variants follow their generic. 544: the thirteenth recipe, drawer_installation_panel.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=544 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=543; variant-core\.mjs \?v=525; family-actions-core\.mjs \?v=535; drawing-spec-core\.mjs \?v=542, template-rules-core\.mjs \?v=508/);
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=545 \(app\.js, viewer\.js, styles\.css; bom-test-agent\.js \?v=545; api\.js \?v=434; bom-impact-core\.mjs \?v=543; variant-core\.mjs \?v=525; family-actions-core\.mjs \?v=535; drawing-spec-core\.mjs \?v=542, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

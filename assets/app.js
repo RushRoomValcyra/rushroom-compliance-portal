@@ -14235,6 +14235,8 @@
     if (role === "rushroom") tabs.splice(2, 0, { id: "variants", label: "Variants", icon: "layers", build: () => { const m = el("div", {}); variantsView(token).then((v) => m.replaceChildren(v)); return m; } });
     // After Variants (Matte 2026-12-08): released CAD sizes against the storefront's meshes (docs/STOREFRONT_GEOMETRY.md).
     if (role === "rushroom" && window.PortalGeometry) tabs.splice(3, 0, { id: "storefront-geometry", label: "Storefront geometry", icon: "diff", build: () => window.PortalGeometry.view(token, { isAdmin: API.isAdmin() }) });
+    // Last but one (Matte 2026-12-09): the BOM test agent's gaps, live while it runs (docs/BOM_TEST_AGENT.md).
+    if (role === "rushroom" && window.PortalBomTest) tabs.push({ id: "bom-test-agent", label: "Test agent", icon: "robot", build: () => window.PortalBomTest.view(token) });
     if (role === "rushroom") tabs.push({ id: "ai-bom-scan", label: "AI BOM Review", icon: "sparkles", build: () => bomAnomalyScanView(token) });
     mount.replaceChildren(subTabs("product", tabs));
   }

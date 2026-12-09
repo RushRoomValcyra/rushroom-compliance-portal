@@ -1,0 +1,125 @@
+/* Rushroom AB — Engineering & Compliance Platform: the BOM test agent's pure rules
+ * (docs/BOM_TEST_AGENT.md, migration 0100).
+ *
+ * Pure functions, no DOM, no network, no Deno/Node APIs. ONE file for three users:
+ *   - portal-api (handlers/bom-test.ts: what a report may hold, what the page gets)
+ *   - the agent (tools/bom-test-agent: the same summary and order in its gap report)
+ *   - the tests (tests/bom-test-agent.test.mjs)
+ */
+
+export const RESULT_STATUSES = ["pass", "fail", "uncovered", "skipped"];
+export const SEVERITIES = ["critical", "high", "medium", "low"];
+export const RUN_STATUSES = ["running", "done", "failed"];
+const RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+
+/** A run that has not reported for this long is not running any more. */
+export const STALE_AFTER_MS = 3 * 60 * 1000;
+export const MAX_RESULTS_PER_REPORT = 400;
+export const KEEP_RUNS = 30;
+
+/**
+ * The tables a copy of the live BOM is made of (bomTestSnapshot). Read only.
+ * A new BOM table goes here, or the throwaway copy lacks its rows:
+ * tests/bom-test-agent.test.mjs compares this list with the migrations.
+ */
+export const SNAPSHOT_TABLES = [
+  "organizations", "part_categories", "part_types", "suppliers", "currency_rates",
+  "bom_components", "bom_component_versions", "component_metadata", "component_costs", "supplier_components",
+  "standard_cost_versions", "component_routing_steps", "bom_edges",
+  "variant_attributes", "variant_attribute_values", "component_variant_groups", "component_variant_members",
+  "product_families", "product_family_groups", "product_family_offers", "product_family_members",
+  "family_attributes", "family_attribute_values", "saved_configurations",
+  "naming_series", "naming_sizes", "naming_terms",
+  "planner_catalog_entries", "planner_mappings",
+  "cad_models", "cad_model_revisions", "drawings", "drawing_revisions", "drawing_components",
+  "storefront_geometry_links", "storefront_geometry_nodes", "cad_geometry_exports", "storefront_geometry_decisions",
+];
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const text = (v, max) => (v == null ? null : String(v).slice(0, max));
+
+export function summarise(results) {
+  const s = { total: results.length, pass: 0, gaps: 0, uncovered: 0, skipped: 0, critical: 0, high: 0, medium: 0, low: 0 };
+  for (const r of results) {
+    if (r.status === "pass") s.pass++;
+    else if (r.status === "fail") { s.gaps++; s[SEVERITIES.includes(r.severity) ? r.severity : "medium"]++; }
+    else if (r.status === "uncovered") s.uncovered++;
+    else if (r.status === "skipped") s.skipped++;
+  }
+  return s;
+}
+
+/** Gaps only, worst first: the order of the page and of the gap report. */
+export function sortGaps(results) {
+  return results.filter((r) => r.status === "fail").sort((a, b) =>
+    (RANK[a.severity] ?? 2) - (RANK[b.severity] ?? 2)
+    || String(a.group ?? "").localeCompare(String(b.group ?? ""))
+    || String(a.id ?? "").localeCompare(String(b.id ?? "")));
+}
+
+/** One result as the database keeps it, or null when it cannot be kept. */
+export function cleanResult(r) {
+  if (!r || typeof r !== "object") return null;
+  const key = text(r.id, 300); const title = text(r.title, 400);
+  if (!key || !title || !RESULT_STATUSES.includes(r.status)) return null;
+  return {
+    result_key: key, grp: text(r.group, 120), action: text(r.action, 120), scenario: text(r.scenario, 200), title,
+    expected: text(r.expected, 2000), actual: text(r.actual, 4000), status: r.status,
+    severity: r.status === "fail" ? (SEVERITIES.includes(r.severity) ? r.severity : "medium") : (SEVERITIES.includes(r.severity) ? r.severity : null),
+    fix: text(r.fix, 2000), source: text(r.source, 400),
+  };
+}
+
+/** What reportBomTestRun accepts. { error } or { runId, run, results, inventory, summary }. */
+export function parseReport(body) {
+  const b = body && typeof body === "object" ? body : {};
+  if (!UUID.test(String(b.run_id || ""))) return { error: "run_id must be a uuid" };
+  const r = b.run && typeof b.run === "object" ? b.run : {};
+  if (r.status != null && !RUN_STATUSES.includes(r.status)) return { error: "run.status must be running, done or failed" };
+  const append = b.append == null ? [] : b.append;
+  if (!Array.isArray(append)) return { error: "append must be a list" };
+  if (append.length > MAX_RESULTS_PER_REPORT) return { error: `append holds at most ${MAX_RESULTS_PER_REPORT} results` };
+  const results = [];
+  for (const x of append) { const c = cleanResult(x); if (!c) return { error: "every result needs id, title and a status of pass, fail, uncovered or skipped" }; results.push(c); }
+  const run = {
+    status: r.status || "running", phase: text(r.phase, 300),
+    commit_sha: text(r.commit, 64), branch: text(r.branch, 200), trigger: text(r.trigger, 120),
+    run_url: /^https:\/\//.test(String(r.url || "")) ? text(r.url, 500) : null, data_source: text(r.data, 200),
+    started_at: isTime(r.started_at) ? r.started_at : null, finished_at: isTime(r.finished_at) ? r.finished_at : null,
+  };
+  const summary = b.summary && typeof b.summary === "object" && !Array.isArray(b.summary) ? b.summary : null;
+  const inventory = b.inventory && typeof b.inventory === "object" && !Array.isArray(b.inventory) ? b.inventory : null;
+  return { runId: String(b.run_id).toLowerCase(), run, results, inventory, summary };
+}
+function isTime(v) { return typeof v === "string" && !Number.isNaN(Date.parse(v)); }
+
+/** running | done | failed | stopped (said it was running, then went quiet). */
+export function runState(run, now = Date.now()) {
+  if (run.status !== "running") return run.status;
+  return now - Date.parse(run.heartbeat_at) > STALE_AFTER_MS ? "stopped" : "running";
+}
+
+/**
+ * What the page shows for one run: the gaps, worst first, each marked new when the
+ * run before did not have it; what has no scenario; and what the run before had
+ * that this one no longer has (fixed). Passed checks are counted, never listed.
+ */
+export function pageAnswer(run, rows, previousFailKeys = null, now = Date.now()) {
+  const shape = (r) => ({ id: r.result_key, group: r.grp, action: r.action, scenario: r.scenario, title: r.title, expected: r.expected, actual: r.actual, status: r.status, severity: r.severity, fix: r.fix, source: r.source });
+  const all = rows.map(shape);
+  const before = previousFailKeys ? new Set(previousFailKeys) : null;
+  const gaps = sortGaps(all).map((g) => ({ ...g, is_new: before ? !before.has(g.id) : false }));
+  const now_failing = new Set(gaps.map((g) => g.id));
+  return {
+    run: {
+      id: run.id, state: runState(run, now), phase: run.phase, started_at: run.started_at, finished_at: run.finished_at, heartbeat_at: run.heartbeat_at,
+      commit: run.commit_sha, branch: run.branch, trigger: run.trigger, url: run.run_url, data: run.data_source,
+    },
+    summary: summarise(all),
+    counts: run.inventory?.counts || null,
+    gaps,
+    uncovered: all.filter((r) => r.status === "uncovered"),
+    skipped: all.filter((r) => r.status === "skipped"),
+    fixed: before && run.status === "done" ? [...before].filter((k) => !now_failing.has(k)) : [],
+  };
+}

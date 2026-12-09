@@ -356,8 +356,9 @@ node).
   adds nothing to the pick list. A retired member is never picked.
 - `unit_cost` rolls up through the members picked.
 
-Known limits, for phase 2 and 3: a Kit holding a family link is one pick line
-by part number, so it must be materialised or kept per colour; Order Operations
+Known limits, for phase 2 and 3: a Kit holding a family link was one pick line
+by part number (since 0107 a generic kit answers with its kit article per colour,
+see "Panels onto variant groups"); Order Operations
 matches change-log rows on exact keys only until it learns base mappings;
 a stocked variant nested inside another dry walk is not substituted.
 
@@ -535,6 +536,63 @@ Answers, status 200:
 - `article_number` is the spelling stored here, `name` falls back to the article number when empty, and `unit` falls back to `ea` when `unit_of_measure` is empty.
 - 400 for any other request shape, 401 for a wrong key, 503 when the key is not configured, 409 when two components share the number in different case, 502 when the data cannot be read.
 - The matching rules live in `supabase/functions/_shared/article-lookup-core.mjs` and are tested by `tests/article-lookup.test.mjs`.
+
+## Panels onto variant groups (2026-12-09, migration 0107)
+
+Matte 2026-12-09 ("yes. do it."): covers, shelves, side panels and modules were
+White only, so a Chinchilla Grey or Cashmere key for them had no mapping and no
+way to get one. They now follow the wardrobe's colour like doors and drawers.
+
+- **28 variant groups**, one per panel geometry (`panel_colour`), each with its
+  Snow White article, in the product family VALCYRA Wardrobe: the S/M/L shelf,
+  bottom, LED shelf, fixed back panel and plinth, the three side panels, the L
+  fixed shelf, the two BeautyBox panels and the seven cover panels. **Variants →
+  Create missing** makes the articles in the other colours; the migration makes
+  none.
+- **16 Prepared assemblies got a generic above them** (shelf, side panel, LED
+  shelf, fixed back panel, plinth, L fixed shelf): the same links, the panel
+  through its variant group with the colour from the key. The Snow White assembly
+  is its stocked variant and keeps its number, its links and the keys that point
+  straight at it (`led_ramp_*`, `removable_panel_back_full_*`: those keys carry
+  no wardrobe colour and are not moved).
+- **One kit article per colour** (Matte 2026-12-09). Each of the four module
+  kits (S, M, L, BeautyBox) got a generic above it. The Snow White kit is the
+  generic's kit article and keeps its number, name and links. **Contract v4: a
+  Kit that holds a variant group answers with the kit article for the key's
+  values, one pick line; with no such article the key waits
+  (`missing_variant`, naming the kit). A kit is never opened into its parts.**
+  A Kit with no variant group is one pick line as before.
+- **A variant holds the variants of what its generic holds** (migration 0108).
+  A kit holds Prepared assemblies that are generic themselves, so a kit article
+  holds their variant in the same colour. The BOM check, the sync and Match the
+  generic compare on that rule. **Make variants on a kit makes the kit article
+  and, where missing, the Prepared assemblies in that colour, in one save.** It
+  refuses while a panel has no article in the colour (Create missing first). A
+  variant has its generic's type: a Kit's variant is a Kit and is not marked
+  stocked.
+- **Each cover panel has an assembly of one link** (its variant group), because
+  a mapping points at a component, never at a group. It is an assembly, not a
+  Kit, so the panel itself lands on the order.
+- **17 base mappings** replace the 17 exact White keys: `cover_top`,
+  `cover_bottom` (cover and interior), `cover_side_left/right`,
+  `cover_depth_left/right`, `shelf_s/m/l`, `side_left/middle/right`,
+  `module_s/m/l`, `beautybox`.
+
+Run on a copy of the live rows (2026-12-09): all 119 keys that resolved before
+resolve to the same pick lines, the four module keys included. A grey or
+cashmere key for a cover, shelf or side panel is `missing_variant` until Create
+missing has run for the colour (40 articles each), and then lands as the
+generic's parts, since no Prepared assembly is stocked in that colour yet. A
+grey or cashmere module key waits for its kit article: Make variants on the
+four kits, both colours ticked. After those steps 123 of 129 keys resolve; the
+rest are the two wire basket S keys and four storefront-only keys.
+
+Assumed, to confirm: every panel with a colour follows the wardrobe's colour,
+the fixed back panel and the BeautyBox panels included; hardware (shelf inserts,
+the door switch seat) stays as it is.
+
+Tests: `tests/variant-model.test.mjs` (the kit rule), `tests/variant-build.test.mjs`
+(a child that varies), the test agent's `resolver.generic_kit`.
 
 ## Stocked variants follow their generic
 

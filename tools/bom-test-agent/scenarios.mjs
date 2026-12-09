@@ -411,6 +411,41 @@ export const SCENARIOS = [
     },
   },
   {
+    id: "resolver.generic_kit", group: "Planner keys and resolver", title: "A generic Kit is one pick line: the kit article in the key's colour",
+    covers: ["resolvePlannerBom"], source: "docs/PLANNER_MAPPINGS.md, Panels onto variant groups (0107)",
+    async run(t) {
+      // A variant group that varies by the panel colour only, with a White article.
+      const g = t.one(`select g.id, g.name, m.component_id as white, g.organization_id as org from component_variant_groups g
+        join component_variant_members m on m.group_id=g.id join bom_components c on c.id=m.component_id
+        where g.${ORG(t)} and g.attributes = array['panel_colour'] and c.lifecycle_status='active' and c.attributes->>'panel_colour'='white'
+        order by g.name limit 1`);
+      if (!g) t.skip("no variant group that varies by the panel colour only");
+      const screw = t.one(`select c.id from bom_components c where c.${ORG(t)} and c.type='part' and c.lifecycle_status='active' and c.attributes='{}'::jsonb and not exists (select 1 from bom_edges e where e.parent_id=c.id) order by c.name limit 1`);
+      const kit = "7e57a9e7-0107-4000-8000-000000000001", white = "7e57a9e7-0107-4000-8000-000000000003", plain = "7e57a9e7-0107-4000-8000-000000000002";
+      t.exec(`insert into bom_components (id, organization_id, part_number, name, type, make_or_buy, unit_of_measure, lifecycle_status) values
+        ('${kit}', '${g.org}', 'RR-TEST-KIT0107A', 'Test Agent Colour Kit', 'phantom_assembly', 'assembled', 'ea', 'active'),
+        ('${plain}', '${g.org}', 'RR-TEST-KIT0107B', 'Test Agent Plain Kit', 'phantom_assembly', 'assembled', 'ea', 'active');
+        insert into bom_edges (organization_id, parent_id, child_id, child_group_id, slot_sources, quantity, sort_order) values
+        ('${g.org}', '${kit}', null, '${g.id}', '{"panel_colour": {"key": "color"}}', 1, 10),
+        ('${g.org}', '${kit}', '${screw.id}', null, null, 2, 20), ('${g.org}', '${plain}', '${screw.id}', null, null, 2, 10);
+        insert into bom_components (id, organization_id, part_number, name, type, make_or_buy, unit_of_measure, lifecycle_status, variant_of_id, attributes) values
+        ('${white}', '${g.org}', 'RR-TEST-KIT0107W', 'Test Agent Colour Kit - Snow White', 'phantom_assembly', 'assembled', 'ea', 'active', '${kit}', '{"panel_colour": "white"}');
+        insert into bom_edges (organization_id, parent_id, child_id, quantity, sort_order) values
+        ('${g.org}', '${white}', '${g.white}', 1, 10), ('${g.org}', '${white}', '${screw.id}', 2, 20)`);
+      for (const key of ["test_agent_kit_color_white", "test_agent_kit_color_chinchilla_grey"]) {
+        await t.must("savePlannerMapping", { source_type: "module", source_key: key, target_component_id: kit, quantity_rule: "cart_quantity" }, `${key} is mapped to the generic kit`);
+      }
+      await t.must("savePlannerMapping", { source_type: "module", source_key: "test_agent_plain_kit", target_component_id: plain, quantity_rule: "cart_quantity" }, "The plain kit's key is mapped");
+      t.allowKeys((d) => d.key.includes(":test_agent_"), "the three test keys are new");
+      const r = await t.resolve("module", "test_agent_kit_color_white");
+      t.expect("A White key gets the White kit article, one line, never the kit's parts", "one line, RR-TEST-KIT0107W", r.status === "ok" && r.lines.length === 1 && r.lines[0].includes("RR-TEST-KIT0107W"), { status: r.status, lines: r.lines }, { severity: "critical", fix: "planner-resolver-core.mjs: a phantom_assembly that holds a variant group answers with its kit article for the key's values." });
+      const m = await t.resolve("module", "test_agent_kit_color_chinchilla_grey");
+      t.expect("A colour with no kit article holds the key", "missing_variant, naming the kit", m.status === "missing_variant" && m.raw?.unresolved_requirements?.[0]?.family_name === "Test Agent Colour Kit", { status: m.status, un: m.raw?.unresolved_requirements?.[0] }, { severity: "critical" });
+      const p = await t.resolve("module", "test_agent_plain_kit");
+      t.expect("A kit with no variant group stays one pick line", "one line, the kit", p.status === "ok" && p.lines.length === 1 && p.lines[0].includes("RR-TEST-KIT0107B"), { status: p.status, lines: p.lines }, { severity: "high" });
+    },
+  },
+  {
     id: "resolver.contract", group: "Planner keys and resolver", title: "What Order Operations receives",
     covers: ["resolvePlannerBom", "resolveAssemblyInputs", "listStockedAssemblies", "resolveVariant", "getPreAssemblyEligibility"], source: "docs/PLANNER_MAPPINGS.md, Contract v4",
     async run(t) {

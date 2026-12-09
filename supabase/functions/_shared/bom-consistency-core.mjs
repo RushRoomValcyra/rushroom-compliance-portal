@@ -162,8 +162,11 @@ export function identicalAssemblies(edges, components, keyCounts = {}) {
     if (!groups.has(fp)) groups.set(fp, []);
     groups.get(fp).push({ id: pid, name: c.name, part_number: c.part_number || null, keys: keyCounts[pid] || 0 });
   }
+  // A generic and its own stocked variants hold the same parts while a variant group has one
+  // member. They are not copies: merging them would take the stocked variant away (Matte 2026-12-09).
+  const base = (id) => components[id]?.variant_of_id || id;
   return [...groups.values()]
-    .filter((g) => g.length > 1)
+    .filter((g) => new Set(g.map((a) => base(a.id))).size > 1)
     .map((g) => ({ assemblies: g.sort((a, b) => b.keys - a.keys || a.name.localeCompare(b.name)) }))
     .sort((a, b) => a.assemblies[0].name.localeCompare(b.assemblies[0].name));
 }
@@ -368,6 +371,19 @@ export function variantDrift(links, components, members, groups) {
       return c && !isRetired(c) && keys.every((k) => String((c.attributes || {})[k]) === String(va[k]));
     }) || null;
   };
+  // A child that varies is held as its own variant for the same values (0108).
+  const variantsOf = new Map();
+  for (const c of Object.values(components)) {
+    if (c.variant_of_id && !isRetired(c)) variantsOf.set(c.variant_of_id, [...(variantsOf.get(c.variant_of_id) || []), c]);
+  }
+  const childPick = (childId, variant) => {
+    const va = variant.attributes || {};
+    const hit = (variantsOf.get(childId) || []).filter((c) => {
+      const keys = Object.keys(c.attributes || {});
+      return keys.length && keys.every((k) => String(c.attributes[k]) === String(va[k]));
+    }).sort((a, b) => String(a.id).localeCompare(String(b.id)))[0];
+    return hit ? hit.id : childId;
+  };
   const stage = (s) => s || null;
   const out = [];
   for (const v of Object.values(components)) {
@@ -379,10 +395,10 @@ export function variantDrift(links, components, members, groups) {
     const diffs = [];
     const sorted = [...(byParent.get(gen.id) || [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
     for (const g of sorted) {
-      const expected = g.child_group_id ? pick(g.child_group_id, v) : g.child_id;
+      const expected = g.child_group_id ? pick(g.child_group_id, v) : childPick(g.child_id, v);
       const label = g.child_group_id ? (groups[g.child_group_id]?.name ?? "variant group") : name(g.child_id);
       if (g.child_group_id && !expected) diffs.push({ kind: "no_member", part: label });
-      const fits = (e) => !used.has(e.id) && (g.child_id ? e.child_id === g.child_id : (membersOf.get(g.child_group_id) || []).includes(e.child_id));
+      const fits = (e) => !used.has(e.id) && (g.child_id ? (e.child_id === g.child_id || components[e.child_id]?.variant_of_id === g.child_id) : (membersOf.get(g.child_group_id) || []).includes(e.child_id));
       const twin = mine.filter(fits).sort((a, b) => Number(b.sort_order === g.sort_order) - Number(a.sort_order === g.sort_order))[0];
       if (!twin) {
         if (expected) diffs.push({ kind: "missing", part: name(expected) });

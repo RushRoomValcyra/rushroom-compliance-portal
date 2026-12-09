@@ -214,6 +214,12 @@ Retire only what nothing live holds (no migration; docs/BOM_CONSISTENCY.md §4; 
 Retire, never delete (0104-0105, no new table; docs/BOM_CONSISTENCY.md §4; Matte 2026-12-09): a part any link holds or held, an active key
         points at or a variant group has is retired, never deleted (deleteComponent + a trigger on bom_components refuse with BOM_RULE; the
         archive is not built); a retired part cannot hold an open link (trigger on bom_edges); a copy (Copy an assembly, Duplicate) starts active
+Panels onto variant groups (0107-0108, no new table; docs/PLANNER_MAPPINGS.md "Panels onto variant groups"): covers, shelves, side panels,
+        bottoms, LED shelves, fixed back panels and plinths are variant groups by panel_colour in the wardrobe family; their Prepared
+        assemblies have a generic with the Snow White one as stocked variant. One kit article per colour (Matte 2026-12-09): the module
+        and BeautyBox kits have a generic, and resolver v4 answers a Kit that holds a variant group with its kit article for the key's
+        values (one pick line; none = missing_variant; never the kit's parts). A variant holds the variants of what its generic holds
+        (variant_child_pick; Make variants makes the missing ones, variant_child_materialise)
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks

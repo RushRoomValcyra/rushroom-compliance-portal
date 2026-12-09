@@ -66,6 +66,8 @@ impact panel in the same dialog shows what it reaches.
 A Prepared assembly usually sits in nothing: only keys point at it. Replace everywhere used to
 refuse with no links chosen. Since migration 0081 it accepts keys alone.
 
+A generic and its own stocked variants are never listed together: while a variant group has one member they hold the same parts, and merging them would take the stocked variant away (2026-12-09).
+
 ## 4. Retired parts (2026-12-05)
 
 Matte, 2026-12-05: "it is still assemblies with the old door, but with other handles inside."

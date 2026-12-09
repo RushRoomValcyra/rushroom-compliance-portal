@@ -165,14 +165,18 @@ test("combinations use the colours the product family offers, not the whole regi
   assert.ok(planVariants(r, "gen").missing.some((m) => m.attributes.panel_colour === "cashmere"), "a planned colour is tried");
 });
 
-test("Make variants refuses a generic with a conditional link or a varying child", () => {
+test("Make variants refuses a conditional link, and a child that varies by more than the generic", () => {
   const r = rows();
   r.edges[1] = { ...r.edges[1], variant_condition: { handle_type: "knob" } };
   assert.match(planVariants(r, "gen").problems.join(" "), /condition/);
   const s = rows();
   s.edges.push({ id: "e9", parent_id: "gen", child_id: "plain", quantity: 1 });
   s.edges.push({ id: "e10", parent_id: "plain", child_id: null, child_group_id: "fh", slot_sources: { handle_type: { key: "handle_type" }, handle_colour: { key: "handle_color" } }, quantity: 1 });
-  assert.match(planVariants(s, "gen").problems.join(" "), /varies too/);
+  // A child that varies by what the generic's own groups decide is held as its own variant (0108).
+  assert.doesNotMatch(planVariants(s, "gen").problems.join(" "), /varies/);
+  s.groups.push({ id: "gx", name: "Other", attributes: ["finish"] });
+  s.edges.push({ id: "e11", parent_id: "plain", child_id: null, child_group_id: "gx", slot_sources: { finish: { fixed: "matt" } }, quantity: 1 });
+  assert.match(planVariants(s, "gen").problems.join(" "), /varies by more/);
 });
 
 test("a part link becomes a family link, and the preview shows the keys it changes", () => {

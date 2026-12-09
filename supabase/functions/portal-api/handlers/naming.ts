@@ -12,7 +12,7 @@
 // The Item is the part type and is set with setComponentPartType (it writes history).
 // The decisions live in _shared/naming-core.mjs so the tests and the browser share them.
 import { json } from "../../_shared/http.ts";
-import { buildName, hasNamingFields, namingLists, releaseStates } from "../../_shared/naming-core.mjs";
+import { buildName, genericAssemblies, hasNamingFields, namingLists, releaseStates } from "../../_shared/naming-core.mjs";
 
 export const NAMING_ACTIONS = new Set(["getNamingLists", "getComponentNaming", "saveComponentNaming", "saveNamingWord"]);
 
@@ -87,9 +87,9 @@ async function naming(tdb: Tdb, id: string) {
   for (const c of comps) byId[c.id] = c;
   const c = byId[id];
   if (!c) return null;
-  const groupLinks = await readAll(() => tdb("bom_edges").select("parent_id").not("child_group_id", "is", null)
+  const openLinks = await readAll(() => tdb("bom_edges").select("parent_id, child_id, child_group_id")
     .is("effective_to", null).order("id"));
-  const generic = new Set(groupLinks.map((e: any) => e.parent_id));
+  const generic = genericAssemblies(openLinks);
   const built = buildName(c, byId, lists, { generic: generic.has(id) });
   const same = !built.name ? [] : Object.values(byId).filter((o: any) => o.id !== id && hasNamingFields(o) &&
       !["inactive", "replaced"].includes(o.lifecycle_status) &&

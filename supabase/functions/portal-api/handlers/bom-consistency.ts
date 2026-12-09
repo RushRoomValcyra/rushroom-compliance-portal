@@ -15,7 +15,7 @@
 import { json } from "../../_shared/http.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
 import { plainEdges } from "../../_shared/variant-core.mjs";
-import { hasNamingFields, namingFindings, namingLists } from "../../_shared/naming-core.mjs";
+import { genericAssemblies, hasNamingFields, namingFindings, namingLists } from "../../_shared/naming-core.mjs";
 import { loadNamingLists, NAMING_FIELDS } from "./naming.ts";
 import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets } from "../../_shared/bom-consistency-core.mjs";
 
@@ -95,8 +95,8 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const keyCounts: Record<string, number> = {};
       for (const m of mappings) keyCounts[m.target_component_id] = (keyCounts[m.target_component_id] || 0) + 1;
       const [past, labels, lists] = await Promise.all([pastNames(ctx.tdb, components), valueLabels(ctx.tdb), loadNamingLists(ctx.tdb)]);
-      // An assembly that holds a variant group is generic: its name leaves the values out.
-      const generic = new Set(edges.filter((e: any) => e.family_group_id).map((e: any) => e.parent_id));
+      // An assembly that holds a variant group, or a generic, is generic: its name leaves the values out.
+      const generic = genericAssemblies(edges);
       return json({
         checked_keys: mappings.length,
         key_findings: keyOutliers(mappings, edges, components),

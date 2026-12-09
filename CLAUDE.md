@@ -201,6 +201,12 @@ BOM fix agent (0101, one new table; docs/BOM_FIX_AGENT.md): tools/bom-fix-agent 
         touches data, and never edits the test agent, itself, workflows, sign-in or tenancy (guard.mjs, tests/bom-fix-agent.test.mjs).
         bom_fix_runs + reportBomFixRun (the test agent's key); getBomTestRun answers fix {review, needs_person, working}. Off switch:
         repository variable BOM_FIX_AGENT=off. A new guardrail = a rule in guard.mjs and a test in the same PR
+BOM review agent (0103, one new table; docs/BOM_REVIEW_AGENT.md): tools/bom-review-agent judges the fix agent's draft pull requests: merge (server code,
+        tests and docs only, small, proven again on main, a second model agrees it enforces a written rule), needs Matte (a migration, a page, a new
+        rule, unsure) or reject (closed, reasons into the fix agent's next brief). Two jobs: judge (read-only, runs the pull request's code) and act
+        (main's code only, checks the files again, at most one merge a run). It never deploys. bom_review_decisions + reportBomReview (the test agent's
+        key), markBomReviewDeployed (admin); getBomTestRun answers review {decide, deploy}. Repository variable BOM_REVIEW_AGENT=off | advise.
+        A new rule = rules.mjs and a test in the same PR
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
@@ -229,6 +235,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=546 (app.js, viewer.js, styles.css; bom-test-agent.js ?v=546; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
+Frontend cache version: ?v=547 (app.js, viewer.js, styles.css; bom-test-agent.js ?v=547; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

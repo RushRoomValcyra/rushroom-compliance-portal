@@ -94,7 +94,7 @@ test("the brief tells the fixer the gap, the rules and, after a refusal, the tes
 test("the runner: the fixer gets no keys, the judge's runs are not posted, pull requests are drafts, nothing merges or deploys", () => {
   const src = read("tools/bom-fix-agent/run.mjs");
   assert.match(src, /const env = \{ PATH: process\.env\.PATH, HOME: process\.env\.HOME/, "the fixer's environment is built from nothing, not copied");
-  const fixerEnv = src.slice(src.indexOf("function fixer("), src.indexOf("// ---- What the fixer touched"));
+  const fixerEnv = src.slice(src.indexOf("function fixer("), src.indexOf("function putBack("));
   assert.doesNotMatch(fixerEnv, /BOM_TEST_AGENT_KEY|GH_TOKEN|GITHUB_TOKEN|SUPABASE/);
   assert.match(src, /"-F", "draft=true"/);
   assert.doesNotMatch(src, /\/merge\b|supabase (db|functions)|auto_merge/);

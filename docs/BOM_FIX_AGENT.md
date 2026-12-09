@@ -53,6 +53,12 @@ in the prompt alone. `tests/bom-fix-agent.test.mjs` holds each one.
 Known limit: the fixer's `Bash` is narrowed to running tests and reading git, but a test file it writes is code that
 runs. It runs without any key or token, on a runner that is thrown away.
 
+## The review agent
+
+Since 2026-12-09 the draft pull requests are judged by the BOM review agent (docs/BOM_REVIEW_AGENT.md). A rejected pull
+request is closed, and its reasons are in the fixer's next brief for that case (`rejections` in `run.mjs`). A case
+rejected twice is left to a person. The fixer may not change the review agent.
+
 ## What a person does
 
 - **Review the draft pull request.** The test agent has confirmed the gap is closed; it has not judged whether the

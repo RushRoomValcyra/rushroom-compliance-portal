@@ -165,3 +165,36 @@ export function fixAnswer(run, now = Date.now()) {
     needs_person: cases.filter((c) => c.status === "needs_person").map((c) => ({ title: c.title, severity: c.severity, why: c.why, round: c.round })),
     working: state === "running" ? cases.filter((c) => c.status === "fixing" || c.status === "judging").map((c) => ({ title: c.title, status: c.status, round: c.round })) : [] };
 }
+
+// ---- The review agent's decisions (migration 0103, docs/BOM_REVIEW_AGENT.md) --------------------
+export const REVIEW_VERDICTS = ["merge", "needs_matte", "reject"];
+const MAX_DECISIONS = 20;
+const sha = (v) => (/^[0-9a-f]{7,64}$/i.test(String(v || "")) ? String(v).toLowerCase() : null);
+
+/** What reportBomReview accepts. { error } or { rows, open, run_url }. open: the fix pull requests still open (null = unknown). */
+export function parseReview(body) {
+  const b = body && typeof body === "object" ? body : {};
+  if (!Array.isArray(b.decisions ?? [])) return { error: "decisions must be a list" };
+  if ((b.decisions || []).length > MAX_DECISIONS) return { error: `decisions holds at most ${MAX_DECISIONS}` };
+  if (b.open_pulls != null && !Array.isArray(b.open_pulls)) return { error: "open_pulls must be a list or null" };
+  const run_url = /^https:\/\//.test(String(b.run_url || "")) ? text(b.run_url, 500) : null;
+  const rows = [];
+  for (const d of b.decisions || []) {
+    const n = Number(d?.number); const url = pullUrl(d?.url); const head = sha(d?.head); const title = text(d?.title, 400);
+    if (!Number.isInteger(n) || n < 1 || !url || !head || !title || !REVIEW_VERDICTS.includes(d.verdict)) return { error: "every decision needs number, a GitHub pull request url, head, title and a known verdict" };
+    rows.push({ pull_number: n, pull_url: url, head_sha: head, title, verdict: d.verdict,
+      reasons: (Array.isArray(d.reasons) ? d.reasons : []).map((r) => text(r, 500)).filter(Boolean).slice(0, 10),
+      deploy: d.verdict === "merge" ? text(d.deploy, 60) : null, merged_sha: d.verdict === "merge" ? sha(d.merged_sha) : null, run_url });
+  }
+  const open = b.open_pulls == null ? null : b.open_pulls.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 200);
+  return { rows, open, run_url };
+}
+
+/** What the page shows of the review agent: a pull request Matte must decide, and a merge that is not deployed. Nothing else. */
+export function reviewAnswer(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  return {
+    decide: list.filter((r) => r.verdict === "needs_matte" && !r.resolved_at).map((r) => ({ id: r.id, title: r.title, pull_url: r.pull_url, reasons: r.reasons || [] })),
+    deploy: list.filter((r) => r.verdict === "merge" && r.merged_sha && r.deploy && !r.deployed_at).map((r) => ({ id: r.id, title: r.title, pull_url: r.pull_url, deploy: r.deploy })),
+  };
+}

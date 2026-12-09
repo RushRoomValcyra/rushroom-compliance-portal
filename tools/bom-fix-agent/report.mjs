@@ -1,7 +1,7 @@
 // What the fix agent writes for people: its run report and a pull request's text.
 import { LIMITS } from "./guard.mjs";
 
-const STATUS = { fixed: "Repaired, waiting for review", needs_person: "Needs a person", working: "Working", waiting: "Waiting" };
+const STATUS = { fixed: "Repaired, waiting for review", needs_person: "Needs a person", fixing: "Repairing", judging: "Being checked", waiting: "Waiting" };
 
 export function fixReportMarkdown({ run, cases, left }) {
   const lines = [`# BOM fix agent`, ``, `Run ${run.started_at?.slice(0, 16).replace("T", " ")} UTC on ${String(run.commit).slice(0, 7)}${run.dry ? " (dry: nothing pushed)" : ""}. ${run.phase}.`, ``];

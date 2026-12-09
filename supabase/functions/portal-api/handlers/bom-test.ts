@@ -143,7 +143,8 @@ export async function handleBomTest(action: string, body: any, ctx: { role: stri
     return json({ runs: (data || []).map((r: any) => ({ id: r.id, state: runState(r), phase: r.phase, started_at: r.started_at, finished_at: r.finished_at, commit: r.commit_sha, branch: r.branch, trigger: r.trigger, summary: r.summary })) });
   }
 
-  // getBomTestRun: run_id, or the latest
+  // getBomTestRun: run_id, or the latest (admin only — findings name parts and keys)
+  if (!ctx.isAdmin) return json({ error: "Admins only" }, 403);
   let q = tdb("bom_test_runs").select(RUN_COLUMNS + ", inventory").order("started_at", { ascending: false }).limit(1);
   if (body?.run_id) q = tdb("bom_test_runs").select(RUN_COLUMNS + ", inventory").eq("id", String(body.run_id)).limit(1);
   const { data: runs, error } = await q;

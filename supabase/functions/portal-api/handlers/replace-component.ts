@@ -5,7 +5,7 @@
 //   old part, and the planned unit cost of both. Writes nothing.
 // replaceComponentEverywhere — re-checks the same plan, then hands the chosen
 //   links to bom_replace_component() (migration 0080): one transaction.
-//   Since 0098 it also takes the variant groups the old part is a member of
+//   Since 0099 it also takes the variant groups the old part is a member of
 //   (group_ids), and a stocked variant follows its generic (variant_of on rows).
 //
 // The decisions live in _shared/replace-part-core.mjs so the tests can run them.
@@ -84,7 +84,7 @@ async function buildPlan(tdb: Ctx["tdb"], oldId: string, newId: string | null) {
 }
 
 /**
- * 0098: the variant groups the old part is a member of. The new part can take its place
+ * 0099: the variant groups the old part is a member of. The new part can take its place
  * when it is not a member already and has the same values on the group's attributes.
  */
 async function variantGroupsOf(tdb: Ctx["tdb"], oldPart: any, newPart: any | null) {
@@ -150,7 +150,7 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       });
 
       const groups = await variantGroupsOf(tdb, oldPart, newPart);
-      // A stocked variant of a ticked generic follows it (0098), so the dialog names it.
+      // A stocked variant of a ticked generic follows it (0099), so the dialog names it.
       const rowsOut = plan.rows.map((r: any) => ({
         ...r,
         released: released.has(r.parent_id),

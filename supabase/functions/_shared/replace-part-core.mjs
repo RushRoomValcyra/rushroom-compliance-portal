@@ -110,7 +110,7 @@ export function validateReplaceRequest(plan, request) {
   // Keys only is allowed (0081): merging two identical assemblies that nothing holds
   // moves their storefront keys and nothing else.
   const mappingCount = new Set((request.mapping_ids || []).map(String)).size;
-  // 0098: a variant group alone is allowed too: the new part takes the old one's place in it.
+  // 0099: a variant group alone is allowed too: the new part takes the old one's place in it.
   const groupCount = new Set((request.group_ids || []).map(String)).size;
   if (!edgeIds.length && !mappingCount && !groupCount) return { error: "Choose at least one assembly, planner mapping or variant group." };
   const refused = edgeIds.filter((id) => !allowed.has(id));

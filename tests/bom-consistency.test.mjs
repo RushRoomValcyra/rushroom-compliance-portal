@@ -111,7 +111,7 @@ test("Replace everywhere takes keys alone (0081)", () => {
   const plan = { rows: [] };
   assert.deepEqual(validateReplaceRequest(plan, { edge_ids: [], mapping_ids: ["m1"] }).edge_ids, []);
   assert.match(validateReplaceRequest(plan, { edge_ids: [], mapping_ids: [] }).error, /assembly, planner mapping or variant group/);
-  // 0098: a variant group alone is enough too.
+  // 0099: a variant group alone is enough too.
   assert.deepEqual(validateReplaceRequest(plan, { edge_ids: [], group_ids: ["g1"] }).edge_ids, []);
   const sql = read("supabase/migrations/0081_replace_keys_only.sql");
   assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?bom_replace_component/);
@@ -186,7 +186,7 @@ test("the BOM check returns and shows both", () => {
   assert.match(app, /Links with a condition/);
 });
 
-// 0098: a stocked variant must hold what its generic holds, with its own pick per variant group.
+// 0099: a stocked variant must hold what its generic holds, with its own pick per variant group.
 test("a stocked variant that differs from its generic is found, field by field", () => {
   const components = {
     gen: { id: "gen", name: "Prepared L Door", lifecycle_status: "active" },
@@ -224,8 +224,8 @@ test("a stocked variant that differs from its generic is found, field by field",
   assert.equal(variantDrift(links, components, members, groups).length, 0);
 });
 
-test("0098: stocked variants follow their generic, and Replace takes the variant groups", () => {
-  const sql = read("supabase/migrations/0098_variants_follow_generic.sql");
+test("0099: stocked variants follow their generic, and Replace takes the variant groups", () => {
+  const sql = read("supabase/migrations/0099_variants_follow_generic.sql");
   assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?fn_bom_edge_variant_sync/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?fn_bom_edge_variant_guard/);
   assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?variant_sync_from_generic/);

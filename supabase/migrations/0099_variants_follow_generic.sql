@@ -1,4 +1,4 @@
--- 0098: stocked variants follow their generic (Matte 2026-12-09, BOM tree review).
+-- 0099: stocked variants follow their generic (Matte 2026-12-09, BOM tree review).
 -- docs/PLANNER_MAPPINGS.md "Stocked variants follow their generic".
 --
 -- A stocked variant (variant_of_id set) holds a copy of its generic's links, with a
@@ -256,7 +256,7 @@ BEGIN
 
   what := format('"%s" (%s) with "%s" (%s)', old_c.name, old_c.part_number, new_c.name, new_c.part_number);
 
-  -- Links. Generics first: their change reaches their stocked variants (0098), and a
+  -- Links. Generics first: their change reaches their stocked variants (0099), and a
   -- variant link the sync already swapped counts as done. Close first, insert second:
   -- the cycle trigger is BEFORE INSERT and must see the ancestry without the old link.
   FOR e IN

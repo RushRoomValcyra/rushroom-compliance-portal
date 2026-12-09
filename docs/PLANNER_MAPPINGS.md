@@ -540,7 +540,7 @@ Answers, status 200:
 
 Matte 2026-12-09, after a review of the BOM tree row actions: an edit made on a generic
 never reached its stocked variants, and orders resolve to the stocked variants (they are
-taken off the shelf whole). Migration 0098:
+taken off the shelf whole). Migration 0099:
 
 - **One save, generic and variants.** A trigger on `bom_edges` makes every link change on
   a generic in each active stocked variant (`variant_of_id`), in the same transaction:

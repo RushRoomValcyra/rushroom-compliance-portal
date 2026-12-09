@@ -7,7 +7,7 @@
 //                        names carry the old name, with the new name in its place.
 // applyRenames         — renames the chosen assemblies (the update trigger writes
 //                        each one's history row).
-// matchVariantToGeneric — 0098: a stocked variant takes its generic's links again.
+// matchVariantToGeneric — 0099: a stocked variant takes its generic's links again.
 // closeRetiredLinks    — closes the open links of the chosen retired parts (what
 //                        the 0083 trigger does on retiring, for older data).
 //
@@ -122,7 +122,7 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
         // §8 and §9
         retired_targets: retiredTargets(mappings, components),
         conditional_links: conditionalLinks(edges, components),
-        // 0098: stocked variants that differ from their generic.
+        // 0099: stocked variants that differ from their generic.
         variant_drift: variantDrift(links, components, members, groups),
       });
     }
@@ -145,7 +145,7 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
     }
 
     if (action === "matchVariantToGeneric") {
-      // 0098: one stocked variant takes its generic's links again, with its own picks.
+      // 0099: one stocked variant takes its generic's links again, with its own picks.
       const id = body?.component_id ? String(body.component_id) : "";
       if (!id) return json({ error: "component_id required" }, 400);
       const { data, error } = await db.rpc("variant_sync_from_generic", { p_org: ctx.organizationId, p_variant: id, p_user: ctx.uid });

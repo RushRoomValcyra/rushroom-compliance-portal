@@ -333,10 +333,10 @@ export function conditionalLinks(edges, components) {
 }
 
 /**
- * Stocked variants that differ from their generic (0098, Matte 2026-12-09). A stocked
+ * Stocked variants that differ from their generic (0099, Matte 2026-12-09). A stocked
  * variant holds its generic's links, with the member of each variant group that its own
  * values pick. Orders take the variant off the shelf, so a difference changes what is
- * picked and built. Since 0098 every edit on a generic reaches its variants; this lists
+ * picked and built. Since 0099 every edit on a generic reaches its variants; this lists
  * what was left behind before, or done on a variant by hand. Fix: Match the generic
  * (variant_sync_from_generic). The order of the rows is not compared.
  *

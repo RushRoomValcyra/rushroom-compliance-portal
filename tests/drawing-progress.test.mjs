@@ -176,7 +176,7 @@ test("cache v540 on both shells (api.js 434); the spec core 539, the rules core 
     // 539: the twelfth recipe, side_panel_shared ("Shared side panel"): app.js's comment changed, styles and viewer move with it.
     // 540: assembly names step 2 (Gateway migration 0095, naming-core.mjs ?v=540): the shells move with the name builder.
     // 541: released names locked (Gateway migration 0097, naming-core.mjs ?v=541): Copy and change on the Name fields.
-    // 542: stocked variants follow their generic (Gateway migration 0098, bom-impact-core.mjs ?v=542): the tree row menu, drift in the BOM check.
+    // 542: stocked variants follow their generic (Gateway migration 0099, bom-impact-core.mjs ?v=542): the tree row menu, drift in the BOM check.
     for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "542", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);

@@ -124,7 +124,7 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   }
   if (!components[partId]) return null;
 
-  // 0098: a stocked variant follows its generic. A change to a generic, or to a part
+  // 0099: a stocked variant follows its generic. A change to a generic, or to a part
   // inside one, reaches the variants too, and orders hold the variants.
   const variantsOfPart: any[] = [];
   for (const part of chunks(ids)) {
@@ -153,7 +153,7 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   ]);
   return {
     part: components[partId],
-    // The stocked variants of the part, which change with it (0098).
+    // The stocked variants of the part, which change with it (0099).
     variants: variantsOfPart.map((v) => ({ id: v.id, name: v.name, part_number: v.part_number ?? null })),
     first_level_edges: firstLevel.map((e) => ({ edge_id: e.id, parent_id: e.parent_id, parent_name: components[e.parent_id]?.name ?? e.parent_id })),
     ancestors: byDepth.map(([id, a]) => ({

@@ -202,7 +202,7 @@ export const OUTCOME_WARN = new Set(["stays", "partly", "removed", "still_resolv
  * @param {string} partId
  * @param {Map} ancestors
  * @param {object} change as for keyOutcome
- * @param {string[]} [sameParts] stocked variants of the part (0098): they change with it
+ * @param {string[]} [sameParts] stocked variants of the part (0099): they change with it
  * @returns the lines that hold the part, or an assembly the change reaches it through
  */
 export function ordersTouched(lines, partId, ancestors, change, sameParts = []) {

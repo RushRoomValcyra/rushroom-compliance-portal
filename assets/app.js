@@ -5553,7 +5553,7 @@
                       onAddTo: (target, o) => openAddChildModal(target, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom, reference: !!(o && o.reference) }),
                     })
                   : openAddChildModal(n, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom }) });
-              // 0098: a stocked variant holds parts, never a variant group: its generic does.
+              // 0099: a stocked variant holds parts, never a variant group: its generic does.
               if (isTreeRow && !edgeRef && role === "rushroom" && !parentNode.variant_of_id) items.push({ label: "Pick from a variant group", title: "The member is chosen per order, by colour or handle",
                 onPick: () => familyLinkDialog(token, { parent: parentNode, edge: { id: edgeId, child: n, quantity: edgeQty, fitting_stage: edgeStage }, onSaved: onRefresh }) });
               if (isTreeRow) items.push({ label: "Move…", title: "Move under another row",
@@ -6809,7 +6809,7 @@
           : `Open orders: could not be checked (${o.error || "no answer"}).`)];
     }
 
-    // 0098: a change to a generic's own link is made in its stocked variants too.
+    // 0099: a change to a generic's own link is made in its stocked variants too.
     const changed = change.edges instanceof Set ? change.edges : new Set(change.edges || []);
     const vs = (impact.ancestors || []).filter((a) => a.variant_of && a.depth === 1 && a.via_edge_ids.some((e) => changed.has(e)));
     const variantsBlock = vs.length
@@ -7080,7 +7080,7 @@
       const k = state.maps.size;
       const g = state.groups.size;
       // Keys alone is enough (0081): merging an assembly that nothing holds moves only its keys.
-      // A variant group alone too (0098).
+      // A variant group alone too (0099).
       go.disabled = !state.replacement || (!n && !k && !g);
       go.textContent = n ? `Replace in ${n} link${n === 1 ? "" : "s"}` : g ? `Replace in ${g} variant group${g === 1 ? "" : "s"}` : k ? `Move ${k} key${k === 1 ? "" : "s"}` : "Replace";
     }
@@ -7132,7 +7132,7 @@
       });
       tickAll.checked = !!rep && allIds.length > 0 && allIds.every((id) => state.edges.has(id));
 
-      // 0098: a stocked variant follows its generic, so it is swapped with it.
+      // 0099: a stocked variant follows its generic, so it is swapped with it.
       const followsGeneric = (r) => !!r.variant_of && p.rows.some((x) => x.parent_id === r.variant_of && state.edges.has(x.edge_id));
       const rowEl = (r) => {
         const follows = !r.blocked && followsGeneric(r);
@@ -12758,7 +12758,7 @@
           el("div", { class: "muted", style: "font-size:0.75rem" }, "New orders with this key get the retired part. Point the key at the part that replaced it."),
         ]))));
       }
-      // 0098: a stocked variant is what orders get, so it must hold what its generic holds.
+      // 0099: a stocked variant is what orders get, so it must hold what its generic holds.
       if (drift.length) {
         parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Stocked variants that differ from their generic"));
         const diffText = (d) => {

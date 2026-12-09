@@ -177,7 +177,7 @@ Released names locked (0097, no new table; docs/BOM_CONSISTENCY.md §10 "Step 4"
         (BOM_RULE); filling an empty field is allowed; migrations bypass with SET LOCAL app.name_lock = 'off'.
         Copy and change = component_copy_and_change(): a new draft article with the changed fields and the same links,
         then Replace everywhere. Renames and the rename cascade skip released assemblies
-Variants follow their generic (0098, no new table; docs/PLANNER_MAPPINGS.md "Stocked variants follow their generic"):
+Variants follow their generic (0099, no new table; docs/PLANNER_MAPPINGS.md "Stocked variants follow their generic"):
         a link saved on a generic (add, quantity, stage, order, close) is made in each active stocked variant in the same
         transaction (trigger on bom_edges; a group link picks the variant's member; bypass SET LOCAL app.variant_sync = 'off');
         a stocked variant never holds a variant group (trigger refuses). variant_sync_from_generic() = Match the generic (BOM

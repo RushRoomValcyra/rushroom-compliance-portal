@@ -15,7 +15,7 @@
 import { json } from "../../_shared/http.ts";
 import { db } from "../../_shared/env.ts";
 import { RUSHROOM_ORG_ID } from "../../_shared/tenant.ts";
-import { KEEP_RUNS, SNAPSHOT_TABLES, fixAnswer, pageAnswer, parseFixReport, parseReport, parseReview, reviewAnswer, runState } from "../../_shared/bom-test-core.mjs";
+import { KEEP_RUNS, SNAPSHOT_TABLES, fixAnswer, gapTracks, pageAnswer, parseFixReport, parseReport, parseReview, reviewAnswer, runState } from "../../_shared/bom-test-core.mjs";
 
 export const BOM_TEST_AGENT_ACTIONS = new Set(["bomTestSnapshot", "reportBomTestRun", "reportBomFixRun", "reportBomReview"]);
 export const BOM_TEST_ACTIONS = new Set(["listBomTestRuns", "getBomTestRun", "markBomReviewDeployed"]);
@@ -170,10 +170,13 @@ export async function handleBomTest(action: string, body: any, ctx: { role: stri
   // The summary's pass count comes from the agent: the page never loads passed rows.
   answer.summary = { ...answer.summary, pass: Number(run.summary?.pass ?? 0), total: Number(run.summary?.total ?? answer.summary.total) };
   // The fix agent's latest real run: what it left for a person. Missing before 0101 is live: then nothing.
-  const { data: fixes } = await tdb("bom_fix_runs").select("id, status, phase, started_at, heartbeat_at, commit_sha, run_url, cases").eq("dry", false).order("started_at", { ascending: false }).limit(1);
+  const { data: fixes } = await tdb("bom_fix_runs").select("id, status, phase, started_at, heartbeat_at, commit_sha, run_url, cases").eq("dry", false).order("started_at", { ascending: false }).limit(10);
   answer.fix = fixAnswer(fixes?.[0] || null);
   // The review agent: what Matte must decide, and what it merged that is not deployed. Missing before 0103 is live: then nothing.
   const { data: reviews } = await tdb("bom_review_decisions").select("id, title, pull_url, verdict, reasons, deploy, merged_sha, resolved_at, deployed_at").order("decided_at", { ascending: false }).limit(100);
   answer.review = reviewAnswer(reviews || []);
+  // Where each finding's fix stands: the newest fix case with its key in the last runs, and the verdict on that pull request.
+  const tracks = gapTracks(answer.gaps, fixes || [], reviews || []);
+  answer.gaps = answer.gaps.map((g: any) => ({ ...g, track: tracks[g.id] || null }));
   return json(answer);
 }

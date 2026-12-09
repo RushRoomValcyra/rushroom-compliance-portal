@@ -43,7 +43,7 @@ All in `tools/bom-review-agent/rules.mjs`; `tests/bom-review-agent.test.mjs` hol
 | 3 pull requests a run, 1 merge a run, 3 merges a day, a spend limit per review (`BOM_REVIEW_BUDGET_USD`, default 4) | running away |
 | A case rejected twice is left to a person by the fix agent | the two agents arguing forever |
 | The fix agent may not change `tools/bom-review-agent/**`, its test or any workflow | the fixer loosening its reviewer |
-| Repository variable `BOM_REVIEW_AGENT`: `off`, `advise` (judges and comments, never merges, closes or labels), anything else merges | everything |
+| Repository variable `BOM_REVIEW_AGENT`: `off`, `advise` (judges and reports its verdicts to the Gateway; never merges, closes, labels or comments), anything else merges | everything |
 
 Known limit: the `judge` job runs the pull request's code (tests, the throwaway Gateway) and then writes
 `decisions.json`. Code in a pull request could in theory write that file. So `act` trusts nothing in it about files:
@@ -68,3 +68,10 @@ key (`BOM_TEST_AGENT_KEY`); `markBomReviewDeployed` takes a signed-in admin; `ge
 ## Not built
 
 A release agent (staging project, deploy, smoke test, rollback). Until then every deploy is a person's.
+
+## What the Gateway shows of a verdict (v551)
+
+Every finding on Product BOM → Test agent carries a track: Found, Fix, Review, Merged, Deployed. A rejected fix
+stops at Review in red with the first reason and a link to the pull request; a fix left to Matte waits there in amber.
+The verdicts reach the Gateway in `advise` mode too (only a dry run started by hand reports nothing). After a merge
+the review agent starts no other agent: the test agent's button does that.

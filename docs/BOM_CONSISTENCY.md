@@ -86,6 +86,17 @@ Their 24 links were closed by hand the same day (kept in history).
 - The BOM check also lists *retired assemblies that still hold links* (older data), with one
   button that closes them (`closeRetiredLinks`, retired parts only).
 - Replace everywhere refuses a row whose assembly is retired.
+- **A used part is retired, never deleted** (Matte, 2026-12-09: "A part may be retired, and move to
+  some archive (which we can build later)"). Delete is only for a part nothing ever used: no link
+  holds or held it as a child, no active key points at it, no variant group has it. The server
+  (`deleteComponent`) and a trigger on `bom_components` (migration 0105) both refuse with BOM_RULE.
+  The archive is not built.
+- **A retired part cannot hold an open link** (migration 0104, a trigger on `bom_edges`): 0083 closes
+  the links when the status changes, 0104 refuses a new or changed open link under a parent that is
+  already inactive or replaced.
+- **A copy starts active** (Matte, 2026-12-09: "start as active"): Copy an assembly and Duplicate a
+  part both make an active article (`cloneComponentRow`). Before, a copy was inactive while it held
+  open links, so its keys did not resolve. This replaces "always inactive" in DECISIONS.md (PROP-033 era).
 
 ## 5. Finding every holder, whatever its name
 

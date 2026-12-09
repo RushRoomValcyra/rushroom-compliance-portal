@@ -1841,3 +1841,15 @@ Purchased → none (Decision 2). Manufactured → inputs we consume. Assembled �
 **Files changed:** `supabase/migrations/0086_white_onto_families.sql` (new), `portal-api/handlers/variant-coverage.ts` (new), `_shared/variant-core.mjs`, `_shared/bom-impact-core.mjs`, `_shared/assembly-inputs-core.mjs`, `portal-api/index.ts` and handlers, five portal-ai handlers, `assets/app.js`, `index.html`, `supplier.html`, `CLAUDE.md`, docs, tests.
 
 ---
+
+## 2026-12-09 — A used part is retired, never deleted; a copy starts active
+
+**Decision:** `deleteComponent` and a BEFORE DELETE trigger on `bom_components` (0105) refuse a part that any link holds or held as a child, an active planner mapping targets, or a variant group has. A trigger on `bom_edges` (0104) refuses an open link under an inactive or replaced parent. `cloneComponentRow` (Copy an assembly, Duplicate a part) creates the copy as `active`.
+
+**Why:** Matte's two answers to the BOM review agent's questions on the fix agent's pull requests 73 and 76: "A part may be retired, and move to some archive (which we can build later)" and "start as active". The test agent had shown that delete removed parts live assemblies and keys depended on, and that a copied assembly was inactive while holding open links.
+
+**Consequences:** The "always inactive" rule for a duplicate (above, the duplicateComponent decision) no longer holds. The × on a used part answers BOM_RULE; the archive for retired parts is not built. An older row whose retired parent still holds an open link cannot be edited until it is closed (the BOM check's "retired assemblies that still hold links" closes them).
+
+**Files changed:** `supabase/migrations/0104_bom_edge_refuse_retired_parent.sql`, `supabase/migrations/0105_delete_component_guard.sql` (the fix agent's 0102, renumbered), `portal-api/index.ts`, `docs/BOM_CONSISTENCY.md` §4, `docs/BOM_IMPACT.md`, `docs/DRAWING_CONTROLS.md` (line anchors).
+
+---

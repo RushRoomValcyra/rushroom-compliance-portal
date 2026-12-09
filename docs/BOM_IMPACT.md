@@ -15,7 +15,7 @@ Before Save, every BOM change shows one panel, **Impact, end to end**:
 |---|---|---|
 | Replace everywhere | the dialog, after choosing the replacement | gets the new part · partly · still uses the old part · moves (a direct key ticked) |
 | Remove from assembly (unlink) | the × on a child row | loses the part · has fewer · (others are not shown) |
-| Delete from registry | the × on a root or list row | loses the part · the key's mapping is deleted, so it stops resolving |
+| Delete from registry | the × on a root or list row | Only a part nothing ever used (2026-12-09, migration 0105). A part an assembly holds or held, an active key points at, or a variant group has is refused with BOM_RULE: it is retired instead |
 | Set inactive or replaced | Lifecycle status in Properties | still resolves to this part |
 | Add a part (2026-12-05) | Add child, on the assembly that gains it | gets the part. Shown before the link is saved; a part created in the same dialog is new, so nothing holds it yet |
 | Quantity | the quantity cell | quantity changes |

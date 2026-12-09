@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 from typing import Optional
 
 import adsk.core
@@ -302,7 +303,55 @@ def export_formats(component: adsk.fusion.Component, formats: list[str],
             except Exception:
                 pass
 
-    return result, tmpdir
+    # A single part with no linked documents is archived as .f3d, and Fusion
+    # appends that to the name it was given ("<stem>.f3z.f3d"), so the .f3z path
+    # never appears. Take the file Fusion wrote, under a clean "<stem>.f3d" name.
+    # Then wait for every exported file to land and drop (never upload) one that
+    # is still missing or growing.
+    if "f3z" in result:
+        result["f3z"] = archive_path(result["f3z"])
+    return wait_for_files(result), tmpdir
+
+
+def archive_path(path: str) -> str:
+    """The file a Fusion archive export to `path` (".f3z") actually wrote:
+    `path` itself for an assembly with linked documents; for a single part,
+    Fusion's "<path>.f3d", renamed to "<stem>.f3d"."""
+    if os.path.exists(path):
+        return path
+    f3d = path + ".f3d"
+    if os.path.exists(f3d):
+        clean = os.path.splitext(path)[0] + ".f3d"
+        try:
+            os.replace(f3d, clean)
+            return clean
+        except OSError:
+            return f3d
+    return path
+
+
+def wait_for_files(exported: dict, timeout: float = 90.0) -> dict:
+    """Keep only the formats whose file exists, is not empty and has stopped
+    growing; give Fusion's background writer up to `timeout` seconds."""
+    def size(p):
+        try:
+            return os.path.getsize(p)
+        except OSError:
+            return 0
+    last = {f: -1 for f in exported}
+    done: set = set()
+    t0 = time.time()
+    while True:
+        for f, p in exported.items():
+            n = size(p)
+            if n > 0 and n == last[f]:
+                done.add(f)
+            last[f] = n
+        if len(done) == len(exported) or time.time() - t0 >= timeout:
+            break
+        adsk.doEvents()
+        time.sleep(1)
+    return {f: p for f, p in exported.items() if f in done}
 
 
 def cleanup_tmpdir(tmpdir: str) -> None:

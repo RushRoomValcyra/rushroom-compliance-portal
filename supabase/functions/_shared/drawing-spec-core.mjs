@@ -1713,8 +1713,8 @@ export function effectiveCover(styleObj, typeBody) {
 // verbatim (drawset.py); the fourth is the portal's own list, since the engine only names what it holds.
 // A new family = its name here and its words below, after the engine has the recipe.
 export const TYPE_RECIPE_KEY = "recipe";
-export const TYPE_RECIPE_CHOICES = Object.freeze(["plinth", "back_panel_removable", "back_panel_fixed", "loose_shelf_top_panel", "fixed_led_shelf", "bottom_panel", "drawer_front", "universal_plinth", "edge_drilled_shelf", "door", "side_panel"]);
-export const TYPE_RECIPE_WORDS = Object.freeze({ plinth: "Plinth", back_panel_removable: "Removable back panel", back_panel_fixed: "Fixed back panel", loose_shelf_top_panel: "Loose shelf / top panel", fixed_led_shelf: "Fixed / LED shelf", bottom_panel: "Bottom panel", drawer_front: "Drawer front", universal_plinth: "Universal plinth", edge_drilled_shelf: "Edge-drilled shelf", door: "Door", side_panel: "Side panel" });
+export const TYPE_RECIPE_CHOICES = Object.freeze(["plinth", "back_panel_removable", "back_panel_fixed", "loose_shelf_top_panel", "fixed_led_shelf", "bottom_panel", "drawer_front", "universal_plinth", "edge_drilled_shelf", "door", "side_panel", "side_panel_shared"]);
+export const TYPE_RECIPE_WORDS = Object.freeze({ plinth: "Plinth", back_panel_removable: "Removable back panel", back_panel_fixed: "Fixed back panel", loose_shelf_top_panel: "Loose shelf / top panel", fixed_led_shelf: "Fixed / LED shelf", bottom_panel: "Bottom panel", drawer_front: "Drawer front", universal_plinth: "Universal plinth", edge_drilled_shelf: "Edge-drilled shelf", door: "Door", side_panel: "Side panel", side_panel_shared: "Shared side panel" });
 export const TYPE_RECIPE_NONE = "None";
 export const TYPE_RECIPE_IN_BASE_ERROR = "recipe: lives in a part type, not the Base";
 export const TYPE_RECIPE_IN_PATCH_ERROR = "recipe: lives in a part type, not a drawing's patch";

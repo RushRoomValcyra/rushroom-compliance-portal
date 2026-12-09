@@ -88,6 +88,16 @@
       status.style.color = bad ? "var(--danger,#c0392b)" : "";
       status.textContent = r.state === "running" ? `Running: ${r.phase || "starting"}` : bad ? `${STATE[r.state]}: ${r.phase || ""}` : "";
       const parts = [];
+      // The fix agent (docs/BOM_FIX_AGENT.md): only what waits for someone.
+      const fx = data.fix; const row = "display:flex;gap:1rem;align-items:baseline;padding:0.4rem 0;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.875rem";
+      if (fx && (fx.review.length || fx.needs_person.length || fx.working.length)) {
+        parts.push(el("h3", { style: "margin:0.5rem 0 0.25rem;font-size:0.9375rem" }, "Fix agent"));
+        parts.push(el("div", {}, [
+          ...fx.working.map((c) => el("div", { style: row }, [el("span", { style: "flex:1" }, c.title), el("span", { style: MUTED }, `${c.status === "judging" ? "Test agent is checking" : "Repairing"}, round ${c.round}`)])),
+          ...fx.review.map((c) => el("div", { style: row }, [el("span", { style: "flex:1;font-weight:600" }, c.title), el("a", { class: "btn btn-sm", href: c.pull_url, target: "_blank", rel: "noopener" }, "Review the fix")])),
+          ...fx.needs_person.map((c) => el("div", { style: row }, [el("span", { style: "flex:1;font-weight:600;color:var(--danger,#c0392b)" }, c.title), el("span", { style: "flex:2" }, longText(`Not repaired: ${c.why || ""}`))])),
+        ]));
+      }
       for (const [sev, title, colour] of SEVERITY) {
         const list = data.gaps.filter((g) => g.severity === sev);
         if (!list.length) continue;

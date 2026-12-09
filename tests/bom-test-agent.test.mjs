@@ -223,3 +223,39 @@ test("a button starts its agent on main, shows it running, and falls back to Git
   const run = agentButton(fix, { ...idle, agents: { fix: { running: true, url: "https://github.com/o/r/actions/runs/2" } } });
   assert.deepEqual([run.kind, run.label, run.href], ["running", "Fix run running", "https://github.com/o/r/actions/runs/2"]);
 });
+
+test("every finding says whose move it is and what closes it", async () => {
+  const { readFileSync } = await import("node:fs");
+  const win = { PortalAPI: {}, fetch: () => {} };
+  new Function("window", "document", readFileSync(new URL("../assets/bom-test-agent.js", import.meta.url), "utf8"))(win, {});
+  const { nextAction } = win.PortalBomTest; const PR = (n) => `https://github.com/o/r/pull/${n}`;
+  const g = (id, track, group = "Replace everywhere") => ({ id, group, track });
+  const done = (n, review = "none", more = {}) => ({ fix: { state: "done", pull_url: PR(n) }, review: { state: review, reasons: [] }, merged: false, deployed: false, ...more });
+  const open = { open: new Set([74, 78, 79]) };
+  assert.deepEqual(nextAction(g("s:1", { fix: { state: "none" } }), open), { who: "Agent", text: "", act: { agent: "fix" } });
+  assert.deepEqual(nextAction(g("s:2", done(79)), open).act, { agent: "review" });
+  // In advise the rejected pull request stays open, and the fix agent skips a case with an open pull request.
+  assert.deepEqual(nextAction(g("s:3", done(74, "rejected")), open), { who: "You", text: "Close #74, then start a fix run", act: { href: PR(74) } });
+  assert.deepEqual(nextAction(g("s:3", done(74, "rejected")), { open: new Set() }).act, { agent: "fix" }, "closed: the fix agent tries again");
+  assert.match(nextAction(g("s:4", done(78, "needs_matte")), open).text, /^Decide on #78$/);
+  assert.match(nextAction(g("s:5", done(78, "approved")), open).text, /^Merge #78$/);
+  assert.equal(nextAction(g("s:6", done(76, "merged", { merged: true })), open).text, "Deploy, then mark as deployed");
+  assert.deepEqual(nextAction(g("s:7", done(76, "merged", { merged: true, deployed: true })), open).act, { agent: "test" }, "only the next test run closes a finding");
+  assert.equal(nextAction(g("s:8", { fix: { state: "working" } }), open), null, "nobody's move while the fix agent works");
+  assert.equal(nextAction(g("s:9", { fix: { state: "failed" } }), open).who, "Developer");
+  assert.equal(nextAction(g("fresh:usable", { fix: { state: "none" } }, "Fresh database"), open).who, "You");
+  // Live data closes in the Gateway: each finding names the tab that repairs it.
+  const data = { fix: { state: "data" } };
+  assert.deepEqual(nextAction(g("data:keys:missing_variant", data, "Live data"), open).act, { tab: "Variants" });
+  for (const id of ["data:keys:missing_or_inactive_mapping", "data:check:variant_drift", "data:check:identical"]) assert.deepEqual(nextAction(g(id, data, "Live data"), open).act, { tab: "VALCYRA Studio BOM Link" }, id);
+  assert.equal(nextAction(g("data:new", data, "Live data"), open).act, null);
+  const app = readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
+  for (const tab of ["VALCYRA Studio BOM Link", "Variants"]) assert.ok(app.includes(`label: "${tab}"`), `Product BOM has the tab ${tab}`);
+});
+
+test("an admin check is read as the gate of the action it stands under", () => {
+  const by = Object.fromEntries(discover(ROOT).actions.map((a) => [a.name, a.gate]));
+  assert.equal(by.getBomTestRun, "rushroom", "a read for all Rushroom staff (docs/BOM_TEST_AGENT.md), not admin");
+  assert.equal(by.listBomTestRuns, "rushroom");
+  assert.ok(Object.values(by).filter((x) => x === "admin").length >= 2, "real admin actions are still found");
+});

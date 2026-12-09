@@ -112,6 +112,28 @@ Actions: read and write), each button starts its agent's workflow on `main` (`st
 refused while one runs. The request names an agent (test, fix, review), never a file or a branch. Without the
 secret, or for someone who is not an admin, the buttons open the workflow on GitHub.
 
+## What closes a finding (v553)
+
+Matte 2026-12-09: "it cannot just stale at some review and then nothing happens. I need to know how to close the findings."
+A finding closes one way only: the next test run on main no longer finds it. Under its track every finding has a line
+**Next: You | Agent | Developer** with the move and its button (`nextAction` in `assets/bom-test-agent.js`):
+
+| where it stands | next |
+|---|---|
+| no fix tried, or its pull request was closed | Agent: Start a fix run |
+| fix waits for a review | Agent: Start a review |
+| rejected, pull request still open (advise leaves it open, and the fix agent skips a case with an open pull request) | You: close it, then start a fix run |
+| yours to decide / approved | You: decide on, or merge, the pull request |
+| merged, not deployed | You: deploy, then Mark as deployed |
+| deployed | Agent: Start a test run |
+| live data | You: the Product BOM tab that repairs the rows (Variants for missing variants; VALCYRA Studio BOM Link for mappings, Match the generic and Merge) |
+| the fix agent gave up, or a recipe stopped | Developer |
+
+A new live-data finding gets its tab in `DATA_NEXT`; without one the line has no button.
+
+The probe "refuses staff who are not admin" read an admin check as the gate of every action below it in a handler, so
+getBomTestRun (a read for all Rushroom staff) was reported. `adminGate` in `discover.mjs` gives the check to the action it stands under.
+
 ## Adding to it
 
 - **A new BOM action, kind, function or trigger** needs nothing: it is found, gets the generic

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  namingLists, buildName, namingFindings, hasNamingFields, releaseStates, handleEnding,
+  namingLists, buildName, namingFindings, hasNamingFields, handleEnding,
 } from "../supabase/functions/_shared/naming-core.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
@@ -115,13 +115,6 @@ test("findings: rename, incomplete, duplicates; retired parts are left out", () 
   assert.deepEqual(f.incomplete.map((r) => r.id), ["n"]);
   assert.equal(f.duplicates.length, 1);
   assert.deepEqual(f.duplicates[0].components.map((c) => c.id).sort(), ["d1", "d2"]);
-});
-
-test("release: a released drawing releases; an undrawn part is released by its first use", () => {
-  const s = releaseStates(["a", "b", "c", "d"],
-    [{ component_id: "a", released: true }, { component_id: "b", released: false }],
-    [{ parent_id: "p", child_id: "b" }, { parent_id: "p", child_id: "c" }]);
-  assert.deepEqual(s, { a: "released", b: "draft", c: "released", d: "draft" });
 });
 
 test("migration 0093 adds the lists to TENANT_TABLES and changes no name", () => {

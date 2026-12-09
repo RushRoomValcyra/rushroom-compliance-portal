@@ -8,16 +8,31 @@
 //                       touched: the BOM check offers Rename when it differs.
 // saveNamingWord      — admin: add a series, a size or a Position/Type word, or retire
 //                       a word. Words are never renamed (0093 triggers).
+// copyAndChange       — a new article from this one with the naming fields changed
+//                       (step 3, 0097): a released article's name never changes.
 //
 // The Item is the part type and is set with setComponentPartType (it writes history).
 // The decisions live in _shared/naming-core.mjs so the tests and the browser share them.
 import { json } from "../../_shared/http.ts";
-import { buildName, genericAssemblies, hasNamingFields, namingLists, releaseStates } from "../../_shared/naming-core.mjs";
+import { db } from "../../_shared/env.ts";
+import { bomRuleError } from "./bom-structure.ts";
+import { buildName, genericAssemblies, hasNamingFields, namingLists } from "../../_shared/naming-core.mjs";
 
-export const NAMING_ACTIONS = new Set(["getNamingLists", "getComponentNaming", "saveComponentNaming", "saveNamingWord"]);
+export const NAMING_ACTIONS = new Set(["getNamingLists", "getComponentNaming", "saveComponentNaming", "saveNamingWord", "copyAndChange"]);
 
 type Tdb = (table: string) => any;
-type Ctx = { role: string; isAdmin: boolean; tdb: Tdb; uid: string | null };
+type Ctx = { role: string; isAdmin: boolean; tdb: Tdb; uid: string | null; organizationId: string };
+
+/**
+ * The released articles among `ids` (all of the organisation's when null). The rule lives
+ * in one place, component_is_released() in migration 0097, and the name lock uses it too.
+ */
+export async function releasedIds(organizationId: string, ids: string[] | null): Promise<Set<string>> {
+  if (ids && !ids.length) return new Set();
+  const { data, error } = await db.rpc("component_released_ids", { p_org: organizationId, p_ids: ids });
+  if (error) throw new Error(error.message);
+  return new Set((data || []).map((r: any) => (typeof r === "string" ? r : r.component_released_ids)));
+}
 
 export const NAMING_FIELDS =
   "name_series_id, name_size_id, name_position_id, name_type_id, module_depth_mm, module_height_mm, name_variant, main_component_id, supplier_description";
@@ -79,7 +94,7 @@ function fieldPatch(raw: any): { patch: Record<string, unknown>; error?: string 
 }
 
 /** One component's built name and the active components that build the same one. */
-async function naming(tdb: Tdb, id: string) {
+async function naming(tdb: Tdb, organizationId: string, id: string) {
   const lists = namingLists(await loadNamingLists(tdb));
   const comps = await readAll(() => tdb("bom_components")
     .select(`id, name, part_number, type, lifecycle_status, attributes, part_type_id, ${NAMING_FIELDS}`).order("id"));
@@ -96,18 +111,8 @@ async function naming(tdb: Tdb, id: string) {
       buildName(o, byId, lists, { generic: generic.has(o.id) }).name?.toLowerCase() === built.name!.toLowerCase())
     .map((o: any) => ({ id: o.id, name: o.name, part_number: o.part_number }));
 
-  const [{ data: links }, { data: uses }, { data: kids }] = await Promise.all([
-    tdb("drawing_components").select("drawing_id").eq("component_id", id).eq("role", "depicts"),
-    tdb("bom_edges").select("parent_id, child_id").eq("child_id", id).is("effective_to", null),
-    tdb("bom_edges").select("child_id").eq("parent_id", id).is("effective_to", null).not("child_id", "is", null),
-  ]);
-  const drawingIds = (links || []).map((l: any) => l.drawing_id);
-  const { data: revs } = drawingIds.length
-    ? await tdb("drawing_revisions").select("drawing_id, released_at").in("drawing_id", drawingIds).not("released_at", "is", null)
-    : { data: [] };
-  const released = new Set((revs || []).map((r: any) => r.drawing_id));
-  const activeUses = (uses || []).filter((e: any) => byId[e.parent_id] && !["inactive", "replaced"].includes(byId[e.parent_id].lifecycle_status));
-  const state = releaseStates([id], drawingIds.map((d: string) => ({ component_id: id, released: released.has(d) })), activeUses)[id];
+  const { data: kids } = await tdb("bom_edges").select("child_id").eq("parent_id", id).is("effective_to", null).not("child_id", "is", null);
+  const state = (await releasedIds(organizationId, [id])).has(id) ? "released" : "draft";
 
   const fields: Record<string, unknown> = { part_type_id: c.part_type_id ?? null };
   for (const k of FIELD_KEYS) fields[k] = c[k] ?? null;
@@ -129,7 +134,7 @@ export async function handleNamingAction(action: string, body: any, ctx: Ctx): P
     if (action === "getComponentNaming") {
       const id = String(body?.component_id ?? "").trim();
       if (!id) return json({ error: "component_id required" }, 400);
-      const out = await naming(ctx.tdb, id);
+      const out = await naming(ctx.tdb, ctx.organizationId, id);
       return out ? json(out) : json({ error: "Part not found" }, 404);
     }
 
@@ -150,10 +155,12 @@ export async function handleNamingAction(action: string, body: any, ctx: Ctx): P
       if ("name_size_id" in patch && !("name_series_id" in patch)) patch.name_series_id = null;
       const { data, error: uErr } = await ctx.tdb("bom_components")
         .update({ ...patch, updated_at: new Date().toISOString(), updated_by: ctx.uid }).eq("id", id).select("id");
-      if (uErr) return json({ error: uErr.message }, 400);
+      if (uErr) return json({ error: bomRuleError(uErr.message) ?? uErr.message }, 400);
       if (!(data || []).length) return json({ error: "Part not found" }, 404);
-      return json({ ok: true, ...(await naming(ctx.tdb, id)) });
+      return json({ ok: true, ...(await naming(ctx.tdb, ctx.organizationId, id)) });
     }
+
+    if (action === "copyAndChange") return await copyAndChange(body, ctx);
 
     // saveNamingWord (admin)
     if (!ctx.isAdmin) return json({ error: "Only an admin changes the naming lists" }, 403);
@@ -199,4 +206,50 @@ export async function handleNamingAction(action: string, body: any, ctx: Ctx): P
   } catch (e: any) {
     return json({ error: String(e?.message || e) }, 400);
   }
+}
+
+/**
+ * Copy and change (0097): a new article with the changed naming fields, the same contents
+ * and a name built from the fields. The old article is not touched; Replace everywhere
+ * moves holders and keys afterwards, with its own preview.
+ */
+async function copyAndChange(body: any, ctx: Ctx): Promise<Response> {
+  const id = String(body?.component_id ?? "").trim();
+  if (!id) return json({ error: "component_id required" }, 400);
+  const { patch, error } = fieldPatch(body?.fields);
+  if (error) return json({ error }, 400);
+  if (body?.fields && "part_type_id" in body.fields) patch.part_type_id = body.fields.part_type_id ? String(body.fields.part_type_id) : null;
+  if ("name_size_id" in patch && !("name_series_id" in patch)) patch.name_series_id = null;
+
+  const lists = namingLists(await loadNamingLists(ctx.tdb));
+  const comps = await readAll(() => ctx.tdb("bom_components")
+    .select(`id, name, part_number, type, lifecycle_status, attributes, part_type_id, ${NAMING_FIELDS}`).order("id"));
+  const byId: Record<string, any> = {};
+  for (const c of comps) byId[c.id] = c;
+  const src = byId[id];
+  if (!src) return json({ error: "Part not found" }, 404);
+  const openLinks = await readAll(() => ctx.tdb("bom_edges").select("parent_id, child_id, child_group_id")
+    .is("effective_to", null).order("id"));
+  const generic = genericAssemblies(openLinks).has(id);
+  if (patch.main_component_id && !openLinks.some((e: any) => e.parent_id === id && e.child_id === patch.main_component_id))
+    return json({ error: "Choose a part this assembly holds" }, 400);
+
+  const draft = { ...src, ...patch, id: "__copy__" };
+  const built = buildName(draft, { ...byId, __copy__: draft }, lists, { generic });
+  if (!built.name) return json({ error: `The new name is missing ${built.missing.map((m: string) => m.replace(/_/g, " ")).join(", ")}` }, 400);
+  if (built.name.toLowerCase() === String(src.name).toLowerCase())
+    return json({ error: "Change a naming field: the new article would get the same name" }, 400);
+  // The source may build the same name (its name differs from its fields): the copy is
+  // then the right-named article, and Replace everywhere moves holders and keys to it.
+  const genericIds = genericAssemblies(openLinks);
+  const twin = comps.find((o: any) => o.id !== id && !["inactive", "replaced"].includes(o.lifecycle_status) &&
+    (String(o.name).toLowerCase() === built.name!.toLowerCase() || (hasNamingFields(o) &&
+      buildName(o, byId, lists, { generic: genericIds.has(o.id) }).name?.toLowerCase() === built.name!.toLowerCase())));
+  if (twin) return json({ error: `${twin.part_number} ${twin.name} already has that name: use it instead of a copy` }, 400);
+
+  const { data, error: rErr } = await db.rpc("component_copy_and_change", {
+    p_org: ctx.organizationId, p_src: id, p_fields: patch, p_name: built.name, p_user: ctx.uid,
+  });
+  if (rErr) return json({ error: bomRuleError(rErr.message) ?? rErr.message }, 400);
+  return json({ ok: true, copy: data, from: { id, name: src.name, part_number: src.part_number } });
 }

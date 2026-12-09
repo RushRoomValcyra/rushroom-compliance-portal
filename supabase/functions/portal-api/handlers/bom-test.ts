@@ -4,6 +4,7 @@
 // against a THROWAWAY copy, never this database. Here it only:
 //   bomTestSnapshot     reads the BOM rows to copy (read only)
 //   reportBomTestRun    writes what it expected and what happened, while it runs
+//   reportBomFixRun     the fix agent (docs/BOM_FIX_AGENT.md, 0101) says what it is repairing
 // Both take the agent's own key (BOM_TEST_AGENT_KEY), not a person's session and not
 // Order Operations' key, so it can be revoked alone.
 // People (Gateway screen BOM → Test agent):
@@ -12,9 +13,9 @@
 import { json } from "../../_shared/http.ts";
 import { db } from "../../_shared/env.ts";
 import { RUSHROOM_ORG_ID } from "../../_shared/tenant.ts";
-import { KEEP_RUNS, SNAPSHOT_TABLES, pageAnswer, parseReport, runState } from "../../_shared/bom-test-core.mjs";
+import { KEEP_RUNS, SNAPSHOT_TABLES, fixAnswer, pageAnswer, parseFixReport, parseReport, runState } from "../../_shared/bom-test-core.mjs";
 
-export const BOM_TEST_AGENT_ACTIONS = new Set(["bomTestSnapshot", "reportBomTestRun"]);
+export const BOM_TEST_AGENT_ACTIONS = new Set(["bomTestSnapshot", "reportBomTestRun", "reportBomFixRun"]);
 export const BOM_TEST_ACTIONS = new Set(["listBomTestRuns", "getBomTestRun"]);
 
 type Tdb = (table: string) => any;
@@ -55,6 +56,24 @@ export async function handleBomTestAgent(action: string, body: any, req: Request
       const lists = await Promise.all(SNAPSHOT_TABLES.map(allRows));
       return json({ taken_at: new Date().toISOString(), snapshot: Object.fromEntries(SNAPSHOT_TABLES.map((t: string, i: number) => [t, lists[i]])) });
     } catch (ex) { return json({ error: `The copy could not be read: ${(ex as Error).message}` }, 502); }
+  }
+
+  if (action === "reportBomFixRun") {
+    const f = parseFixReport(body);
+    if (f.error) return json({ error: f.error }, 400);
+    const at = new Date().toISOString();
+    const { data: have, error: e0 } = await db.from("bom_fix_runs").select("id, organization_id").eq("id", f.runId).maybeSingle();
+    if (e0) return json({ error: e0.message }, 502);
+    if (have && have.organization_id !== RUSHROOM_ORG_ID) return json({ error: "Not this organisation's run" }, 403);
+    const { error } = have
+      ? await db.from("bom_fix_runs").update({ ...f.row, heartbeat_at: at }).eq("id", f.runId)
+      : await db.from("bom_fix_runs").insert({ id: f.runId, organization_id: RUSHROOM_ORG_ID, started_at: f.started_at || at, heartbeat_at: at, ...f.row });
+    if (error) return json({ error: error.message }, 502);
+    if (!have) {
+      const { data: old } = await db.from("bom_fix_runs").select("id").eq("organization_id", RUSHROOM_ORG_ID).order("started_at", { ascending: false }).range(KEEP_RUNS, KEEP_RUNS + 200);
+      if (old?.length) await db.from("bom_fix_runs").delete().in("id", old.map((r: any) => r.id));
+    }
+    return json({ ok: true, run_id: f.runId });
   }
 
   // reportBomTestRun
@@ -125,5 +144,8 @@ export async function handleBomTest(action: string, body: any, ctx: { role: stri
   const answer = pageAnswer(run, rows, previous);
   // The summary's pass count comes from the agent: the page never loads passed rows.
   answer.summary = { ...answer.summary, pass: Number(run.summary?.pass ?? 0), total: Number(run.summary?.total ?? answer.summary.total) };
+  // The fix agent's latest real run: what it left for a person. Missing before 0101 is live: then nothing.
+  const { data: fixes } = await tdb("bom_fix_runs").select("id, status, phase, started_at, heartbeat_at, commit_sha, run_url, cases").eq("dry", false).order("started_at", { ascending: false }).limit(1);
+  answer.fix = fixAnswer(fixes?.[0] || null);
   return json(answer);
 }

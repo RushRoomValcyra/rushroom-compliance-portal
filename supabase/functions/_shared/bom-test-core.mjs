@@ -123,3 +123,45 @@ export function pageAnswer(run, rows, previousFailKeys = null, now = Date.now())
     fixed: before && run.status === "done" ? [...before].filter((k) => !now_failing.has(k)) : [],
   };
 }
+
+// ---- The fix agent's report (migration 0101, docs/BOM_FIX_AGENT.md) ----------------------------
+export const FIX_CASE_STATUSES = ["waiting", "fixing", "judging", "fixed", "needs_person"];
+const MAX_FIX_CASES = 20; const MAX_LEFT_OUT = 60;
+const pullUrl = (v) => (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(String(v || "")) ? String(v) : null);
+
+/** What reportBomFixRun accepts. { error } or { runId, row }. */
+export function parseFixReport(body) {
+  const b = body && typeof body === "object" ? body : {};
+  if (!UUID.test(String(b.run_id || ""))) return { error: "run_id must be a uuid" };
+  const r = b.run && typeof b.run === "object" ? b.run : {};
+  if (r.status != null && !RUN_STATUSES.includes(r.status)) return { error: "run.status must be running, done or failed" };
+  if (!Array.isArray(b.cases ?? []) || !Array.isArray(b.left ?? [])) return { error: "cases and left must be lists" };
+  if ((b.cases || []).length > MAX_FIX_CASES) return { error: `cases holds at most ${MAX_FIX_CASES}` };
+  const cases = [];
+  for (const c of b.cases || []) {
+    const key = text(c?.key, 300); const title = text(c?.title, 400);
+    if (!key || !title || !FIX_CASE_STATUSES.includes(c.status)) return { error: "every case needs key, title and a known status" };
+    cases.push({ key, title, status: c.status, severity: SEVERITIES.includes(c.severity) ? c.severity : "medium",
+      round: Math.max(0, Math.min(99, Number(c.round) || 0)), gaps: Math.max(0, Math.min(999, Number(c.gaps) || 0)),
+      why: text(c.why, 1000), pull_url: pullUrl(c.pull_url), branch: text(c.branch, 200) });
+  }
+  const left_out = (b.left || []).slice(0, MAX_LEFT_OUT).map((l) => ({ id: text(l?.id, 300), title: text(l?.title, 400), why: text(l?.why, 600) })).filter((l) => l.title);
+  return { runId: String(b.run_id).toLowerCase(), started_at: isTime(r.started_at) ? r.started_at : null, row: {
+    status: r.status || "running", phase: text(r.phase, 300), commit_sha: text(r.commit, 64),
+    run_url: /^https:\/\//.test(String(r.url || "")) ? text(r.url, 500) : null, dry: r.dry === true,
+    finished_at: isTime(r.finished_at) ? r.finished_at : null, cases, left_out } };
+}
+
+/**
+ * What the page shows of the fix agent: only what waits for someone. A pull request to
+ * review, a case it could not repair, and what it is doing right now. A dry run opens
+ * nothing, so it shows nothing to review.
+ */
+export function fixAnswer(run, now = Date.now()) {
+  if (!run) return null;
+  const state = runState(run, now); const cases = Array.isArray(run.cases) ? run.cases : [];
+  return { id: run.id, state, phase: state === "running" ? run.phase : null, started_at: run.started_at, commit: run.commit_sha, run_url: run.run_url,
+    review: cases.filter((c) => c.status === "fixed" && c.pull_url).map((c) => ({ title: c.title, severity: c.severity, pull_url: c.pull_url, round: c.round, gaps: c.gaps })),
+    needs_person: cases.filter((c) => c.status === "needs_person").map((c) => ({ title: c.title, severity: c.severity, why: c.why, round: c.round })),
+    working: state === "running" ? cases.filter((c) => c.status === "fixing" || c.status === "judging").map((c) => ({ title: c.title, status: c.status, round: c.round })) : [] };
+}

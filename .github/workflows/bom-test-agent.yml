@@ -17,12 +17,14 @@ on:
       - "supabase/migrations/**"
       - "supabase/functions/**"
       - "tools/bom-test-agent/**"
+      - ".github/workflows/bom-test-agent.yml"
   push:
     branches: [main]
     paths:
       - "supabase/migrations/**"
       - "supabase/functions/**"
       - "tools/bom-test-agent/**"
+      - ".github/workflows/bom-test-agent.yml"
 
 concurrency:
   group: bom-test-agent-${{ github.ref }}
@@ -58,17 +60,26 @@ jobs:
         if: steps.key.outputs.run == 'yes'
         with:
           deno-version: v2.x
+      - name: Postgres
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          BIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)
+          if [ -z "$BIN" ] || [ ! -x "$BIN/initdb" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql
+            BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
+          fi
+          echo "BOM_TEST_PG_BIN=$BIN" >> "$GITHUB_ENV"
+          "$BIN/postgres" --version
       - name: PostgREST
         if: steps.key.outputs.run == 'yes'
         run: |
-          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v13.0.4/postgrest-v13.0.4-linux-static-x64.tar.xz | tar -xJ -C /usr/local/bin
+          curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v13.0.4/postgrest-v13.0.4-linux-static-x86-64.tar.xz | tar -xJ -C /usr/local/bin
           postgrest --version
       - name: Run the agent
         if: steps.key.outputs.run == 'yes'
         env:
           BOM_TEST_REPORT_URL: ${{ env.GATEWAY_URL }}
           BOM_TEST_SNAPSHOT_URL: ${{ env.GATEWAY_URL }}
-          BOM_TEST_PG_BIN: /usr/lib/postgresql/16/bin
         run: node tools/bom-test-agent/run.mjs --out bom-test-out
       - uses: actions/upload-artifact@v4
         if: always() && steps.key.outputs.run == 'yes'

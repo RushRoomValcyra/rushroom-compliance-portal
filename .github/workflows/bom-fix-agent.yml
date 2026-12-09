@@ -1,0 +1,114 @@
+name: BOM fix agent
+
+# docs/BOM_FIX_AGENT.md. After the BOM test agent has run on main, this job takes the
+# gaps that are in the code (never the ones in the live rows), lets Claude Code repair
+# each one in a branch of its own, and lets the TEST AGENT decide whether the repair
+# holds. A repair that holds becomes a DRAFT pull request. Nothing here merges, deploys
+# or writes to the Gateway's BOM data.
+#
+# Off switch: repository variable BOM_FIX_AGENT = off.
+# Needs the secrets ANTHROPIC_API_KEY and BOM_TEST_AGENT_KEY, and the repository setting
+# "Allow GitHub Actions to create and approve pull requests". Without a secret it says so and passes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Only cases whose name matches (empty = the worst three)"
+        required: false
+      dry:
+        description: "Dry: no pull request, the patch is kept as an artifact"
+        type: boolean
+        default: false
+  workflow_run:
+    workflows: ["BOM test agent"]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: bom-fix-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  fix:
+    # Only after a run on main itself (nightly, a push or by hand), never after a pull request's run:
+    # the fix agent's own pull requests must not start it again.
+    if: >-
+      vars.BOM_FIX_AGENT != 'off' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    env:
+      BOM_FIX_AGENT: ${{ vars.BOM_FIX_AGENT }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      BOM_TEST_AGENT_KEY: ${{ secrets.BOM_TEST_AGENT_KEY }}
+      BOM_FIX_BUDGET_USD: ${{ vars.BOM_FIX_BUDGET_USD || '8' }}
+      BOM_FIX_MODEL: ${{ vars.BOM_FIX_MODEL }}
+      GATEWAY_URL: ${{ vars.PORTAL_API_URL || 'https://iwoqujpwhsoywudjtsnj.supabase.co/functions/v1/portal-api' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false   # no token on disk: the fixer must not find one
+      - name: Are the keys set?
+        id: key
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] || [ -z "$BOM_TEST_AGENT_KEY" ]; then
+            echo "The BOM fix agent did not run: it needs the secrets ANTHROPIC_API_KEY and BOM_TEST_AGENT_KEY." >> "$GITHUB_STEP_SUMMARY"
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.key.outputs.run == 'yes'
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        if: steps.key.outputs.run == 'yes'
+        with:
+          deno-version: v2.x
+      - name: Postgres
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          BIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)
+          if [ -z "$BIN" ] || [ ! -x "$BIN/initdb" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql
+            BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
+          fi
+          echo "BOM_TEST_PG_BIN=$BIN" >> "$GITHUB_ENV"
+      - name: PostgREST
+        if: steps.key.outputs.run == 'yes'
+        run: curl -fsSL https://github.com/PostgREST/postgrest/releases/download/v13.0.4/postgrest-v13.0.4-linux-static-x86-64.tar.xz | tar -xJ -C /usr/local/bin
+      - name: Claude Code
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude --version
+      - name: Run the fix agent
+        if: steps.key.outputs.run == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOM_TEST_REPORT_URL: ${{ env.GATEWAY_URL }}
+          BOM_TEST_SNAPSHOT_URL: ${{ env.GATEWAY_URL }}
+          ONLY: ${{ inputs.only }}
+          DRY: ${{ inputs.dry }}
+        run: |
+          ARGS=(--out bom-fix-out)
+          [ -n "$ONLY" ] && ARGS+=(--only "$ONLY")
+          [ "$DRY" = "true" ] && ARGS+=(--dry)
+          node tools/bom-fix-agent/run.mjs "${ARGS[@]}"
+          cat bom-fix-out/fix-report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.key.outputs.run == 'yes'
+        with:
+          name: bom-fix-report
+          path: |
+            bom-fix-out/fix-report.md
+            bom-fix-out/*.patch
+          if-no-files-found: ignore

@@ -161,6 +161,14 @@ Replace everywhere with the twin chosen and *retire* ticked (§3).
 **Not done:** names are not *built* from the contents (a door × handle × fittings matrix that
 generates assemblies, names and keys). That is the next step if names keep drifting.
 
+### More than ten links in one save (2026-12-09, migration 0109)
+
+A replace that took more than ten links, with stocked variants among them, was refused with "a link changed since the
+preview". The function walked the chosen links with a locking cursor, which reads ten rows at a time. Closing a generic's
+link also moves the link in each stocked variant (0099), and the cursor silently skipped those rows in its later reads,
+so the count never matched. `bom_replace_component()` now locks the chosen links once and walks them as a list, generics
+first. Found by the test agent on a part held by 12 links; its replace scenario builds a twelve-link case of its own.
+
 ## 8. Keys that point at a retired part (2026-12-05)
 
 An active key whose target is inactive or replaced still resolves, so new orders get the retired part. The BOM check lists them (`retiredTargets`), with Replace everywhere, which moves the keys. On 2026-12-05 there were two: `wire_basket_m_color_dark_grey` and `wire_basket_set_m_color_dark_grey`, on the inactive "M Wire Basket - Grey".

@@ -220,6 +220,9 @@ Panels onto variant groups (0107-0108, no new table; docs/PLANNER_MAPPINGS.md "P
         and BeautyBox kits have a generic, and resolver v4 answers a Kit that holds a variant group with its kit article for the key's
         values (one pick line; none = missing_variant; never the kit's parts). A variant holds the variants of what its generic holds
         (variant_child_pick; Make variants makes the missing ones, variant_child_materialise)
+Replace with more than ten links (0109, function only; docs/BOM_CONSISTENCY.md §7): bom_replace_component() locks the chosen links once and walks
+        them as a list, generics first. A locking cursor fetched ten rows at a time and skipped the stocked variants' links the 0099 sync had
+        already moved, so a save with more than ten links was refused ("a link changed since the preview")
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks

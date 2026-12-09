@@ -312,6 +312,28 @@ export const SCENARIOS = [
       t.allowKeys((d) => d.added.every((l) => l.includes(neu.part_number)) && d.removed.every((l) => l.includes(old.part_number)) && d.added.length === d.removed.length, "old part swapped for the new one, line for line");
       const anyOld = Object.entries(await (await import("./harness.mjs")).resolveAll(t.cfg)).filter(([, v]) => v.lines.some((l) => l.includes(old.part_number))).map(([k]) => k);
       t.expect("No key resolves to the old part any more", "0 keys", anyOld.length === 0, anyOld.slice(0, 5), { source: "docs/BOM_CONSISTENCY.md §5: the dialog ends with a proof" });
+      // More than ten links in one save, most of them in stocked variants the generic's change
+      // reaches first (0109: the loop used to skip them and the save was refused).
+      t.reset();
+      const pA = await newPart(t, "TEST AGENT many links A"), pB = await newPart(t, "TEST AGENT many links B");
+      const gid = "7e57a9e7-0109-4000-8000-000000000000";
+      const vid = (i) => `7e57a9e7-0109-4000-8000-0000000001${String(i).padStart(2, "0")}`;
+      const combos = t.sql(`select a.key, v.value from variant_attribute_values v join variant_attributes a on a.id=v.attribute_id where v.${ORG(t)} and v.retired_at is null order by a.key, v.value limit 11`);
+      if (combos.length < 11) t.skip("fewer than eleven attribute values to make eleven stocked variants");
+      const vs = Array.from({ length: 11 }, (_, i) => i + 1);
+      t.exec(`insert into bom_components (id, organization_id, part_number, name, type, make_or_buy, unit_of_measure, lifecycle_status) values
+        ('${gid}', '${t.org}', 'RR-TEST-0109G', 'Test Agent Many Links', 'sub_assembly', 'assembled', 'ea', 'active');
+        insert into bom_edges (organization_id, parent_id, child_id, quantity, sort_order, fitting_stage) values ('${t.org}', '${gid}', '${pA.id}', 4, 20, 'site');
+        insert into bom_components (id, organization_id, part_number, name, type, make_or_buy, unit_of_measure, lifecycle_status, variant_of_id, attributes) values
+        ${vs.map((i) => `('${vid(i)}', '${t.org}', 'RR-TEST-0109V${i}', 'Test Agent Many Links - V${i}', 'sub_assembly', 'assembled', 'ea', 'active', '${gid}', '${JSON.stringify({ [combos[i - 1].key]: combos[i - 1].value })}')`).join(", ")};
+        insert into bom_edges (organization_id, parent_id, child_id, quantity, sort_order, fitting_stage) values
+        ${vs.map((i) => `('${t.org}', '${vid(i)}', '${pA.id}', 4, 20, 'site')`).join(", ")}`);
+      const pv2 = await t.must("previewReplaceComponent", { component_id: pA.id, replacement_id: pB.id }, "The preview with twelve links opens");
+      const ids2 = (pv2.rows || []).filter((r) => !r.blocked).map((r) => r.edge_id);
+      const r12 = await t.api("replaceComponentEverywhere", { component_id: pA.id, replacement_id: pB.id, edge_ids: ids2, mapping_ids: [], group_ids: [], renames: [] });
+      const onB = t.one(`select count(*)::int as n from bom_edges where child_id='${pB.id}' and effective_to is null`).n;
+      const onA = t.one(`select count(*)::int as n from bom_edges where child_id='${pA.id}' and effective_to is null`).n;
+      t.expect("Replace everywhere saves more than ten links at once", "200, twelve links on the new part, none on the old", ids2.length === 12 && r12.status === 200 && onB === 12 && onA === 0, `${ids2.length} chosen; ${r12.status} ${JSON.stringify(r12.json).slice(0, 120)}; ${onB} on the new part, ${onA} on the old`, { severity: "critical", fix: "bom_replace_component: lock and order the chosen links once, then walk the list (0109)." });
     },
   },
   {
@@ -456,8 +478,12 @@ export const SCENARIOS = [
       const r = await t.resolve("door", full);
       const variants = t.sql(`select part_number from bom_components where variant_of_id='${base.target_component_id}' and lifecycle_status='active'`).map((x) => x.part_number);
       t.expect(`A base key picks the stocked variant for the colour and handle (${full})`, "one stocked line, a variant of the mapped generic", r.status === "ok" && r.lines.some((l) => variants.some((pn) => l.includes(pn)) && l.includes("(stocked)")), { status: r.status, lines: r.lines }, { severity: "critical" });
+      // The copy may hold an article in every colour, so the gap is made here: the Cashmere
+      // members leave the generic's variant groups, in the throwaway only.
+      t.exec(`delete from component_variant_members m using bom_components c, bom_edges e where c.id=m.component_id and e.parent_id='${base.target_component_id}' and e.effective_to is null and e.child_group_id=m.group_id and c.attributes->>'panel_colour'='cashmere'`);
       const miss = await t.resolve("door", `${base.source_key}_color_cashmere_handle_knob_color_gold`);
       t.expect("A colour with no article blocks the key and says which variant is missing", "missing_variant with the group and the values", miss.status === "missing_variant" && !!miss.raw?.unresolved_requirements?.[0]?.attributes, { status: miss.status, un: miss.raw?.unresolved_requirements?.[0] }, { severity: "critical" });
+      t.reset();
       for (const v of [1, 2, 3]) {
         const o = await t.resolve("door", full, 1, v);
         t.expect(`Contract v${v} still answers`, "ok, or a clear refusal for keys that need v4", o.status === "ok" || /http 4/.test(o.status) || o.status === "missing_variant" || o.status === "missing_or_inactive_mapping", o.status, { severity: "medium" });

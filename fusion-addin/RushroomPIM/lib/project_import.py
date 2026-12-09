@@ -165,8 +165,9 @@ def import_file(df, part_number: str, formats=DEFAULT_FORMATS, release: bool = F
         # Files are named from the hub document name (part number + name), not the
         # root component's embedded name, which Fusion does not always refresh on rename.
         exported, tmpdir = export_formats(root, list(formats), file_stem=df.name)
-        # export_formats waits for Fusion's background writes (the .f3z) and
-        # drops a format whose file never landed; report those, upload the rest.
+        # export_formats finds the archive Fusion wrote (.f3z, or .f3d for a
+        # single part) and drops a format whose file never landed; report
+        # those, upload the rest.
         for fmt in [f for f in formats if f not in exported]:
             res.setdefault("not_written", []).append(fmt)
         # Geometry first: STEP and GLB are what the portal shows; the archive last.

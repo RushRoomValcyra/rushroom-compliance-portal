@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import {
-  parseDoorKey, keyFamilies, keyOutliers, identicalAssemblies, renameCascade, contentsFingerprint,
+  parseDoorKey, keyFamilies, keyOutliers, identicalAssemblies, renameCascade, contentsFingerprint, variantDrift,
 } from "../supabase/functions/_shared/bom-consistency-core.mjs";
 import { validateReplaceRequest } from "../supabase/functions/_shared/replace-part-core.mjs";
 
@@ -110,7 +110,9 @@ test("a rename offers the new name to the assemblies named after the part", () =
 test("Replace everywhere takes keys alone (0081)", () => {
   const plan = { rows: [] };
   assert.deepEqual(validateReplaceRequest(plan, { edge_ids: [], mapping_ids: ["m1"] }).edge_ids, []);
-  assert.match(validateReplaceRequest(plan, { edge_ids: [], mapping_ids: [] }).error, /assembly or planner mapping/);
+  assert.match(validateReplaceRequest(plan, { edge_ids: [], mapping_ids: [] }).error, /assembly, planner mapping or variant group/);
+  // 0098: a variant group alone is enough too.
+  assert.deepEqual(validateReplaceRequest(plan, { edge_ids: [], group_ids: ["g1"] }).edge_ids, []);
   const sql = read("supabase/migrations/0081_replace_keys_only.sql");
   assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?bom_replace_component/);
   assert.match(sql, /array_length\(p_mappings,\s*1\),\s*0\)\s*=\s*0/);
@@ -182,4 +184,59 @@ test("the BOM check returns and shows both", () => {
   const app = readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
   assert.match(app, /Keys that point at a retired part/);
   assert.match(app, /Links with a condition/);
+});
+
+// 0098: a stocked variant must hold what its generic holds, with its own pick per variant group.
+test("a stocked variant that differs from its generic is found, field by field", () => {
+  const components = {
+    gen: { id: "gen", name: "Prepared L Door", lifecycle_status: "active" },
+    v1: { id: "v1", name: "Prepared L Door - Knob Gold", lifecycle_status: "active", variant_of_id: "gen", attributes: { handle_type: "knob", handle_colour: "gold" } },
+    v2: { id: "v2", name: "Prepared L Door - Knob Black", lifecycle_status: "active", variant_of_id: "gen", attributes: { handle_type: "knob", handle_colour: "black" } },
+    plate: { id: "plate", name: "Mounting plate", lifecycle_status: "active" },
+    hinge: { id: "hinge", name: "Hinge", lifecycle_status: "active" },
+    screw: { id: "screw", name: "Screw", lifecycle_status: "active" },
+    gold: { id: "gold", name: "Knob Gold", lifecycle_status: "active", attributes: { handle_type: "knob", handle_colour: "gold" } },
+    black: { id: "black", name: "Knob Black", lifecycle_status: "active", attributes: { handle_type: "knob", handle_colour: "black" } },
+  };
+  const groups = { hg: { id: "hg", name: "Door handle", attributes: ["handle_type", "handle_colour"] } };
+  const members = [{ group_id: "hg", component_id: "gold" }, { group_id: "hg", component_id: "black" }];
+  const links = [
+    { id: "g1", parent_id: "gen", child_id: "plate", quantity: 2, fitting_stage: "site", sort_order: 1 },
+    { id: "g2", parent_id: "gen", child_id: "hinge", quantity: 2, fitting_stage: "hub", sort_order: 2 },
+    { id: "g3", parent_id: "gen", child_id: null, child_group_id: "hg", quantity: 1, fitting_stage: "hub", sort_order: 3 },
+    // v1 matches
+    { id: "a1", parent_id: "v1", child_id: "plate", quantity: 2, fitting_stage: "site", sort_order: 1 },
+    { id: "a2", parent_id: "v1", child_id: "hinge", quantity: 2, fitting_stage: "hub", sort_order: 2 },
+    { id: "a3", parent_id: "v1", child_id: "gold", quantity: 1, fitting_stage: "hub", sort_order: 3 },
+    // v2: plate stage missing, hinge missing, wrong knob, an extra screw
+    { id: "b1", parent_id: "v2", child_id: "plate", quantity: 2, fitting_stage: null, sort_order: 1 },
+    { id: "b3", parent_id: "v2", child_id: "gold", quantity: 1, fitting_stage: "hub", sort_order: 3 },
+    { id: "b4", parent_id: "v2", child_id: "screw", quantity: 4, fitting_stage: null, sort_order: 4 },
+  ];
+  const out = variantDrift(links, components, members, groups);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].variant.id, "v2");
+  assert.equal(out[0].generic.id, "gen");
+  const kinds = out[0].diffs.map((d) => `${d.kind}:${d.part}`).sort();
+  assert.deepEqual(kinds, ["extra:Screw", "missing:Hinge", "part:Knob Black", "stage:Mounting plate"]);
+  // A retired generic or variant is never checked.
+  components.gen.lifecycle_status = "inactive";
+  assert.equal(variantDrift(links, components, members, groups).length, 0);
+});
+
+test("0098: stocked variants follow their generic, and Replace takes the variant groups", () => {
+  const sql = read("supabase/migrations/0098_variants_follow_generic.sql");
+  assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?fn_bom_edge_variant_sync/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?fn_bom_edge_variant_guard/);
+  assert.match(sql, /CREATE OR REPLACE FUNCTION (public\.)?variant_sync_from_generic/);
+  assert.match(sql, /p_groups\s+uuid\[\]/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION variant_sync_from_generic/);
+  const h = read("supabase/functions/portal-api/handlers/bom-consistency.ts");
+  assert.match(h, /"matchVariantToGeneric"/);
+  assert.match(h, /variant_drift: variantDrift\(/);
+  const r = read("supabase/functions/portal-api/handlers/replace-component.ts");
+  assert.match(r, /p_groups: groupIds/);
+  const app = read("assets/app.js");
+  assert.match(app, /"matchVariantToGeneric"/);
+  assert.match(app, /group_ids: \[\.\.\.state\.groups\]/);
 });

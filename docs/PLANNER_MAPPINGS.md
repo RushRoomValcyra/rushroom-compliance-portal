@@ -536,6 +536,35 @@ Answers, status 200:
 - 400 for any other request shape, 401 for a wrong key, 503 when the key is not configured, 409 when two components share the number in different case, 502 when the data cannot be read.
 - The matching rules live in `supabase/functions/_shared/article-lookup-core.mjs` and are tested by `tests/article-lookup.test.mjs`.
 
+## Stocked variants follow their generic
+
+Matte 2026-12-09, after a review of the BOM tree row actions: an edit made on a generic
+never reached its stocked variants, and orders resolve to the stocked variants (they are
+taken off the shelf whole). Migration 0098:
+
+- **One save, generic and variants.** A trigger on `bom_edges` makes every link change on
+  a generic in each active stocked variant (`variant_of_id`), in the same transaction:
+  a new link, quantity, stage, In the box, order, close. A family link on the generic
+  becomes the variant's own member (`variant_pick_member`, the member whose values match
+  the variant's attributes); no member that fits refuses the save. A retired generic, or
+  one with no active variants, is left alone. Migrations bypass it with
+  `SET LOCAL app.variant_sync = 'off'`.
+- **A stocked variant holds parts, never a variant group.** The guard trigger refuses it;
+  the tree does not offer "Pick from a variant group" on a stocked variant's rows.
+- **Drift.** `variantDrift()` (`_shared/bom-consistency-core.mjs`) compares each active
+  stocked variant with its generic: missing, extra, another part, quantity, stage, In the
+  box, no member. The BOM check lists them, and **Match the generic** runs
+  `variant_sync_from_generic()` after the impact preview (orders that hold the variant).
+  Live on 2026-12-09: the 6 door variants have the mounting plate unset where the generic
+  says Site.
+- **Replace everywhere and variant groups.** The preview lists the variant groups the old
+  part is a member of; ticked, the new part takes its place (`bom_replace_component(...,
+  p_groups)`), only when it has the same values on the group's attributes and is not a
+  member already. A stocked variant's row is swapped with its generic's.
+- **Retire and restore (0083)** now reopen family links too.
+- **Impact.** A change on a generic's link names the stocked variants that change with
+  it, and the open orders holding them.
+
 ## Operations → PIM supplier article list (contract v1)
 
 Order Operations' purchase order form offers the articles bought from the supplier chosen on the order, so nobody types article numbers from memory (its `docs/integrations/gateway-article-lookup.md` describes the caller's side). Same endpoint, key and boundary as `lookupArticle`.

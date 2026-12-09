@@ -177,6 +177,13 @@ Released names locked (0097, no new table; docs/BOM_CONSISTENCY.md §10 "Step 4"
         (BOM_RULE); filling an empty field is allowed; migrations bypass with SET LOCAL app.name_lock = 'off'.
         Copy and change = component_copy_and_change(): a new draft article with the changed fields and the same links,
         then Replace everywhere. Renames and the rename cascade skip released assemblies
+Variants follow their generic (0098, no new table; docs/PLANNER_MAPPINGS.md "Stocked variants follow their generic"):
+        a link saved on a generic (add, quantity, stage, order, close) is made in each active stocked variant in the same
+        transaction (trigger on bom_edges; a group link picks the variant's member; bypass SET LOCAL app.variant_sync = 'off');
+        a stocked variant never holds a variant group (trigger refuses). variant_sync_from_generic() = Match the generic (BOM
+        check lists drift, variantDrift in bom-consistency-core.mjs). bom_replace_component() takes p_groups: the new part takes
+        the old one's place in the chosen variant groups (same values on the group's attributes). Retire/restore (0083) keeps
+        family links. Previews name the stocked variants that change, and orders holding them
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -205,6 +212,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=541 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541)
+Frontend cache version: ?v=542 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=542; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

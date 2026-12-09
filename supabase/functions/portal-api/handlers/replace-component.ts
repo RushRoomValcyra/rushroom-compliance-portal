@@ -5,6 +5,8 @@
 //   old part, and the planned unit cost of both. Writes nothing.
 // replaceComponentEverywhere — re-checks the same plan, then hands the chosen
 //   links to bom_replace_component() (migration 0080): one transaction.
+//   Since 0098 it also takes the variant groups the old part is a member of
+//   (group_ids), and a stocked variant follows its generic (variant_of on rows).
 //
 // The decisions live in _shared/replace-part-core.mjs so the tests can run them.
 // Rushroom role only: supplier.html loads the same app.js.
@@ -24,7 +26,7 @@ type Ctx = {
   uid: string | null;
 };
 
-const COMPONENT_COLS = "id, part_number, name, type, make_or_buy, category_id, lifecycle_status";
+const COMPONENT_COLS = "id, part_number, name, type, make_or_buy, category_id, lifecycle_status, attributes, variant_of_id";
 
 async function descendantsOf(tdb: Ctx["tdb"], rootId: string): Promise<Set<string>> {
   const seen = new Set<string>([rootId]);
@@ -81,6 +83,38 @@ async function buildPlan(tdb: Ctx["tdb"], oldId: string, newId: string | null) {
   return { oldPart, newPart, plan, parentIds, oldNames };
 }
 
+/**
+ * 0098: the variant groups the old part is a member of. The new part can take its place
+ * when it is not a member already and has the same values on the group's attributes.
+ */
+async function variantGroupsOf(tdb: Ctx["tdb"], oldPart: any, newPart: any | null) {
+  const { data: mem, error } = await tdb("component_variant_members").select("group_id, variant_value").eq("component_id", oldPart.id);
+  if (error) throw new Error(error.message);
+  const groupIds = [...new Set((mem || []).map((m: any) => m.group_id))];
+  if (!groupIds.length) return [];
+  const { data: gs, error: ge } = await tdb("component_variant_groups").select("id, name, attributes").in("id", groupIds);
+  if (ge) throw new Error(ge.message);
+  const already = new Set<string>();
+  if (newPart) {
+    const { data: nm, error: ne } = await tdb("component_variant_members").select("group_id").eq("component_id", newPart.id).in("group_id", groupIds);
+    if (ne) throw new Error(ne.message);
+    (nm || []).forEach((m: any) => already.add(m.group_id));
+  }
+  const oa = oldPart.attributes || {};
+  const na = newPart?.attributes || {};
+  return (gs || []).map((g: any) => {
+    const keys: string[] = g.attributes || [];
+    let blocked: string | null = null;
+    if (newPart && already.has(g.id)) blocked = `${newPart.name} is already in it`;
+    else if (newPart) {
+      const k = keys.find((key) => String(na[key] ?? "") !== String(oa[key] ?? ""));
+      if (k) blocked = `${newPart.name} has another ${k.replace(/_/g, " ")}`;
+    }
+    const value = (mem || []).find((m: any) => m.group_id === g.id)?.variant_value ?? null;
+    return { id: g.id, name: g.name, value, blocked };
+  }).sort((a: any, b: any) => a.name.localeCompare(b.name));
+}
+
 export async function handleReplaceAction(action: string, body: any, ctx: Ctx): Promise<Response> {
   if (ctx.role !== "rushroom") return json({ error: "Not authorised" }, 403);
   const { tdb } = ctx;
@@ -115,12 +149,22 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
         oldId, newId: newPart?.id ?? null, edges: bom.edges, components: bom.components, parentIds,
       });
 
+      const groups = await variantGroupsOf(tdb, oldPart, newPart);
+      // A stocked variant of a ticked generic follows it (0098), so the dialog names it.
+      const rowsOut = plan.rows.map((r: any) => ({
+        ...r,
+        released: released.has(r.parent_id),
+        variant_of: bom.components[r.parent_id]?.variant_of_id ?? null,
+        cost_delta: newPart ? costDelta(r.quantity, oldCost, newCost) : null,
+      }));
+
       return json({
         part: oldPart,
         old_names: oldNames,
+        groups,
         fallout,
         replacement: newPart,
-        rows: plan.rows.map((r: any) => ({ ...r, released: released.has(r.parent_id), cost_delta: newPart ? costDelta(r.quantity, oldCost, newCost) : null })),
+        rows: rowsOut,
         warnings: plan.warnings,
         replaceable: plan.replaceable,
         planner_mappings: maps || [],
@@ -135,6 +179,12 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
     const lockedName = checked.renames.find((r: any) => released.has(r.id));
     if (lockedName) return json({ error: "A released assembly keeps its name. Untick its rename; Copy and change makes a new article if the name must change." }, 400);
     const mappingIds = Array.isArray(body.mapping_ids) ? [...new Set(body.mapping_ids.map(String))] : [];
+    const groupIds = Array.isArray(body.group_ids) ? [...new Set(body.group_ids.map(String))] : [];
+    if (groupIds.length) {
+      const groups = await variantGroupsOf(tdb, oldPart, newPart);
+      const ok = new Set(groups.filter((g: any) => !g.blocked).map((g: any) => g.id));
+      if (groupIds.some((id) => !ok.has(id))) return json({ error: "A variant group changed since the preview. Open the dialog again." }, 400);
+    }
     const { data, error } = await db.rpc("bom_replace_component", {
       p_org: ctx.organizationId,
       p_old: oldId,
@@ -144,6 +194,7 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       p_renames: checked.renames,
       p_deactivate: body.deactivate_old === true,
       p_user: ctx.uid,
+      p_groups: groupIds,
     });
     if (error) return json({ error: replaceError(error.message) }, 400);
     const row = Array.isArray(data) ? data[0] : data;
@@ -153,6 +204,7 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       replaced: row.replaced,
       mappings_moved: row.mappings_moved,
       renamed: row.renamed,
+      groups_swapped: groupIds.length,
       deactivated: row.deactivated === true,
     });
   } catch (e: any) {

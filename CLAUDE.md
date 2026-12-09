@@ -200,7 +200,7 @@ BOM fix agent (0101, one new table; docs/BOM_FIX_AGENT.md): tools/bom-fix-agent 
         nothing that passed fails, no new unit-test failure. Then a DRAFT pull request (bom-fix/<case>-<sha>); it never merges, deploys or
         touches data, and never edits the test agent, itself, workflows, sign-in or tenancy (guard.mjs, tests/bom-fix-agent.test.mjs).
         bom_fix_runs + reportBomFixRun (the test agent's key); getBomTestRun answers fix {review, needs_person, working}. Off switch:
-        repository variable BOM_FIX_AGENT=off. It starts after the nightly test run and from its button; BOM_FIX_AGENT=auto also after every merge of server code. A new guardrail = a rule in guard.mjs and a test in the same PR
+        repository variable BOM_FIX_AGENT=off. All three agents start ONLY from their buttons (Matte 2026-12-09): no schedule, no start on a push, a pull request or another agent's run. A new guardrail = a rule in guard.mjs and a test in the same PR
 BOM review agent (0103, one new table; docs/BOM_REVIEW_AGENT.md): tools/bom-review-agent judges the fix agent's draft pull requests: merge (server code,
         tests and docs only, small, proven again on main, a second model agrees it enforces a written rule), needs Matte (a migration, a page, a new
         rule, unsure) or reject (closed, reasons into the fix agent's next brief). Two jobs: judge (read-only, runs the pull request's code) and act

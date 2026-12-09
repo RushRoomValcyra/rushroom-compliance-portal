@@ -8,23 +8,10 @@ name: BOM test agent
 # Needs the secret BOM_TEST_AGENT_KEY (the same value as the edge function secret).
 # Without it the job says so and passes.
 
+# Starts ONLY from its button (Matte 2026-12-09: "We will initiate everything manually from the
+# buttons"). No schedule, no start on a push or a pull request.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "30 3 * * *"   # every night, 03:30 UTC
-  pull_request:
-    paths:
-      - "supabase/migrations/**"
-      - "supabase/functions/**"
-      - "tools/bom-test-agent/**"
-      - ".github/workflows/bom-test-agent.yml"
-  push:
-    branches: [main]
-    paths:
-      - "supabase/migrations/**"
-      - "supabase/functions/**"
-      - "tools/bom-test-agent/**"
-      - ".github/workflows/bom-test-agent.yml"
 
 concurrency:
   group: bom-test-agent-${{ github.ref }}

@@ -52,8 +52,8 @@ A gap does not fail the job. The job fails only when the run cannot finish.
 
 ## Where it runs
 
-- **GitHub Actions** (`.github/workflows/bom-test-agent.yml`): every night, on every pull
-  request and push to main that touches the migrations, the functions or the agent, and by hand
+- **GitHub Actions** (`.github/workflows/bom-test-agent.yml`): only by hand since 2026-12-09 (Matte: "We will initiate everything manually from the buttons"; no
+  schedule, no start on a push or a pull request)
   (the page has one button per agent: **Start a test run**, **Start a fix run**, **Start a review**, each opening its workflow). About two minutes.
 - **By hand**: `node tools/bom-test-agent/run.mjs --snapshot rows.json`, with Postgres 15–17,
   `postgrest` and `deno` on the machine (`BOM_TEST_PG_BIN`, `BOM_TEST_POSTGREST`,

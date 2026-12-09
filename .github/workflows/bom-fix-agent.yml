@@ -6,9 +6,8 @@ name: BOM fix agent
 # holds. A repair that holds becomes a DRAFT pull request. Nothing here merges, deploys
 # or writes to the Gateway's BOM data.
 #
-# Starts after the NIGHTLY test run and from its button (Matte 2026-12-09). Repository variable
-# BOM_FIX_AGENT = auto also starts it after every test run on main (a merge of server code);
-# BOM_FIX_AGENT = off is the off switch.
+# Starts ONLY from its button (Matte 2026-12-09: "We will initiate everything manually from the
+# buttons"). Repository variable BOM_FIX_AGENT = off is the off switch.
 # Needs the secrets ANTHROPIC_API_KEY and BOM_TEST_AGENT_KEY, and the repository setting
 # "Allow GitHub Actions to create and approve pull requests". Without a secret it says so and passes.
 
@@ -22,10 +21,6 @@ on:
         description: "Dry: no pull request, the patch is kept as an artifact"
         type: boolean
         default: false
-  workflow_run:
-    workflows: ["BOM test agent"]
-    types: [completed]
-    branches: [main]
 
 concurrency:
   group: bom-fix-agent
@@ -37,15 +32,7 @@ permissions:
 
 jobs:
   fix:
-    # By hand, or after the nightly test run. With BOM_FIX_AGENT = auto also after a push to main or a
-    # test run started by hand. Never after a pull request's run: the fix agent's own pull requests
-    # must not start it again.
-    if: >-
-      vars.BOM_FIX_AGENT != 'off' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        (github.event.workflow_run.event == 'schedule' ||
-         (vars.BOM_FIX_AGENT == 'auto' && github.event.workflow_run.event != 'pull_request'))))
+    if: vars.BOM_FIX_AGENT != 'off'
     runs-on: ubuntu-latest
     timeout-minutes: 170
     env:

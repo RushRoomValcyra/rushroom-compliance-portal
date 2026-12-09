@@ -1,6 +1,6 @@
 name: BOM review agent
 
-# docs/BOM_REVIEW_AGENT.md. After the BOM fix agent has run, this job judges the draft pull
+# docs/BOM_REVIEW_AGENT.md. Started ONLY from its button (Matte 2026-12-09), this job judges the draft pull
 # requests it opened. It did not write them. Per pull request it decides one of:
 #   merge        server code, tests and docs only; proven by the test agent on main as it is now;
 #                small; enforces a rule that is already written down. Merged here, never deployed.
@@ -24,9 +24,6 @@ on:
         description: "Dry: judge and say what it would do; change nothing"
         type: boolean
         default: false
-  workflow_run:
-    workflows: ["BOM fix agent"]
-    types: [completed]
 
 concurrency:
   group: bom-review-agent
@@ -37,9 +34,7 @@ permissions:
 
 jobs:
   judge:
-    if: >-
-      vars.BOM_REVIEW_AGENT != 'off' &&
-      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    if: vars.BOM_REVIEW_AGENT != 'off'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:

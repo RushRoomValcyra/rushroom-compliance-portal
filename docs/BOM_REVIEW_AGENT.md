@@ -13,7 +13,7 @@ judges each one and sorts it three ways. Only "merge" is merged, and only by thi
 
 ## The loop
 
-1. The fix agent's run ends. `.github/workflows/bom-review-agent.yml` starts (or by hand, with a pull request number).
+1. A person presses Start a review (optionally with a pull request number). `.github/workflows/bom-review-agent.yml` starts.
    A pull request opened by Actions starts no workflow of its own, so the review agent runs the unit tests itself.
 2. **Job `judge`** (`tools/bom-review-agent/judge.mjs`), read-only token. Per open `bom-fix/*` pull request, at most 3:
    main with the pull request merged in; the file rules; the unit tests and the test agent on main and on the merge,
@@ -22,8 +22,8 @@ judges each one and sorts it three ways. Only "merge" is merged, and only by thi
 3. **Job `act`** (`tools/bom-review-agent/act.mjs`), main's code only. It checks again that the pull request and main
    have not moved, runs the file rules again on GitHub's own file list, then does what was decided. At most one merge a
    run: the next pull request must be proven against the main that merge made.
-4. A merge starts the test agent on main. With `BOM_FIX_AGENT=auto` that starts the fix agent, which starts the review agent;
-   otherwise the fix agent waits for the nightly run or its button.
+4. Nothing starts by itself after a merge (Matte 2026-12-09): the test agent, the fix agent and the review agent each start
+   from their button.
 
 ## The rules
 

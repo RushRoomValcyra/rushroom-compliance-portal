@@ -102,9 +102,12 @@ test("the runner: the fixer gets no keys, the judge's runs are not posted, pull 
   const wf = read(".github/workflows/bom-fix-agent.yml");
   assert.match(wf, /vars\.BOM_FIX_AGENT != 'off'/); assert.doesNotMatch(wf, /SUPABASE_ACCESS_TOKEN|supabase (db|functions)/);
   assert.match(wf, /persist-credentials: false/, "no token on disk for the fixer to find");
-  assert.match(wf, /workflow_run\.event != 'pull_request'/, "its own pull requests never start it again");
-  assert.match(wf, /workflow_run\.event == 'schedule' \|\|\s+\(vars\.BOM_FIX_AGENT == 'auto' &&/, "a merge starts it only with BOM_FIX_AGENT = auto");
-  assert.doesNotMatch(wf, /pull_request:|schedule:/);
+  // Matte 2026-12-09: every agent starts from its button only.
+  for (const name of ["bom-test-agent", "bom-fix-agent", "bom-review-agent"]) {
+    const w = read(`.github/workflows/${name}.yml`);
+    assert.match(w, /\n  workflow_dispatch:/, name);
+    assert.doesNotMatch(w, /\n  (pull_request|push|schedule|workflow_run):/, `${name} starts only by hand`);
+  }
 });
 
 test("the Gateway keeps only a clean fix report, and the page gets only what waits for someone", () => {

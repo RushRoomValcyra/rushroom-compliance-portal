@@ -155,6 +155,7 @@ test("the Gateway keeps only clean decisions, and the page gets only what a pers
   assert.match(h, /markBomReviewDeployed[\s\S]{0,80}isAdmin/, "only an admin says something is deployed");
   assert.match(read("supabase/functions/_shared/tenant.ts"), /"bom_review_decisions"/);
   assert.match(read("assets/bom-test-agent.js"), /Mark as deployed/);
+  for (const f of ["bom-test-agent.yml", "bom-fix-agent.yml", "bom-review-agent.yml"]) assert.ok(read("assets/bom-test-agent.js").includes(f) && read(`.github/workflows/${f}`).includes("workflow_dispatch"), `a button for ${f}`);
 });
 
 test("the fix agent reports states the Gateway accepts, and reads the reviewer's rejections", () => {

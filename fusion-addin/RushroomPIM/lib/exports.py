@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 from typing import Optional
 
 import adsk.core
@@ -302,7 +303,34 @@ def export_formats(component: adsk.fusion.Component, formats: list[str],
             except Exception:
                 pass
 
-    return result, tmpdir
+    # execute() returns True before the file is on disk for at least the Fusion
+    # archive, which is written in the background. Wait for every exported file,
+    # and drop (never upload) one that is still missing or growing.
+    return wait_for_files(result), tmpdir
+
+
+def wait_for_files(exported: dict, timeout: float = 90.0) -> dict:
+    """Keep only the formats whose file exists, is not empty and has stopped
+    growing; give Fusion's background writer up to `timeout` seconds."""
+    def size(p):
+        try:
+            return os.path.getsize(p)
+        except OSError:
+            return 0
+    last = {f: -1 for f in exported}
+    done: set = set()
+    t0 = time.time()
+    while True:
+        for f, p in exported.items():
+            n = size(p)
+            if n > 0 and n == last[f]:
+                done.add(f)
+            last[f] = n
+        if len(done) == len(exported) or time.time() - t0 >= timeout:
+            break
+        adsk.doEvents()
+        time.sleep(1)
+    return {f: p for f, p in exported.items() if f in done}
 
 
 def cleanup_tmpdir(tmpdir: str) -> None:

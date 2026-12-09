@@ -208,6 +208,9 @@ BOM review agent (0103, one new table; docs/BOM_REVIEW_AGENT.md): tools/bom-revi
         (main's code only, checks the files again, at most one merge a run). It never deploys. bom_review_decisions + reportBomReview (the test agent's
         key), markBomReviewDeployed (admin); getBomTestRun answers review {decide, deploy} and a track on every gap (found, fix, review, merged, deployed; gapTracks). Repository variable BOM_REVIEW_AGENT=off | advise (advise reports its verdicts, touches nothing).
         A new rule = rules.mjs and a test in the same PR
+Retire only what nothing live holds (no migration; docs/BOM_CONSISTENCY.md §4; handlers/retire-guard.ts): setComponentStatus and Replace
+        everywhere (retire the old part) refuse while a live assembly holds the part through a link that is not being moved, or while it is the
+        only live article for its values in a variant group an open family link uses. Duplicate keeps bom_components.attributes
 Retire, never delete (0104-0105, no new table; docs/BOM_CONSISTENCY.md §4; Matte 2026-12-09): a part any link holds or held, an active key
         points at or a variant group has is retired, never deleted (deleteComponent + a trigger on bom_components refuse with BOM_RULE; the
         archive is not built); a retired part cannot hold an open link (trigger on bom_edges); a copy (Copy an assembly, Duplicate) starts active

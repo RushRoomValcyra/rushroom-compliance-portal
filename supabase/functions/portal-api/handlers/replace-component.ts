@@ -16,6 +16,7 @@ import { bomRuleError } from "./bom-structure.ts";
 import { costDelta, planReplacement, plannedCost, replaceFallout, validateReplaceRequest } from "../../_shared/replace-part-core.mjs";
 import { loadActiveBom } from "./bom-consistency.ts";
 import { releasedIds } from "./naming.ts";
+import { retireRefusal } from "./retire-guard.ts";
 
 export const REPLACE_ACTIONS = new Set(["previewReplaceComponent", "replaceComponentEverywhere"]);
 
@@ -184,6 +185,10 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       const groups = await variantGroupsOf(tdb, oldPart, newPart);
       const ok = new Set(groups.filter((g: any) => !g.blocked).map((g: any) => g.id));
       if (groupIds.some((id) => !ok.has(id))) return json({ error: "A variant group changed since the preview. Open the dialog again." }, 400);
+    }
+    if (body.deactivate_old === true) {
+      const refusal = await retireRefusal(tdb, oldId, { edgeIds: checked.edge_ids, groupIds });
+      if (refusal) return json({ error: `The old part cannot be retired. ${refusal}` }, 400);
     }
     const { data, error } = await db.rpc("bom_replace_component", {
       p_org: ctx.organizationId,

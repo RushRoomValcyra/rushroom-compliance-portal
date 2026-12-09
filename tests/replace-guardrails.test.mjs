@@ -164,3 +164,15 @@ test("E: names are checked against the parts' attributes and family links", asyn
   assert.deepEqual(n.map((x) => x.id).sort(), ["wrongColour", "wrongGeneric", "wrongSize"],
     "right names pass; a wrong colour, size or generic is still flagged");
 });
+
+test("a part a live assembly holds is not retired: the status action and Replace everywhere ask the same guard", () => {
+  const api = readFileSync(new URL("../supabase/functions/portal-api/index.ts", import.meta.url), "utf8");
+  const rep = readFileSync(new URL("../supabase/functions/portal-api/handlers/replace-component.ts", import.meta.url), "utf8");
+  const status = api.slice(api.indexOf('if (action === "setComponentStatus")'), api.indexOf('if (action === "bumpComponentVersion")'));
+  assert.match(status, /retireRefusal\(tdb, component_id\)/, "setComponentStatus refuses through the guard");
+  assert.ok(status.indexOf("retireRefusal") < status.indexOf(".update(patch)"), "before anything is saved");
+  assert.match(rep, /retireRefusal\(tdb, oldId, \{ edgeIds: checked\.edge_ids, groupIds \}\)/, "Replace passes the links and groups it moves");
+  assert.ok(rep.indexOf("retireRefusal(tdb, oldId") < rep.indexOf('db.rpc("bom_replace_component"'), "before the transaction");
+  assert.match(api, /category_id, attributes"\)/, "a duplicate reads the attributes");
+  assert.match(api, /attributes: src\.attributes \?\? null/, "and keeps them");
+});

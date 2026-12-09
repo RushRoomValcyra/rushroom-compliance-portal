@@ -81,8 +81,13 @@ Their 24 links were closed by hand the same day (kept in history).
   closed, as new rows, and marks the old ones `restored`. A link someone added again by hand
   meanwhile is not doubled. A link that breaks a structure rule or makes a loop stops the
   status change with the rule's message.
-- Links that **hold** a retired part are not touched: an active assembly holding a retired part
-  is a BOM check finding (*Retired parts still in active assemblies*, with Replace everywhere).
+- **A part a live assembly holds is not retired** (Matte's go 2026-12-09, `handlers/retire-guard.ts`): setting a
+  part inactive or replaced is refused while an active assembly holds it through an open link, or while it is
+  the only live article for its values in a variant group that an open family link uses. Replace it everywhere
+  (the links and groups ticked there do not count) or remove it first. So an order never gets a retired part
+  through its holder. Retire a colour (0090) keeps its own rule.
+- Older data can still have an active assembly holding a retired part: that is a BOM check finding (*Retired
+  parts still in active assemblies*, with Replace everywhere). 0083 itself does not touch links that hold the part.
 - The BOM check also lists *retired assemblies that still hold links* (older data), with one
   button that closes them (`closeRetiredLinks`, retired parts only).
 - Replace everywhere refuses a row whose assembly is retired.

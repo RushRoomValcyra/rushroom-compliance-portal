@@ -102,6 +102,14 @@ export function resolvePlannerGraph({ requirements, mappings, components, edges,
         children: [],
       };
       if (v2) node.operations = operationsByComponent.get(componentId) || [];
+      // A retired intermediate assembly must not appear in the pick list.
+      // Migration 0083 closes its outgoing links; this guard stops it from
+      // being added to bom_entries as a childless leaf (depth > 0 only).
+      // At depth 0 lifecycle is intentionally ignored: the mapping is the
+      // publishing decision (docs/BOM_CONSISTENCY.md, end-to-end table).
+      if (depth > 0 && ["inactive", "replaced"].includes(component.lifecycle_status)) {
+        return node;
+      }
       if (v2 && preAssemblyIds.has(componentId)) {
         node.pre_assembly = true;
         node.operations = operationsWithin(componentId);

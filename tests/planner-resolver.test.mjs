@@ -211,3 +211,27 @@ test("every service action checks the key through one helper that accepts the se
   assert.equal((api.match(/operationsServiceRefusal\(req, /g) || []).length, 11, "resolvePlannerBom, lookupArticle, listSupplierArticles, listSupplierRegister, the storefront key actions, the pre-assembly actions, listStandardCosts, listSurgeryTemplates, listBomChanges, listKeyProposals and listFamilyActions use it");
   assert.equal((api.match(/Deno\.env\.get\("OPERATIONS_PIM_RESOLVER_KEY"\)/g) || []).length, 1, "no action reads the key on its own");
 });
+
+// Migration 0083 closes the outgoing links of a retired assembly.  The
+// incoming link (parent → retired child) stays open, so the resolver used to
+// add the retired assembly itself as a leaf.  It must not appear in bom_entries.
+test("a retired intermediate assembly is not added to bom_entries (migration 0083)", () => {
+  const result = resolvePlannerGraph({
+    requirements: [{ source_type: "module", source_key: "hanger_l", quantity: 1 }],
+    mappings: [{ id: "map-1", source_type: "module", source_key: "hanger_l", target_component_id: "parent-asm", quantity_rule: "cart_quantity", fixed_quantity: null, mapping_revision: 1 }],
+    components: [
+      { id: "parent-asm", part_number: "RR-P", name: "Parent assembly", unit_of_measure: "each", type: "sub_assembly" },
+      { id: "retired-asm", part_number: "RR-X", name: "Retired sub", unit_of_measure: "each", lifecycle_status: "inactive", type: "sub_assembly" },
+      { id: "live-part", part_number: "RR-L", name: "Live part", unit_of_measure: "each", type: "part" },
+    ],
+    // 0083 closed retired-asm's outgoing links; parent → retired-asm stays open
+    edges: [
+      { parent_id: "parent-asm", child_id: "retired-asm", quantity: 1 },
+      { parent_id: "parent-asm", child_id: "live-part", quantity: 2 },
+    ],
+    maxDepth: 20, maxExpansions: 5000,
+  });
+  assert.equal(result.status, "resolved");
+  assert.deepEqual(result.bom_entries.map((e) => e.part_number), ["RR-L"], "retired intermediate assembly must not appear in bom_entries");
+  assert.deepEqual(result.unresolved_requirements, []);
+});

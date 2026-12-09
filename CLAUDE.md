@@ -207,6 +207,9 @@ BOM review agent (0103, one new table; docs/BOM_REVIEW_AGENT.md): tools/bom-revi
         (main's code only, checks the files again, at most one merge a run). It never deploys. bom_review_decisions + reportBomReview (the test agent's
         key), markBomReviewDeployed (admin); getBomTestRun answers review {decide, deploy}. Repository variable BOM_REVIEW_AGENT=off | advise.
         A new rule = rules.mjs and a test in the same PR
+Retire, never delete (0104-0105, no new table; docs/BOM_CONSISTENCY.md §4; Matte 2026-12-09): a part any link holds or held, an active key
+        points at or a variant group has is retired, never deleted (deleteComponent + a trigger on bom_components refuse with BOM_RULE; the
+        archive is not built); a retired part cannot hold an open link (trigger on bom_edges); a copy (Copy an assembly, Duplicate) starts active
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks

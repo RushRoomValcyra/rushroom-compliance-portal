@@ -4324,8 +4324,7 @@ async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOver
     oem_number: src.oem_number, description: src.description,
     unit_of_measure: src.unit_of_measure, notes: src.notes,
     make_or_buy: src.make_or_buy, category_id: src.category_id,
-    // A copy has not been reviewed or sourced, whatever the original's state.
-    lifecycle_status: "inactive",
+    lifecycle_status: "active",
     created_by: session?.uid || null,
   }).select("id").maybeSingle();
   if (ce || !comp) return { error: ce?.message ?? "Copy failed" };
@@ -4352,7 +4351,7 @@ async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOver
       component_id: comp.id, changed_at: new Date().toISOString(),
       changed_by: session?.uid || null, change_type: "created",
       part_number, oem_number: src.oem_number, name,
-      description: src.description, type: src.type, lifecycle_status: "inactive",
+      description: src.description, type: src.type, lifecycle_status: "active",
       notes: `Copied from ${src.name} (${src.part_number})`,
     });
   } catch { /* non-fatal */ }
@@ -8920,6 +8919,25 @@ const handleRequest = async (req: Request): Promise<Response> => {
     // A part type's reference cannot go (DRAWING_TEMPLATES §4.7), checked before any write.
     const { data: refTypes } = await tdb("part_types").select("name").eq("reference_component_id", component_id).limit(1);
     if ((refTypes || []).length) return json({ error: `Reference of part type ${refTypes![0].name}` }, 409);
+
+    // Server guard: refuse if any BOM edge holds this part as a child (open or historical),
+    // any active mapping targets it, or it is in a variant group.
+    // Only a part nothing ever used may be deleted; everything else must be retired.
+    const { count: heldEdges } = await tdb("bom_edges")
+      .select("*", { count: "exact", head: true })
+      .eq("child_id", component_id);
+    if (heldEdges && heldEdges > 0)
+      return json({ error: "BOM_RULE: retire it or replace it first; the part and its links stay" }, 409);
+    const { count: activeKeys } = await tdb("planner_mappings")
+      .select("*", { count: "exact", head: true })
+      .eq("target_component_id", component_id).eq("is_active", true);
+    if (activeKeys && activeKeys > 0)
+      return json({ error: "BOM_RULE: an active key points at this part; retire or remap it first" }, 409);
+    const { count: inVariantGroup } = await tdb("component_variant_members")
+      .select("*", { count: "exact", head: true })
+      .eq("component_id", component_id);
+    if (inVariantGroup && inVariantGroup > 0)
+      return json({ error: "BOM_RULE: this part is in a variant group; remove it first" }, 409);
 
     // Null out any product_passport root references (nullable FK)
     await tdb("product_passports").update({ root_component_id: null }).eq("root_component_id", component_id);

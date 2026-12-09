@@ -191,3 +191,35 @@ test("each finding says where its fix stands: found, fix, review, merged, deploy
   assert.equal(states(trackView(t["scn:new:a"], null)), "done todo todo todo todo");
   assert.equal(states(trackView(null, null)), "done todo todo todo todo");
 });
+
+test("a button starts its agent on main, shows it running, and falls back to GitHub without the token", async () => {
+  const { AGENT_WORKFLOWS, agentRunning } = await import("../supabase/functions/_shared/bom-test-core.mjs");
+  const { readFileSync, existsSync } = await import("node:fs");
+  for (const f of Object.values(AGENT_WORKFLOWS)) assert.ok(existsSync(new URL(`../.github/workflows/${f}`, import.meta.url)), f);
+  assert.deepEqual(agentRunning({ workflow_runs: [{ status: "completed", html_url: "https://github.com/o/r/actions/runs/1" }] }), { running: false, url: null, started_at: null });
+  const going = agentRunning({ workflow_runs: [{ status: "completed" }, { status: "in_progress", html_url: "https://github.com/o/r/actions/runs/2", run_started_at: "2026-12-09T17:00:00Z" }] });
+  assert.deepEqual(going, { running: true, url: "https://github.com/o/r/actions/runs/2", started_at: "2026-12-09T17:00:00Z" });
+  assert.equal(agentRunning({ workflow_runs: [{ status: "queued", html_url: "javascript:alert(1)" }] }).url, null);
+  assert.equal(agentRunning(null).running, false);
+
+  const h = readFileSync(new URL("../supabase/functions/portal-api/handlers/bom-test.ts", import.meta.url), "utf8");
+  assert.match(h, /if \(!isAdmin\) return json\(\{ error: "Admins only" \}, 403\);\s+const agent/, "only an admin starts an agent");
+  assert.match(h, /JSON\.stringify\(\{ ref: "main" \}\)/, "always main, never a branch from the request");
+  assert.match(h, /Object\.hasOwn\(AGENT_WORKFLOWS, agent\)/, "an agent by name, never a file from the request");
+  assert.match(h, /if \(now\?\.running\) return json\(\{ error: "It is already running"/);
+  assert.ok(!/BOM_AGENT_GITHUB_TOKEN[^\n]*json\(/.test(h.replace(/length < 20\)[^\n]*/, "")), "the token is never sent back");
+
+  const win = { PortalAPI: {}, fetch: () => {} };
+  new Function("window", "document", readFileSync(new URL("../assets/bom-test-agent.js", import.meta.url), "utf8"))(win, {});
+  const { agentButton } = win.PortalBomTest; const fix = ["Start a fix run", "bom-fix-agent.yml", false, "fix", "Fix run"];
+  const idle = { configured: true, can_start: true, agents: { fix: { running: false } } };
+  assert.equal(agentButton(fix, null).kind, "link");
+  assert.equal(agentButton(fix, { configured: false }).kind, "link");
+  assert.match(agentButton(fix, { configured: false }).href, /actions\/workflows\/bom-fix-agent\.yml$/);
+  assert.equal(agentButton(fix, { ...idle, can_start: false }).kind, "link", "someone who may not start gets the link");
+  assert.equal(agentButton(fix, idle).kind, "start");
+  assert.equal(agentButton(fix, idle, 1000, 5000).kind, "starting");
+  assert.equal(agentButton(fix, idle, 1000, 1000 + 91000).kind, "start", "a start GitHub never showed is offered again");
+  const run = agentButton(fix, { ...idle, agents: { fix: { running: true, url: "https://github.com/o/r/actions/runs/2" } } });
+  assert.deepEqual([run.kind, run.label, run.href], ["running", "Fix run running", "https://github.com/o/r/actions/runs/2"]);
+});

@@ -12,13 +12,15 @@
 //   listBomTestRuns     the latest runs
 //   getBomTestRun       one run: its gaps, what has no scenario, what got fixed
 //   markBomReviewDeployed  a person says the review agent's merges are deployed (admin)
+//   bomAgentRuns        which of the three agents is running on GitHub (needs BOM_AGENT_GITHUB_TOKEN)
+//   startBomAgent       start one agent's workflow on main (admin; refused while it runs)
 import { json } from "../../_shared/http.ts";
 import { db } from "../../_shared/env.ts";
 import { RUSHROOM_ORG_ID } from "../../_shared/tenant.ts";
-import { KEEP_RUNS, SNAPSHOT_TABLES, fixAnswer, gapTracks, pageAnswer, parseFixReport, parseReport, parseReview, reviewAnswer, runState } from "../../_shared/bom-test-core.mjs";
+import { AGENT_WORKFLOWS, KEEP_RUNS, SNAPSHOT_TABLES, agentRunning, fixAnswer, gapTracks, pageAnswer, parseFixReport, parseReport, parseReview, reviewAnswer, runState } from "../../_shared/bom-test-core.mjs";
 
 export const BOM_TEST_AGENT_ACTIONS = new Set(["bomTestSnapshot", "reportBomTestRun", "reportBomFixRun", "reportBomReview"]);
-export const BOM_TEST_ACTIONS = new Set(["listBomTestRuns", "getBomTestRun", "markBomReviewDeployed"]);
+export const BOM_TEST_ACTIONS = new Set(["listBomTestRuns", "getBomTestRun", "markBomReviewDeployed", "bomAgentRuns", "startBomAgent"]);
 
 type Tdb = (table: string) => any;
 const MIN_KEY_LENGTH = 32;
@@ -123,12 +125,50 @@ export async function handleBomTestAgent(action: string, body: any, req: Request
   return json({ ok: true, run_id: p.runId, kept: p.results!.length });
 }
 
+// The buttons (Matte 2026-12-09). A fine-grained GitHub token with Actions: write on this repository only, set as the
+// secret BOM_AGENT_GITHUB_TOKEN. Without it the page's buttons open the workflow on GitHub, as before.
+const AGENT_REPO = "rushroomvalcyra/rushroom-compliance-portal";
+const AGENT_CACHE_MS = 8000;
+let agentCache: { at: number; agents: Record<string, unknown> } | null = null;
+async function github(path: string, init: RequestInit = {}): Promise<Response> {
+  return await fetch(`https://api.github.com/repos/${AGENT_REPO}${path}`, { ...init, headers: { accept: "application/vnd.github+json", authorization: `Bearer ${Deno.env.get("BOM_AGENT_GITHUB_TOKEN")}`, "x-github-api-version": "2022-11-28", "user-agent": "ec-gateway", ...(init.body ? { "content-type": "application/json" } : {}) } });
+}
+async function agentRuns(fresh = false): Promise<Record<string, any>> {
+  if (!fresh && agentCache && Date.now() - agentCache.at < AGENT_CACHE_MS) return agentCache.agents;
+  const names = Object.keys(AGENT_WORKFLOWS);
+  const lists = await Promise.all(names.map(async (n) => {
+    const r = await github(`/actions/workflows/${(AGENT_WORKFLOWS as Record<string, string>)[n]}/runs?per_page=5`);
+    if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+    return agentRunning(await r.json());
+  }));
+  const agents = Object.fromEntries(names.map((n, i) => [n, lists[i]]));
+  agentCache = { at: Date.now(), agents };
+  return agents;
+}
+async function handleAgentButtons(action: string, body: any, isAdmin: boolean): Promise<Response> {
+  if ((Deno.env.get("BOM_AGENT_GITHUB_TOKEN") ?? "").length < 20) return action === "bomAgentRuns" ? json({ configured: false }) : json({ error: "Starting from the Gateway is not set up" }, 503);
+  try {
+    if (action === "bomAgentRuns") return json({ configured: true, can_start: isAdmin, agents: await agentRuns() });
+    if (!isAdmin) return json({ error: "Admins only" }, 403);
+    const agent = String(body?.agent || "");
+    const file = Object.hasOwn(AGENT_WORKFLOWS, agent) ? (AGENT_WORKFLOWS as Record<string, string>)[agent] : null;
+    if (!file) return json({ error: "Unknown agent" }, 400);
+    const now = (await agentRuns(true))[agent];
+    if (now?.running) return json({ error: "It is already running", url: now.url }, 409);
+    const r = await github(`/actions/workflows/${file}/dispatches`, { method: "POST", body: JSON.stringify({ ref: "main" }) });
+    if (r.status !== 204) return json({ error: `GitHub refused the start (${r.status})` }, 502);
+    agentCache = null;
+    return json({ ok: true, agent });
+  } catch (ex) { return json({ error: `GitHub could not be reached: ${(ex as Error).message}` }, 502); }
+}
+
 const RUN_COLUMNS = "id, status, phase, started_at, heartbeat_at, finished_at, commit_sha, branch, trigger, run_url, data_source, summary";
 
 /** The page's two actions. Rushroom only: the findings name parts and keys. */
 export async function handleBomTest(action: string, body: any, ctx: { role: string; tdb: Tdb; isAdmin?: boolean; label?: string }): Promise<Response> {
   if (ctx.role !== "rushroom") return json({ error: "Rushroom only" }, 403);
   const { tdb } = ctx;
+  if (action === "bomAgentRuns" || action === "startBomAgent") return await handleAgentButtons(action, body, !!ctx.isAdmin);
 
   if (action === "markBomReviewDeployed") {
     if (!ctx.isAdmin) return json({ error: "Admins only" }, 403);

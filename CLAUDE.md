@@ -192,7 +192,8 @@ Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Prop
 BOM test agent (0100, two new tables; docs/BOM_TEST_AGENT.md): tools/bom-test-agent reads every BOM action, change kind,
         database function and trigger from the code, runs them against a THROWAWAY Gateway (never the hosted one) loaded
         with a copy of the live rows, and reports to Product BOM → Test agent while it runs (bom_test_runs, bom_test_results;
-        reportBomTestRun / bomTestSnapshot with BOM_TEST_AGENT_KEY; listBomTestRuns / getBomTestRun). A new BOM action is
+        reportBomTestRun / bomTestSnapshot with BOM_TEST_AGENT_KEY; listBomTestRuns / getBomTestRun). The three buttons start the
+        workflows on main themselves with the secret BOM_AGENT_GITHUB_TOKEN (startBomAgent admin, bomAgentRuns); without it they open GitHub. A new BOM action is
         found by itself; a business rule gets a recipe in tools/bom-test-agent/scenarios.mjs in the same PR; a new BOM
         table goes into SNAPSHOT_TABLES (_shared/bom-test-core.mjs). tests/bom-test-agent.test.mjs
 BOM fix agent (0101, one new table; docs/BOM_FIX_AGENT.md): tools/bom-fix-agent takes the code gaps the test agent found, lets Claude Code
@@ -238,6 +239,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=549 (app.js, viewer.js, styles.css; bom-test-agent.js ?v=551; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
+Frontend cache version: ?v=549 (app.js, viewer.js, styles.css; bom-test-agent.js ?v=552; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

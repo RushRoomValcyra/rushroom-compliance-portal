@@ -12,7 +12,18 @@
   const post = (token, action, body) => window.PortalAPI.post(token, action, body);
   // One button per agent (Matte, 2026-12-09). Each opens the agent's workflow, where "Run workflow" starts it.
   const ACTIONS = "https://github.com/rushroomvalcyra/rushroom-compliance-portal/actions/workflows/";
-  const AGENTS = [["Start a test run", "bom-test-agent.yml", true], ["Start a fix run", "bom-fix-agent.yml"], ["Start a review", "bom-review-agent.yml"]];
+  const AGENTS = [["Start a test run", "bom-test-agent.yml", true, "test", "Test run"], ["Start a fix run", "bom-fix-agent.yml", false, "fix", "Fix run"], ["Start a review", "bom-review-agent.yml", false, "review", "Review"]];
+  // With the server's GitHub token (bomAgentRuns answers configured) a button starts the run itself and shows it running.
+  // Without it, or for someone who may not start, it opens the workflow on GitHub as before.
+  const AGENTS_MS = 20000; const AGENTS_FAST_MS = 4000; const STARTING_MS = 90000;
+  // What one button is: { kind: "link" | "start" | "running" | "starting", label, href }
+  function agentButton([label, file, , name, noun], st, startedAt, now = Date.now()) {
+    const a = st && st.configured && st.agents ? st.agents[name] : null;
+    if (a && a.running) return { kind: "running", label: `${noun} running`, href: a.url || ACTIONS + file };
+    if (st && st.configured && startedAt && now - startedAt < STARTING_MS) return { kind: "starting", label: `${noun} starting`, href: ACTIONS + file };
+    if (st && st.configured && st.can_start) return { kind: "start", label, href: null };
+    return { kind: "link", label, href: ACTIONS + file };
+  }
   // Runs start only by hand (Matte, 2026-12-09), so the list can be older than main. The page asks GitHub (the repository
   // is public, no token) what changed on main since the run's commit and which pull requests are still open.
   const GITHUB = "https://api.github.com/repos/rushroomvalcyra/rushroom-compliance-portal";
@@ -132,6 +143,35 @@
     let data = null; let timer = null; let open = false; let lastRuns = "";
     let gh = null; let ghFor = ""; let ghAt = 0;
 
+    // The three agents' buttons.
+    let agents = null; const startedAt = {}; let agentTimer = null;
+    const agentBar = el("span", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center" });
+    const agentMsg = el("span", { class: "error", style: "font-size:0.8125rem" });
+    function agentEl(agent) {
+      const b = agentButton(agent, agents, startedAt[agent[3]]); const cls = `btn btn-sm${agent[2] && b.kind !== "running" && b.kind !== "starting" ? " btn-primary" : ""}`;
+      if (b.kind === "start") return el("button", { class: cls, type: "button", onclick: () => startAgent(agent) }, b.label);
+      const live = b.kind === "running" || b.kind === "starting";
+      return el("a", { class: cls, href: b.href, target: "_blank", rel: "noopener", style: live ? "color:var(--warning,#b26a00);font-weight:700" : "" }, live ? `● ${b.label}` : b.label);
+    }
+    function drawAgents() { agentBar.replaceChildren(...AGENTS.map(agentEl), agentMsg); }
+    async function startAgent(agent) {
+      agentMsg.textContent = ""; startedAt[agent[3]] = Date.now(); drawAgents();
+      try { await post(token, "startBomAgent", { agent: agent[3] }); }
+      catch (ex) { delete startedAt[agent[3]]; agentMsg.textContent = ex.message; }
+      loadAgents();
+    }
+    async function loadAgents() {
+      clearTimeout(agentTimer);
+      if (!box.isConnected && agents) return;
+      try { agents = await post(token, "bomAgentRuns", {}); } catch { agents = agents || { configured: false }; } // an older server: links, as before
+      for (const [, , , name] of AGENTS) if (agents.agents?.[name]?.running) delete startedAt[name];
+      drawAgents();
+      if (!agents.configured) return; // nothing to follow
+      const busy = AGENTS.some(([, , , name]) => agents.agents?.[name]?.running || (startedAt[name] && Date.now() - startedAt[name] < STARTING_MS));
+      agentTimer = setTimeout(loadAgents, busy ? AGENTS_FAST_MS : AGENTS_MS);
+    }
+    drawAgents();
+
     function render() {
       if (!data || !data.run) {
         status.textContent = "";
@@ -147,7 +187,7 @@
       if (!chosen && r.state !== "running" && gh?.changed) {
         parts.push(el("div", { role: "alert", style: "display:flex;gap:1rem;align-items:center;padding:0.5rem 0.75rem;margin:0 0 0.75rem;border-left:3px solid var(--warning,#b7791f);font-size:0.875rem;font-weight:600" }, [
           el("span", { style: "flex:1" }, "Main has changed since this run"),
-          el("a", { class: "btn btn-sm btn-primary", href: ACTIONS + AGENTS[0][1], target: "_blank", rel: "noopener" }, AGENTS[0][0]),
+          
         ]));
       }
       // The fix agent (docs/BOM_FIX_AGENT.md): only what waits for someone.
@@ -223,13 +263,13 @@
     box.append(
       el("div", { style: "display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;justify-content:space-between" }, [
         el("h1", { class: "var-title", style: "margin:0" }, "Test agent"),
-        el("span", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center" }, [picker, copy, ...AGENTS.map(([label, file, main]) => el("a", { class: `btn btn-sm${main ? " btn-primary" : ""}`, href: ACTIONS + file, target: "_blank", rel: "noopener" }, label))]),
+        el("span", { style: "display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center" }, [picker, copy, agentBar]),
       ]),
       status, body,
     );
-    setTimeout(load, 0);
+    setTimeout(load, 0); setTimeout(loadAgents, 0);
     return box;
   }
 
-  window.PortalBomTest = { view, githubState, stillOpen, trackView };
+  window.PortalBomTest = { view, githubState, stillOpen, trackView, agentButton };
 })();

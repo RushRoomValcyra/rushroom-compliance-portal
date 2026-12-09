@@ -7,20 +7,22 @@
 //                        names carry the old name, with the new name in its place.
 // applyRenames         — renames the chosen assemblies (the update trigger writes
 //                        each one's history row).
+// matchVariantToGeneric — 0099: a stocked variant takes its generic's links again.
 // closeRetiredLinks    — closes the open links of the chosen retired parts (what
 //                        the 0083 trigger does on retiring, for older data).
 //
 // The decisions live in _shared/bom-consistency-core.mjs so the tests can run them.
 // Rushroom role only: supplier.html loads the same app.js.
 import { json } from "../../_shared/http.ts";
+import { db } from "../../_shared/env.ts";
 import { ancestorsOf } from "../../_shared/bom-impact-core.mjs";
 import { plainEdges } from "../../_shared/variant-core.mjs";
 import { genericAssemblies, hasNamingFields, namingFindings, namingLists } from "../../_shared/naming-core.mjs";
 import { loadNamingLists, NAMING_FIELDS, releasedIds } from "./naming.ts";
 import { bomRuleError } from "./bom-structure.ts";
-import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets } from "../../_shared/bom-consistency-core.mjs";
+import { conditionalLinks, identicalAssemblies, keyOutliers, nameMismatches, renameCascade, retiredLinks, retiredTargets, variantDrift } from "../../_shared/bom-consistency-core.mjs";
 
-export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks"]);
+export const CONSISTENCY_ACTIONS = new Set(["checkBomConsistency", "previewRenameCascade", "applyRenames", "closeRetiredLinks", "matchVariantToGeneric"]);
 
 type Tdb = (table: string) => any;
 type Ctx = { role: string; tdb: Tdb; uid: string | null; organizationId: string };
@@ -40,21 +42,24 @@ async function readAll(build: () => any): Promise<any[]> {
 
 /** The whole active BOM of the organisation: every active link, part and storefront key. */
 export async function loadActiveBom(tdb: Tdb) {
-  const [links, comps, mappings, members] = await Promise.all([
+  const [links, comps, mappings, members, groupRows] = await Promise.all([
     readAll(() => tdb("bom_edges")
-      .select("id, parent_id, child_id, child_group_id, quantity, fitting_stage, is_reference, variant_condition")
+      .select("id, parent_id, child_id, child_group_id, quantity, fitting_stage, is_reference, variant_condition, sort_order")
       .is("effective_to", null).order("id")),
-    readAll(() => tdb("bom_components").select(`id, name, part_number, type, lifecycle_status, attributes, part_type_id, ${NAMING_FIELDS}`).order("id")),
+    readAll(() => tdb("bom_components").select(`id, name, part_number, type, lifecycle_status, attributes, part_type_id, variant_of_id, ${NAMING_FIELDS}`).order("id")),
     readAll(() => tdb("planner_mappings").select("id, source_type, source_key, match, target_component_id")
       .eq("is_active", true).order("id")),
     readAll(() => tdb("component_variant_members").select("id, group_id, component_id").order("id")),
+    readAll(() => tdb("component_variant_groups").select("id, name, attributes").order("id")),
   ]);
   // A family link (0085) holds every member of its family: the checks walk it
   // as one link to each member (plainEdges in variant-core).
   const edges = plainEdges(links, members);
   const components: Record<string, any> = {};
   for (const c of comps) components[c.id] = c;
-  return { edges, components, mappings };
+  const groups: Record<string, any> = {};
+  for (const g of groupRows) groups[g.id] = g;
+  return { edges, components, mappings, links, members, groups };
 }
 
 /** Every earlier name of every part, from its history rows. */
@@ -92,7 +97,7 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
   if (ctx.role !== "rushroom") return json({ error: "Not authorised" }, 403);
   try {
     if (action === "checkBomConsistency") {
-      const { edges, components, mappings } = await loadActiveBom(ctx.tdb);
+      const { edges, components, mappings, links, members, groups } = await loadActiveBom(ctx.tdb);
       const keyCounts: Record<string, number> = {};
       for (const m of mappings) keyCounts[m.target_component_id] = (keyCounts[m.target_component_id] || 0) + 1;
       const [past, labels, lists] = await Promise.all([pastNames(ctx.tdb, components), valueLabels(ctx.tdb), loadNamingLists(ctx.tdb)]);
@@ -117,6 +122,8 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
         // §8 and §9
         retired_targets: retiredTargets(mappings, components),
         conditional_links: conditionalLinks(edges, components),
+        // 0099: stocked variants that differ from their generic.
+        variant_drift: variantDrift(links, components, members, groups),
       });
     }
 
@@ -135,6 +142,15 @@ export async function handleConsistencyAction(action: string, body: any, ctx: Ct
       const cands = renameCascade(list, oldName, newName);
       const released = await releasedIds(ctx.organizationId, cands.map((c: any) => c.id));
       return json({ candidates: cands.map((c: any) => ({ ...c, released: released.has(c.id) })) });
+    }
+
+    if (action === "matchVariantToGeneric") {
+      // 0099: one stocked variant takes its generic's links again, with its own picks.
+      const id = body?.component_id ? String(body.component_id) : "";
+      if (!id) return json({ error: "component_id required" }, 400);
+      const { data, error } = await db.rpc("variant_sync_from_generic", { p_org: ctx.organizationId, p_variant: id, p_user: ctx.uid });
+      if (error) return json({ error: bomRuleError(error.message) || error.message }, 400);
+      return json({ ok: true, changed: Number(data) || 0 });
     }
 
     if (action === "closeRetiredLinks") {

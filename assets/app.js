@@ -5121,6 +5121,33 @@
     return wrap;
   }
 
+  // The tree row's less used actions, one button: +sib, +child, Make variable, Move.
+  // items: [{ label, title, onPick }]. Closes on a pick, Escape or a click outside.
+  function openRowMenu(anchor, items) {
+    document.querySelectorAll("[data-row-menu]").forEach((m) => m.remove());
+    const r = anchor.getBoundingClientRect();
+    const menu = el("div", {
+      "data-row-menu": "", role: "menu",
+      style: `position:fixed;z-index:var(--z-viewer);top:${Math.round(r.bottom + 4)}px;left:${Math.round(Math.max(8, r.right - 200))}px;width:200px;`
+        + "background:var(--bg,#fff);border:1px solid var(--border,#e2e8f0);border-radius:8px;padding:0.25rem;box-shadow:0 6px 20px #0002;display:flex;flex-direction:column",
+    });
+    const close = () => { menu.remove(); document.removeEventListener("keydown", onKey, true); document.removeEventListener("mousedown", onOut, true); };
+    const onKey = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); anchor.focus(); } };
+    const onOut = (ev) => { if (!menu.contains(ev.target) && ev.target !== anchor) close(); };
+    for (const it of items) {
+      menu.append(el("button", {
+        class: "btn btn-sm", type: "button", role: "menuitem", title: it.title || "",
+        style: "text-align:left;border:none;background:transparent;font-size:0.8125rem;padding:0.35rem 0.5rem",
+        onclick: (ev) => { ev.stopPropagation(); close(); it.onPick(anchor); },
+      }, it.label));
+    }
+    document.body.append(menu);
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onOut, true);
+    const first = menu.querySelector("button");
+    if (first) first.focus();
+  }
+
   function renderBomTree(rootId, bom, container, detailPanel, token, allComponents, onRefresh, role) {
     const { nodes = [], edges = [] } = bom;
     if (!nodes.length) { container.replaceChildren(el("div", { class: "notice" }, "Empty BOM.")); return; }
@@ -5470,10 +5497,12 @@
                 el("div", { style: `font-family:monospace;font-size:0.6875rem;color:var(--muted,#8b93a1);margin-top:1px;${isFam ? "white-space:normal" : "white-space:nowrap;overflow:hidden;text-overflow:ellipsis"}` }, isFam ? (picks || `picks by ${(n.attributes || []).join(", ")}`) : n.part_number),
               ]),
             ]),
-            el("span", { style: "text-align:center;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, familyMember ? "or" : `×${edgeQty}`),
-            el("span", { style: "text-align:center;font-size:0.75rem;color:var(--muted,#8b93a1)" }, familyMember ? "" : (edgeStage || "—")),
+            familyMember || role !== "rushroom" ? el("span", { style: "text-align:center;font-size:0.8125rem;color:var(--muted,#8b93a1)" }, familyMember ? "or" : `×${edgeQty}`) : qtyCell(),
+            familyMember || role !== "rushroom" ? el("span", { style: "text-align:center;font-size:0.75rem;color:var(--muted,#8b93a1)" }, familyMember ? "" : (edgeStage || "—")) : stageCell(),
             el("div", { style: "display:flex;justify-content:center" }, familyMember ? lifecycleBadge(n.lifecycle_status) : ""),
             isFam && parentNode && role === "rushroom" ? el("div", { "data-row-control": "", style: "display:flex;gap:0.2rem;flex-shrink:0;flex-wrap:nowrap" }, [
+              reorderBtn("up"),
+              reorderBtn("down"),
               el("button", { class: "btn btn-xs", type: "button", title: "Change how the member is picked, or the quantity", style: "font-size:0.6875rem",
                 onclick: (ev) => { ev.stopPropagation(); familyLinkDialog(token, { parent: parentNode, edge: { id: edgeId, child_group_id: n.family_id, slot_sources: slotSources, quantity: edgeQty, fitting_stage: edgeStage }, onSaved: onRefresh }); } }, "Edit"),
               el("button", { class: "btn btn-sm", type: "button", title: "Remove the variant group from this assembly",
@@ -5511,34 +5540,36 @@
 
             canReorder ? reorderBtn("up") : null,
             canReorder ? reorderBtn("down") : null,
-            // PROP-068: beside an In-the-box row, a sibling goes In the box too.
-            isTreeRow ? el("button", { class: "btn btn-xs", type: "button", title: edgeRef ? "Add to the same box" : "Add sibling", style: "font-size:0.6875rem", onclick: () => openAddChildModal(parentNode, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom, reference: edgeRef }) }, "+sib") : null,
-            canAddChild ? el("button", {
-              class: "btn btn-xs", type: "button", title: boughtComplete ? "Add — In the box, or a Prepared assembly" : "Add child", style: "font-size:0.6875rem",
-              onclick: (ev) => boughtComplete
-                ? window.PortalBomRules.openAddMenu({
-                    anchor: ev.currentTarget, node: n, parentNode: isTreeRow ? parentNode : null, token, onChanged: onRefresh,
-                    onAddTo: (target, o) => openAddChildModal(target, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom, reference: !!(o && o.reference) }),
-                  })
-                : openAddChildModal(n, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom }),
-            }, "+child") : null,
-            isTreeRow && !edgeRef && role === "rushroom" ? el("button", {
-              class: "btn btn-xs", type: "button", title: "Pick this from a variant group instead: the member is chosen per order",
-              style: "font-size:0.6875rem",
-              onclick: (ev) => { ev.stopPropagation(); familyLinkDialog(token, { parent: parentNode, edge: { id: edgeId, child: n, quantity: edgeQty, fitting_stage: edgeStage }, onSaved: onRefresh }); },
-            }, "group") : null,
-            isTreeRow ? el("button", {
-              class: "btn btn-sm", type: "button", title: "Move under another row",
-              style: "padding:1px 5px;font-size:0.6875rem",
-              onclick: (ev) => {
-                ev.stopPropagation();
-                // Where each component sits in THIS structure, so Move can wrap a
-                // part in place when you move something onto it.
-                const parentOf = {};
-                (edges || []).forEach((x) => { if (!(x.child_id in parentOf)) parentOf[x.child_id] = x.parent_id; });
-                openMoveModal(n, edgeId, parentNode, token, onRefresh, { positions: allPositions(), rootId, rootName: (nodeMap[rootId] || {}).name, fromPos: posNum, edgeRef, parentOf });
-              },
-            }, "⇄") : null,
+            // The less used actions share one menu (Matte 2026-12-09: the row "looks strange").
+            (() => {
+              const items = [];
+              // PROP-068: beside an In-the-box row, a sibling goes In the box too.
+              if (isTreeRow) items.push({ label: edgeRef ? "Add to the same box" : "Add beside it", title: "Add a part to the same assembly",
+                onPick: () => openAddChildModal(parentNode, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom, reference: edgeRef }) });
+              if (canAddChild) items.push({ label: boughtComplete ? "Add inside it…" : "Add inside it", title: boughtComplete ? "In the box, or a Prepared assembly" : "Add a child part",
+                onPick: (anchor) => boughtComplete
+                  ? window.PortalBomRules.openAddMenu({
+                      anchor, node: n, parentNode: isTreeRow ? parentNode : null, token, onChanged: onRefresh,
+                      onAddTo: (target, o) => openAddChildModal(target, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom, reference: !!(o && o.reference) }),
+                    })
+                  : openAddChildModal(n, allComponents, token, onRefresh, rootId, { linkExistingOnly: isDynamicBom }) });
+              // 0099: a stocked variant holds parts, never a variant group: its generic does.
+              if (isTreeRow && !edgeRef && role === "rushroom" && !parentNode.variant_of_id) items.push({ label: "Pick from a variant group", title: "The member is chosen per order, by colour or handle",
+                onPick: () => familyLinkDialog(token, { parent: parentNode, edge: { id: edgeId, child: n, quantity: edgeQty, fitting_stage: edgeStage }, onSaved: onRefresh }) });
+              if (isTreeRow) items.push({ label: "Move…", title: "Move under another row",
+                onPick: () => {
+                  // Where each component sits in THIS structure, so Move can wrap a
+                  // part in place when you move something onto it.
+                  const parentOf = {};
+                  (edges || []).forEach((x) => { if (!(x.child_id in parentOf)) parentOf[x.child_id] = x.parent_id; });
+                  openMoveModal(n, edgeId, parentNode, token, onRefresh, { positions: allPositions(), rootId, rootName: (nodeMap[rootId] || {}).name, fromPos: posNum, edgeRef, parentOf });
+                } });
+              return items.length ? el("button", {
+                class: "btn btn-xs", type: "button", title: "More", "aria-label": "More actions", "aria-haspopup": "menu",
+                style: "font-size:0.75rem;padding:1px 7px;line-height:1",
+                onclick: (ev) => { ev.stopPropagation(); openRowMenu(ev.currentTarget, items); },
+              }, "⋯") : null;
+            })(),
             el("button", {
               class: "btn btn-sm", type: "button",
               style: "padding:1px 6px;font-size:0.875rem;font-weight:700;color:#e05454;border-color:#e0545440;line-height:1",
@@ -6751,7 +6782,7 @@
     const o = impact.orders || {};
     let ordersBlock;
     if (o.status === "ok") {
-      const touched = core.ordersTouched(o.lines, impact.part.id, ancestors, change);
+      const touched = core.ordersTouched(o.lines, impact.part.id, ancestors, change, (impact.variants || []).map((v) => v.id));
       const orderNumbers = [...new Set(touched.map((l) => l.order_number))];
       const after = change.kind === "inactive"
         ? "Nothing in their BOM changes: an inactive part still resolves."
@@ -6778,9 +6809,16 @@
           : `Open orders: could not be checked (${o.error || "no answer"}).`)];
     }
 
+    // 0099: a change to a generic's own link is made in its stocked variants too.
+    const changed = change.edges instanceof Set ? change.edges : new Set(change.edges || []);
+    const vs = (impact.ancestors || []).filter((a) => a.variant_of && a.depth === 1 && a.via_edge_ids.some((e) => changed.has(e)));
+    const variantsBlock = vs.length
+      ? [el("div", { style: "font-size:0.8125rem;font-weight:600;margin-top:0.6rem" }, `Stocked variants: ${vs.length} change${vs.length === 1 ? "s" : ""} with the generic`),
+        el("div", { style: `font-size:0.75rem;color:${muted}` }, vs.map((v) => v.name).join(", "))]
+      : [];
     return el("div", { style: "margin-top:0.75rem;padding:0.6rem 0.75rem;border:1px solid var(--border,#e2e8f0);border-radius:8px;background:var(--surface-2,transparent)" }, [
       el("div", { style: "font-size:0.875rem;font-weight:700" }, opts.title || "Impact, end to end"),
-      ...keysBlock, ...ordersBlock,
+      ...keysBlock, ...variantsBlock, ...ordersBlock,
     ].filter(Boolean));
   }
 
@@ -7017,7 +7055,7 @@
   function replaceEverywhereModal(comp, token, opts = {}) {
     const box = el("div", {});
     const close = openModal(`Replace “${comp.name}” everywhere`, box);
-    const state = { replacement: opts.replacement || null, preview: null, edges: new Set(), maps: new Set(), renames: {}, deactivate: !!opts.deactivate, impact: null };
+    const state = { replacement: opts.replacement || null, preview: null, edges: new Set(), maps: new Set(), groups: new Set(), renames: {}, deactivate: !!opts.deactivate, impact: null };
     // Keys through every assembly above the part, and open orders (docs/BOM_IMPACT.md).
     loadBomImpact(token, comp.id)
       .then((imp) => { state.impact = imp; })
@@ -7040,9 +7078,11 @@
     function paintGo() {
       const n = state.edges.size;
       const k = state.maps.size;
+      const g = state.groups.size;
       // Keys alone is enough (0081): merging an assembly that nothing holds moves only its keys.
-      go.disabled = !state.replacement || (!n && !k);
-      go.textContent = n ? `Replace in ${n} link${n === 1 ? "" : "s"}` : k ? `Move ${k} key${k === 1 ? "" : "s"}` : "Replace";
+      // A variant group alone too (0099).
+      go.disabled = !state.replacement || (!n && !k && !g);
+      go.textContent = n ? `Replace in ${n} link${n === 1 ? "" : "s"}` : g ? `Replace in ${g} variant group${g === 1 ? "" : "s"}` : k ? `Move ${k} key${k === 1 ? "" : "s"}` : "Replace";
     }
 
     async function load() {
@@ -7059,6 +7099,7 @@
       // Everything that can be swapped starts ticked: "everywhere" is the ask.
       state.edges = new Set(state.replacement ? p.rows.filter((r) => !r.blocked).map((r) => r.edge_id) : []);
       state.maps = new Set(state.replacement ? (p.planner_mappings || []).map((m) => m.id) : []);
+      state.groups = new Set(state.replacement ? (p.groups || []).filter((g) => !g.blocked).map((g) => g.id) : []);
       state.renames = {};
       paint();
     }
@@ -7076,7 +7117,7 @@
       const rep = state.replacement;
       const copyOf = new Map(((p.fallout && p.fallout.becomes_identical) || []).map((b) => [b.parent.id, b.identical_to]));
       pickBtn.textContent = rep ? "Change…" : "Choose the replacement…";
-      if (!p.rows.length && !(rep && (p.planner_mappings || []).length)) {
+      if (!p.rows.length && !(p.groups || []).length && !(rep && (p.planner_mappings || []).length)) {
         setChildren(body, el("p", { class: "muted", style: "margin:0;font-size:0.875rem" },
           (p.planner_mappings || []).length
             ? "This part is not linked in any assembly. Choose the replacement to move its planner mappings."
@@ -7091,12 +7132,15 @@
       });
       tickAll.checked = !!rep && allIds.length > 0 && allIds.every((id) => state.edges.has(id));
 
+      // 0099: a stocked variant follows its generic, so it is swapped with it.
+      const followsGeneric = (r) => !!r.variant_of && p.rows.some((x) => x.parent_id === r.variant_of && state.edges.has(x.edge_id));
       const rowEl = (r) => {
+        const follows = !r.blocked && followsGeneric(r);
         const cb = el("input", {
-          type: "checkbox", disabled: !rep || !!r.blocked,
+          type: "checkbox", disabled: !rep || !!r.blocked || follows,
           onchange: (e) => { e.target.checked ? state.edges.add(r.edge_id) : state.edges.delete(r.edge_id); paint(); },
         });
-        cb.checked = state.edges.has(r.edge_id);
+        cb.checked = state.edges.has(r.edge_id) || (!!rep && follows);
         const tags = [
           `×${r.quantity}`,
           r.fitting_stage ? (r.fitting_stage === "hub" ? "Hub" : r.fitting_stage === "site" ? "Site" : r.fitting_stage) : null,
@@ -7117,6 +7161,7 @@
           ].filter(Boolean)),
         ];
         if (r.blocked) lines.push(el("div", { style: "font-size:0.75rem;color:#e05454;margin:0.15rem 0 0 1.6rem" }, r.blocked));
+        if (rep && follows) lines.push(el("div", { style: "font-size:0.75rem;color:var(--muted,#8b93a1);margin:0.15rem 0 0 1.6rem" }, "Stocked variant: swapped with its generic"));
         // A (docs/BOM_CONSISTENCY.md §5): found by what it holds, not by its name.
         if (!r.blocked && r.name_mentions_part === false) {
           lines.push(el("div", { style: "font-size:0.75rem;color:#b45309;margin:0.15rem 0 0 1.6rem" },
@@ -7174,6 +7219,21 @@
         ]),
         p.rows.length ? el("div", { style: "max-height:40vh;overflow-y:auto;border:1px solid var(--border,#e2e8f0);border-radius:6px" }, p.rows.map(rowEl)) : null,
         costLine,
+        (p.groups || []).length ? el("div", { style: "margin-top:0.6rem" }, [
+          el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Variant groups it is a member of"),
+          ...p.groups.map((g) => {
+            const cb = el("input", { type: "checkbox", disabled: !rep || !!g.blocked, onchange: (e) => { e.target.checked ? state.groups.add(g.id) : state.groups.delete(g.id); paint(); } });
+            cb.checked = state.groups.has(g.id);
+            return el("div", { style: "margin-top:0.2rem;font-size:0.8125rem" }, [
+              el("label", { style: `display:flex;gap:0.4rem;align-items:center;cursor:pointer;${g.blocked ? "opacity:0.75" : ""}` }, [
+                cb, el("span", {}, [el("strong", {}, g.name), g.value ? el("span", { style: "color:var(--muted,#8b93a1);margin-left:0.4rem" }, g.value) : null].filter(Boolean)),
+              ]),
+              g.blocked ? el("div", { style: "font-size:0.75rem;color:#e05454;margin-left:1.6rem" }, g.blocked) : null,
+            ].filter(Boolean));
+          }),
+          rep && (p.groups || []).some((g) => !state.groups.has(g.id)) ? el("div", { style: "font-size:0.75rem;color:#b45309;margin-top:0.2rem" },
+            `⚠ An unticked group keeps “${comp.name}”: every assembly that picks from it still gets the old part.`) : null,
+        ].filter(Boolean)) : null,
         rep && maps.length ? el("div", { style: "margin-top:0.6rem" }, [
           el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Website planner mappings that point at this part"),
           ...maps.map((m) => {
@@ -7209,6 +7269,7 @@
           replacement_id: state.replacement.id,
           edge_ids: [...state.edges],
           mapping_ids: [...state.maps],
+          group_ids: [...state.groups],
           renames: Object.entries(state.renames).map(([id, name]) => ({ id, name })),
           deactivate_old: state.deactivate,
         });
@@ -7247,7 +7308,7 @@
     const closeBtn = el("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => done() }, "Done");
     setChildren(box,
       el("p", { style: "margin:0 0 0.4rem;font-size:0.875rem" },
-        `Replaced in ${result.replaced} link${result.replaced === 1 ? "" : "s"}, ${result.mappings_moved} key${result.mappings_moved === 1 ? "" : "s"} moved, ${result.renamed} renamed${result.deactivated ? `, “${oldPart.name}” set inactive` : ""}.`),
+        `Replaced in ${result.replaced} link${result.replaced === 1 ? "" : "s"}${result.groups_swapped ? ` and ${result.groups_swapped} variant group${result.groups_swapped === 1 ? "" : "s"}` : ""}, ${result.mappings_moved} key${result.mappings_moved === 1 ? "" : "s"} moved, ${result.renamed} renamed${result.deactivated ? `, “${oldPart.name}” set inactive` : ""}.`),
       list,
       copies.length ? el("div", { style: "margin-top:0.6rem" }, [
         el("div", { style: "font-size:0.8125rem;font-weight:600" }, "Now identical to another assembly: merge them"),
@@ -12634,9 +12695,10 @@
       const names = r.name_mismatches || [];
       const retiredKeys = r.retired_targets || [];
       const conditional = r.conditional_links || [];
+      const drift = r.variant_drift || [];
       const naming = r.naming || { renames: [], incomplete: [], duplicates: [] };
       const nameCount = naming.renames.length + naming.incomplete.length + naming.duplicates.length;
-      const total = findings.length + groups.length + inLive.length + holding.length + names.length + retiredKeys.length + conditional.length + nameCount;
+      const total = findings.length + groups.length + inLive.length + holding.length + names.length + retiredKeys.length + conditional.length + nameCount + drift.length;
       const parts = [];
       const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
       parts.push(el("p", { style: `margin:0 0 0.5rem;font-size:0.8125rem;color:${total ? "#b45309" : "#15803d"}` },
@@ -12652,6 +12714,7 @@
               naming.duplicates.length && plural(naming.duplicates.length, "name is", "names are") + " built by two parts",
               retiredKeys.length && plural(retiredKeys.length, "key points", "keys point") + " at a retired part",
               conditional.length && plural(conditional.length, "link has", "links have") + " a condition the resolver ignores",
+              drift.length && plural(drift.length, "stocked variant differs", "stocked variants differ") + " from its generic",
             ].filter(Boolean).join(", ")}.`
           : `${r.checked_keys} keys checked. Every key holds what its key group holds, no two active assemblies are identical, no retired part is in use, and every Prepared assembly's name says what it holds.`));
       const box = (rows) => el("div", { style: "border:1px solid var(--border,#e2e8f0);border-radius:6px" }, rows);
@@ -12693,6 +12756,41 @@
               onclick: () => replaceEverywhereModal(k.target, token, { onDone: async () => { await reload(); await runConsistency(); } }) }, "Replace everywhere…"),
           ]),
           el("div", { class: "muted", style: "font-size:0.75rem" }, "New orders with this key get the retired part. Point the key at the part that replaced it."),
+        ]))));
+      }
+      // 0099: a stocked variant is what orders get, so it must hold what its generic holds.
+      if (drift.length) {
+        parts.push(el("h4", { style: "margin:0.5rem 0 0.25rem;font-size:0.8125rem" }, "Stocked variants that differ from their generic"));
+        const diffText = (d) => {
+          const st = (v) => v === "hub" ? "Hub" : v === "site" ? "Site" : "—";
+          switch (d.kind) {
+            case "missing": return `misses ${d.part}`;
+            case "extra": return `also holds ${d.part}`;
+            case "part": return `holds ${d.from} instead of ${d.to}`;
+            case "quantity": return `${d.part} ×${d.from}, generic ×${d.to}`;
+            case "stage": return `${d.part} fitted ${st(d.from)}, generic ${st(d.to)}`;
+            case "in_the_box": return `${d.part} ${d.from ? "in the box" : "not in the box"}, generic ${d.to ? "in the box" : "not"}`;
+            case "no_member": return `no member of ${d.part} fits its values`;
+            default: return d.kind;
+          }
+        };
+        const match = async (x, btn) => {
+          const ok = await confirmBomChange(token, "rushroom", {
+            title: `Match ${x.variant.name} to its generic`, confirmLabel: "Match the generic",
+            message: `${x.variant.name} gets what ${x.generic.name} holds: ${x.diffs.map(diffText).join("; ")}.`,
+            componentId: x.variant.id, change: { kind: "match_generic" },
+          });
+          if (!ok) return;
+          btn.disabled = true; btn.textContent = "Matching…";
+          try { await API.post(token, "matchVariantToGeneric", { component_id: x.variant.id }); await reload(); await runConsistency(); }
+          catch (ex) { btn.disabled = false; btn.textContent = ex.message; }
+        };
+        parts.push(box(drift.map((x) => el("div", { style: rowStyle }, [
+          el("div", { style: "display:flex;gap:0.5rem;align-items:center" }, [
+            el("span", { style: "flex:1" }, [el("strong", {}, x.variant.name), el("span", { class: "muted" }, ` · generic ${x.generic.name}`)]),
+            x.diffs.some((d) => d.kind === "no_member") ? null : el("button", { class: "btn btn-sm", type: "button", onclick: (e) => match(x, e.currentTarget) }, "Match the generic…"),
+          ].filter(Boolean)),
+          el("div", { style: "font-size:0.75rem;color:#b45309" }, x.diffs.map(diffText).join("; ")),
         ]))));
       }
       // §9: conditions on links. The resolver does not read them.

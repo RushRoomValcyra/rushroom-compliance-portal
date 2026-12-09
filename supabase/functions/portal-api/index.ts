@@ -8436,7 +8436,7 @@ const handleRequest = async (req: Request): Promise<Response> => {
     // Supplier role gets a reduced field set: no internal notes or sourcing strategy.
     const nodeFields = role === "supplier"
       ? "id, part_number, name, type, category_id, unit_of_measure, lifecycle_status, description"
-      : "id, part_number, name, type, make_or_buy, category_id, unit_of_measure, lifecycle_status, notes, description, part_type_id";
+      : "id, part_number, name, type, make_or_buy, category_id, unit_of_measure, lifecycle_status, notes, description, part_type_id, variant_of_id";
     while (queue.length > 0) {
       const batch = queue.splice(0, queue.length);
       const ids = batch.map((n) => n.id).filter((id) => !visited.has(id));

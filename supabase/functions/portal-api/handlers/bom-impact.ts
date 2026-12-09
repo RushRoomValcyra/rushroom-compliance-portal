@@ -124,6 +124,21 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   }
   if (!components[partId]) return null;
 
+  // 0099: a stocked variant follows its generic. A change to a generic, or to a part
+  // inside one, reaches the variants too, and orders hold the variants.
+  const variantsOfPart: any[] = [];
+  for (const part of chunks(ids)) {
+    const { data: vs, error: ve } = await tdb("bom_components").select("id, name, part_number, type, lifecycle_status, variant_of_id")
+      .in("variant_of_id", part).not("lifecycle_status", "in", "(inactive,replaced)");
+    if (ve) throw new Error(ve.message);
+    for (const v of vs || []) {
+      components[v.id] = v;
+      if (v.variant_of_id === partId) { variantsOfPart.push(v); continue; }
+      const a = ancestors.get(v.variant_of_id);
+      if (a && !ancestors.has(v.id)) ancestors.set(v.id, { depth: a.depth, via: new Set(a.via) });
+    }
+  }
+
   const firstLevel = edges.filter((e) => e.child_id === partId);
   // Nearest first, so the order lookup keeps the assemblies that matter most
   // when the chain is longer than one call takes.
@@ -131,17 +146,20 @@ export async function gatherImpact(tdb: Tdb, partId: string) {
   const keys = keysReaching(partId, ancestors, mappings, components);
   const keyIds = new Set(keys.map((k: any) => k.mapping_id));
   const [orders, findings] = await Promise.all([
-    ordersHolding([partId, ...byDepth.map(([id]) => id)], components),
+    ordersHolding([partId, ...variantsOfPart.map((v) => v.id), ...byDepth.map(([id]) => id)], components),
     keys.length
       ? keyFindings(tdb).then((all: any[]) => all.filter((f) => keyIds.has(f.mapping_id))).catch(() => null)
       : Promise.resolve([]),
   ]);
   return {
     part: components[partId],
+    // The stocked variants of the part, which change with it (0099).
+    variants: variantsOfPart.map((v) => ({ id: v.id, name: v.name, part_number: v.part_number ?? null })),
     first_level_edges: firstLevel.map((e) => ({ edge_id: e.id, parent_id: e.parent_id, parent_name: components[e.parent_id]?.name ?? e.parent_id })),
     ancestors: byDepth.map(([id, a]) => ({
       id, name: components[id]?.name ?? id, part_number: components[id]?.part_number ?? null,
       depth: a.depth, via_edge_ids: [...a.via].sort(),
+      variant_of: components[id]?.variant_of_id ?? null,
     })),
     keys,
     // Keys among these that miss what the rest of their family holds (docs/BOM_CONSISTENCY.md).

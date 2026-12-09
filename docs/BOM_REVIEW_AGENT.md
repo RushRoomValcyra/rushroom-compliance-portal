@@ -22,7 +22,8 @@ judges each one and sorts it three ways. Only "merge" is merged, and only by thi
 3. **Job `act`** (`tools/bom-review-agent/act.mjs`), main's code only. It checks again that the pull request and main
    have not moved, runs the file rules again on GitHub's own file list, then does what was decided. At most one merge a
    run: the next pull request must be proven against the main that merge made.
-4. A merge starts the test agent on main, which starts the fix agent, which starts the review agent.
+4. A merge starts the test agent on main. With `BOM_FIX_AGENT=auto` that starts the fix agent, which starts the review agent;
+   otherwise the fix agent waits for the nightly run or its button.
 
 ## The rules
 

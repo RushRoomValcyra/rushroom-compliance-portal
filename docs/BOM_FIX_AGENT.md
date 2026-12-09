@@ -14,7 +14,8 @@ The two agents have one job each, and neither does the other's:
 
 ## The loop
 
-1. The test agent finishes a run on main (nightly, a push, or by hand). `.github/workflows/bom-fix-agent.yml` starts.
+1. The nightly test agent run on main finishes, or a person presses Start a fix run. `.github/workflows/bom-fix-agent.yml` starts.
+   With repository variable `BOM_FIX_AGENT=auto` it also starts after every test run on main (a merge of server code).
 2. `tools/bom-fix-agent/run.mjs` runs the test agent once on the code as it is, on one copy of the live rows that every
    later round also uses. That is the "before".
 3. `pickCases` groups the gaps into cases, one per scenario, worst first. Gaps in the live rows, a run that did not
@@ -47,7 +48,7 @@ in the prompt alone. `tests/bom-fix-agent.test.mjs` holds each one.
 | Accepted only when every gap of the case is closed, nothing that passed fails or disappears, no new gap, no action, change kind, function or trigger is gone, and no unit test fails that passed before | a fix that breaks something else, or "fixes" by removing |
 | The fixer's environment holds only the Anthropic key: no GitHub token (the checkout keeps none on disk), no Gateway key | pushing, merging, or reaching the hosted Gateway |
 | The orchestrator only ever opens a draft pull request. There is no merge, deploy or database command in it | anything reaching production without a person |
-| It starts only after a test agent run on main, never after a pull request's run | the two agents starting each other in a circle |
+| It starts only after the nightly test run or by hand (every run on main with `BOM_FIX_AGENT=auto`), never after a pull request's run | the two agents starting each other in a circle |
 | Repository variable `BOM_FIX_AGENT=off` | everything: the job does not start |
 
 Known limit: the fixer's `Bash` is narrowed to running tests and reading git, but a test file it writes is code that

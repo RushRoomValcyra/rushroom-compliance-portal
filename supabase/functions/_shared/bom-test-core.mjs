@@ -246,3 +246,13 @@ export function gapTracks(gaps, fixRuns, reviews, now = Date.now()) {
   }
   return out;
 }
+
+// ---- Starting an agent from its button (Matte 2026-12-09: "trigger the start by the button directly") ------
+// The three agents and their workflow files. A start names an agent, never a file or a branch: the run is always main's.
+export const AGENT_WORKFLOWS = { test: "bom-test-agent.yml", fix: "bom-fix-agent.yml", review: "bom-review-agent.yml" };
+const GOING = ["queued", "in_progress", "waiting", "requested", "pending"];
+/** From GitHub's list of a workflow's runs: is one going, and where. */
+export function agentRunning(list) {
+  const run = (Array.isArray(list?.workflow_runs) ? list.workflow_runs : []).find((r) => GOING.includes(r?.status));
+  return run ? { running: true, url: /^https:\/\/github\.com\//.test(String(run.html_url || "")) ? run.html_url : null, started_at: run.run_started_at || run.created_at || null } : { running: false, url: null, started_at: null };
+}

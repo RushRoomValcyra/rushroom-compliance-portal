@@ -104,6 +104,14 @@ that case's pull request. The page draws five steps and one line.
 | Review, red | Rejected by the review agent: reason · The fix pull request was closed (GitHub's answer) |
 | Deployed, amber | Merged, not deployed |
 
+## The buttons start the run (v552)
+
+With the secret `BOM_AGENT_GITHUB_TOKEN` set on the functions (a fine-grained GitHub token, this repository only,
+Actions: read and write), each button starts its agent's workflow on `main` (`startBomAgent`, admin) and shows
+"running" with a link to the run (`bomAgentRuns`, asked every 20 s, every 4 s while one runs). A second start is
+refused while one runs. The request names an agent (test, fix, review), never a file or a branch. Without the
+secret, or for someone who is not an admin, the buttons open the workflow on GitHub.
+
 ## Adding to it
 
 - **A new BOM action, kind, function or trigger** needs nothing: it is found, gets the generic

@@ -185,6 +185,20 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       const ok = new Set(groups.filter((g: any) => !g.blocked).map((g: any) => g.id));
       if (groupIds.some((id) => !ok.has(id))) return json({ error: "A variant group changed since the preview. Open the dialog again." }, 400);
     }
+    // 0099/0106: refuse if deactivating a part that is still a member of a variant group
+    // an open family link uses. The DB trigger (0106) enforces the same; this check gives
+    // the user a clear message before the transaction starts.
+    if (body.deactivate_old === true) {
+      const { data: memRows, error: memErr } = await tdb("component_variant_members").select("group_id").eq("component_id", oldId);
+      if (memErr) return json({ error: memErr.message }, 400);
+      const unswapped = (memRows || []).map((m: any) => m.group_id).filter((id: string) => !groupIds.includes(id));
+      if (unswapped.length > 0) {
+        const { data: fl } = await tdb("bom_edges").select("child_group_id").in("child_group_id", unswapped).is("effective_to", null).limit(1);
+        if ((fl || []).length > 0) {
+          return json({ error: "The old part is still a member of a variant group that live family links use. Tick 'Swap group' in Replace everywhere to move it to the replacement first, or uncheck 'Retire old part'." }, 400);
+        }
+      }
+    }
     const { data, error } = await db.rpc("bom_replace_component", {
       p_org: ctx.organizationId,
       p_old: oldId,

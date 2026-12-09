@@ -95,6 +95,20 @@ test("identical active assemblies are grouped, the one with most keys first", ()
     contentsFingerprint([{ child_id: "x", quantity: 1, fitting_stage: "site" }]), false, "fitting stage counts");
 });
 
+test("a generic and its own stocked variant are not identical assemblies", () => {
+  const e = [
+    { parent_id: "g", child_id: "x", quantity: 1 }, { parent_id: "v", child_id: "x", quantity: 1 },
+    { parent_id: "o", child_id: "x", quantity: 1 },
+  ];
+  const comps = {
+    g: { id: "g", name: "Box", lifecycle_status: "active" },
+    v: { id: "v", name: "Box - Snow White", lifecycle_status: "active", variant_of_id: "g" },
+  };
+  assert.equal(identicalAssemblies(e, comps).length, 0, "the generic and its variant alone");
+  const withOther = identicalAssemblies(e, { ...comps, o: { id: "o", name: "Other", lifecycle_status: "active" } });
+  assert.equal(withOther.length, 1, "a third assembly with the same contents is still a copy");
+});
+
 test("a rename offers the new name to the assemblies named after the part", () => {
   const out = renameCascade([
     { id: "p", name: "Prepared S Left-Right Door - White - Gold Knob", depth: 1 },

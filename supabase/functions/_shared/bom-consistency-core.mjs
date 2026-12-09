@@ -162,8 +162,11 @@ export function identicalAssemblies(edges, components, keyCounts = {}) {
     if (!groups.has(fp)) groups.set(fp, []);
     groups.get(fp).push({ id: pid, name: c.name, part_number: c.part_number || null, keys: keyCounts[pid] || 0 });
   }
+  // A generic and its own stocked variants hold the same parts while a variant group has one
+  // member. They are not copies: merging them would take the stocked variant away (Matte 2026-12-09).
+  const base = (id) => components[id]?.variant_of_id || id;
   return [...groups.values()]
-    .filter((g) => g.length > 1)
+    .filter((g) => new Set(g.map((a) => base(a.id))).size > 1)
     .map((g) => ({ assemblies: g.sort((a, b) => b.keys - a.keys || a.name.localeCompare(b.name)) }))
     .sort((a, b) => a.assemblies[0].name.localeCompare(b.assemblies[0].name));
 }

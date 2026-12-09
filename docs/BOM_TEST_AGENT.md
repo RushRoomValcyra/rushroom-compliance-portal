@@ -55,6 +55,10 @@ A gap does not fail the job. The job fails only when the run cannot finish.
 - **GitHub Actions** (`.github/workflows/bom-test-agent.yml`): only by hand since 2026-12-09 (Matte: "We will initiate everything manually from the buttons"; no
   schedule, no start on a push or a pull request)
   (the page has one button per agent: **Start a test run**, **Start a fix run**, **Start a review**, each opening its workflow). About two minutes.
+- **How old the list is**: runs start by hand, so the page asks GitHub what changed on main since the run's commit. When
+  a migration, a function or the agent itself changed, the page says **Main has changed since this run** with the start
+  button beside it. A fix agent or review agent row whose pull request is closed or merged is not shown. A finding is
+  never marked done by hand: it leaves the list in the first run after its fix is on main.
 - **By hand**: `node tools/bom-test-agent/run.mjs --snapshot rows.json`, with Postgres 15–17,
   `postgrest` and `deno` on the machine (`BOM_TEST_PG_BIN`, `BOM_TEST_POSTGREST`,
   `BOM_TEST_DENO` point at them). `--only <regex>` runs some actions or scenarios.

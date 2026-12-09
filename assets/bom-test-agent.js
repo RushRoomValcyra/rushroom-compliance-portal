@@ -13,6 +13,20 @@
   // One button per agent (Matte, 2026-12-09). Each opens the agent's workflow, where "Run workflow" starts it.
   const ACTIONS = "https://github.com/rushroomvalcyra/rushroom-compliance-portal/actions/workflows/";
   const AGENTS = [["Start a test run", "bom-test-agent.yml", true], ["Start a fix run", "bom-fix-agent.yml"], ["Start a review", "bom-review-agent.yml"]];
+  // Runs start only by hand (Matte, 2026-12-09), so the list can be older than main. The page asks GitHub (the repository
+  // is public, no token) what changed on main since the run's commit and which pull requests are still open.
+  const GITHUB = "https://api.github.com/repos/rushroomvalcyra/rushroom-compliance-portal";
+  const TESTED_PATHS = /^(supabase\/migrations\/|supabase\/functions\/|tools\/bom-test-agent\/)/; // what the test agent tests
+  const GITHUB_MS = 5 * 60 * 1000; // ask again at most this often (60 anonymous calls an hour per address)
+  const pullNumber = (url) => Number((String(url || "").match(/\/pull\/(\d+)/) || [])[1] || 0);
+  // { changed: main has tested files the run's commit lacks, open: Set of open pull numbers }; null = GitHub did not answer.
+  async function githubState(commit, fetcher = window.fetch.bind(window)) {
+    const get = async (path) => { const r = await fetcher(GITHUB + path, { headers: { Accept: "application/vnd.github+json" } }); if (!r.ok) throw new Error(String(r.status)); return r.json(); };
+    const [cmp, pulls] = await Promise.all([commit ? get(`/compare/${commit}...main`) : null, get("/pulls?state=open&per_page=100")]);
+    return { changed: !!cmp && (cmp.files || []).some((f) => TESTED_PATHS.test(f.filename)), open: new Set(pulls.map((p) => p.number)) };
+  }
+  // A pull request that is closed or merged no longer waits for anyone. Without GitHub's answer nothing is dropped.
+  const stillOpen = (list, gh) => (gh ? list.filter((c) => { const n = pullNumber(c.pull_url); return !n || gh.open.has(n); }) : list);
   const LIVE_MS = 2000;   // while a run reports
   const IDLE_MS = 20000;  // waiting for the next run
 
@@ -78,6 +92,7 @@
     } }, "Copy gap report");
     let chosen = null; // null = follow the latest run
     let data = null; let timer = null; let open = false; let lastRuns = "";
+    let gh = null; let ghFor = ""; let ghAt = 0;
 
     function render() {
       if (!data || !data.run) {
@@ -90,8 +105,15 @@
       status.style.color = bad ? "var(--danger,#c0392b)" : "";
       status.textContent = r.state === "running" ? `Running: ${r.phase || "starting"}` : bad ? `${STATE[r.state]}: ${r.phase || ""}` : "";
       const parts = [];
+      // Main has moved since the latest run: the list below may hold what is already fixed, and miss what is new.
+      if (!chosen && r.state !== "running" && gh?.changed) {
+        parts.push(el("div", { role: "alert", style: "display:flex;gap:1rem;align-items:center;padding:0.5rem 0.75rem;margin:0 0 0.75rem;border-left:3px solid var(--warning,#b7791f);font-size:0.875rem;font-weight:600" }, [
+          el("span", { style: "flex:1" }, "Main has changed since this run"),
+          el("a", { class: "btn btn-sm btn-primary", href: ACTIONS + AGENTS[0][1], target: "_blank", rel: "noopener" }, AGENTS[0][0]),
+        ]));
+      }
       // The fix agent (docs/BOM_FIX_AGENT.md): only what waits for someone.
-      const fx = data.fix; const row = "display:flex;gap:1rem;align-items:baseline;padding:0.4rem 0;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.875rem";
+      const fx = data.fix && { ...data.fix, review: stillOpen(data.fix.review, gh) }; const row = "display:flex;gap:1rem;align-items:baseline;padding:0.4rem 0;border-bottom:1px solid var(--border,#e2e8f0);font-size:0.875rem";
       if (fx && (fx.review.length || fx.needs_person.length || fx.working.length)) {
         parts.push(el("h3", { style: "margin:0.5rem 0 0.25rem;font-size:0.9375rem" }, "Fix agent"));
         parts.push(el("div", {}, [
@@ -101,7 +123,7 @@
         ]));
       }
       // The review agent (docs/BOM_REVIEW_AGENT.md): a pull request it left to a person, and merges that are not deployed.
-      const rv = data.review;
+      const rv = data.review && { ...data.review, decide: stillOpen(data.review.decide, gh) };
       if (rv && (rv.decide.length || rv.deploy.length)) {
         parts.push(el("h3", { style: "margin:1.25rem 0 0.25rem;font-size:0.9375rem" }, "Review agent"));
         parts.push(el("div", {}, [
@@ -150,6 +172,12 @@
         const [runs, one] = await Promise.all([post(token, "listBomTestRuns", {}), post(token, "getBomTestRun", chosen ? { run_id: chosen } : {})]);
         fillPicker(runs.runs || []);
         data = one; render();
+        const commit = String(one?.run?.commit || "");
+        if (commit !== ghFor || Date.now() - ghAt > GITHUB_MS) {
+          ghFor = commit; ghAt = Date.now();
+          try { gh = await githubState(commit); } catch { gh = null; } // no answer: no banner, nothing dropped
+          render();
+        }
       } catch (ex) { if (!data) body.replaceChildren(el("p", { class: "error" }, ex.message)); }
       timer = setTimeout(load, data?.run?.state === "running" ? LIVE_MS : IDLE_MS);
     }
@@ -165,5 +193,5 @@
     return box;
   }
 
-  window.PortalBomTest = { view };
+  window.PortalBomTest = { view, githubState, stillOpen };
 })();

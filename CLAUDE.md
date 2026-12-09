@@ -171,6 +171,12 @@ Drawers as box + front (0096, no new table; docs/BOM_CONSISTENCY.md §10 "Step 3
         (profile set, bottom and back groups, panhead) and a generic front (front and grip groups); each resolves to a
         stocked variant combined at the hub; Left/Right runner panels go on site; the grip group varies by handle_type,
         handle_colour; an assembly that holds a generic is generic (genericAssemblies); 4 Hettich parts with costs
+Released names locked (0097, no new table; docs/BOM_CONSISTENCY.md §10 "Step 4"): component_is_released() is the ONE
+        release rule (a released drawing; with no drawing, used in a live assembly or by an active key). A trigger
+        refuses a released article's name, filled naming fields, Item (when the name is built) and colour attributes
+        (BOM_RULE); filling an empty field is allowed; migrations bypass with SET LOCAL app.name_lock = 'off'.
+        Copy and change = component_copy_and_change(): a new draft article with the changed fields and the same links,
+        then Replace everywhere. Renames and the rename cascade skip released assemblies
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -199,6 +205,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=540 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=540)
+Frontend cache version: ?v=541 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

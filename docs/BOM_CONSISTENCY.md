@@ -168,7 +168,7 @@ nothing and changes no BOM data.
   a word can be retired. Item = the part's drawing template (`part_types`; `drawn` marks types that make no drawing).
 - **Release state** (computed, not stored): released when a drawing of the part has a released revision; an
   undrawn part is released at first use in an active assembly; else draft. The Name fields dialog warns on a
-  released part. Refusing a name change on a released part is step 3.
+  released part. Refusing a name change on a released part is step 4 (0097), where the rule moved into the database.
 - **The BOM check** lists, for parts whose fields are filled: two parts that build the same name, missing
   fields, and names that differ from their fields (Rename, Rename all). Parts with no fields keep the loose
   check of §7. The part card's Overview shows the built name with Rename and Edit.
@@ -177,7 +177,7 @@ nothing and changes no BOM data.
   lines are not flagged; they show the old name until they are resolved again. Costing and picking unchanged.
 - **Code:** `_shared/naming-core.mjs` (builder, findings, release state; tests/naming.test.mjs), portal-api
   `handlers/naming.ts` (getNamingLists, getComponentNaming, saveComponentNaming, saveNamingWord).
-- **Not done:** refusing changes on released parts (step 3), and Drawing Templates still list every part
+- **Not done:** Drawing Templates still list every part
   type, `drawn` or not.
 
 ### Step 2: the clean sheet (2026-12-09, migration 0095)
@@ -245,6 +245,38 @@ only Snow White exists: they will come in three colours.
 - **Checked:** 0096 on a local copy with the live drawer rows: before, each key took the old COMPLETE set variant;
   after, the articles above, the BOM check lists no name finding, and only the six box and front variants are
   pre-assemblies. tests/drawer-restructure.test.mjs.
+
+### Step 4: released names locked (2026-12-09, migration 0097)
+
+Matte 2026-12-08: a released article's name never changes; changing a naming field makes a new article, and the
+old one stays for stock and open orders. Matte 2026-12-09 ("Build as planned"): an assembly a storefront key maps to
+counts as released.
+
+- **The rule, in one place:** `component_is_released(id)`, a database function. Released when a drawing that
+  depicts the part has a released revision. A part with no such drawing is released when an assembly that is not
+  retired holds it (directly, or through a variant group it is a member of), or an active planner mapping points at
+  it. Screens and handlers read it through `component_released_ids()` (`releasedIds` in handlers/naming.ts); there
+  is no copy of the rule in JavaScript.
+- **The lock:** a trigger on `bom_components` refuses, on a released article, a new name, a changed or emptied
+  naming field, a changed Item when the name is built from fields, and a removed or changed colour attribute
+  (`BOM_RULE: … is released, so its … cannot change. Use Copy and change …`). Filling an empty field and adding an
+  attribute are allowed, so a released article with no fields can still get them. Drafts are free. A migration
+  that must rename turns the lock off for its transaction: `SET LOCAL app.name_lock = 'off'`.
+- **Copy and change:** on a released part, the Name fields dialog's Save becomes Copy and change when a naming field
+  or the Item changed. `copyAndChange` builds the new name (it must be complete, differ from the old, and not be
+  another active article's name), and `component_copy_and_change()` makes a new draft article: new part number,
+  the same type, unit, category, attributes and open links, the changed fields, revision A, history. Drawings,
+  costs, supplier data and variant membership are not copied. Replace everywhere then opens with the copy chosen,
+  so holders and keys move with the usual preview and proof; the old article stays.
+- **Renames:** the BOM check gives a released row Copy and change instead of Rename (Rename all covers the rest);
+  a released assembly whose name misses its contents gets no Rename. The rename cascade and Replace everywhere do
+  not offer to rename a released assembly, and `replaceComponentEverywhere` refuses it.
+- **End to end:** nothing moves on its own. Keys, mappings, the resolver, picking and costing read ids and part
+  numbers. A Copy and change only creates a draft; holders and keys move through Replace everywhere, which shows
+  its impact before Save as before.
+- **Checked:** 0097 on a local copy of the live rows: renaming a released part is refused, the same name and a
+  draft rename pass, filling an empty field passes, changing a filled field or removing an attribute is refused,
+  the bypass works, and a copy of a drawer set carries its 5 links. tests/name-lock.test.mjs.
 
 ## End to end
 

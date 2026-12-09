@@ -176,26 +176,5 @@ export function namingFindings(components, L, genericIds = new Set()) {
   return { renames: renames.sort(byName), incomplete: incomplete.sort(byName), duplicates };
 }
 
-/**
- * Release state (decided 2026-12-08): an article is released when a drawing that depicts it
- * has a released revision; a part no drawing depicts is released at its first use in an
- * active assembly. Everything else is a draft, free to change.
- * @param {string[]} componentIds
- * @param {Array<{component_id:string, released:boolean}>} drawingLinks one row per depicting drawing
- * @param {Array<{parent_id:string, child_id:string}>} activeEdges open links of active parents
- * @returns {Record<string, "released"|"draft">}
- */
-export function releaseStates(componentIds, drawingLinks, activeEdges) {
-  const drawn = new Set();
-  const releasedByDrawing = new Set();
-  for (const d of drawingLinks || []) {
-    drawn.add(d.component_id);
-    if (d.released) releasedByDrawing.add(d.component_id);
-  }
-  const used = new Set((activeEdges || []).map((e) => e.child_id).filter(Boolean));
-  const out = {};
-  for (const id of componentIds || []) {
-    out[id] = releasedByDrawing.has(id) || (!drawn.has(id) && used.has(id)) ? "released" : "draft";
-  }
-  return out;
-}
+// Release state lives in one place: component_is_released() in migration 0097, which the
+// name lock uses too. portal-api asks it through component_released_ids (releasedIds()).

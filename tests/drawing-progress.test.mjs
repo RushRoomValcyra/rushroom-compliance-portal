@@ -175,7 +175,8 @@ test("cache v540 on both shells (api.js 434); the spec core 539, the rules core 
     // 538: a variant group row says where each attribute comes from (the door type follows the handle): app.js changed.
     // 539: the twelfth recipe, side_panel_shared ("Shared side panel"): app.js's comment changed, styles and viewer move with it.
     // 540: assembly names step 2 (Gateway migration 0095, naming-core.mjs ?v=540): the shells move with the name builder.
-    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "540", `${f}: ${a}`);
+    // 541: released names locked (Gateway migration 0097, naming-core.mjs ?v=541): Copy and change on the Name fields.
+    for (const a of ["app.js", "styles.css", "viewer.js"]) assert.equal((html.match(new RegExp(`assets/${a}\\?v=(\\d+)`)) || [])[1], "541", `${f}: ${a}`);
     // 434: Drawing Controls step 9 (DT phase 7): proposeDrawingRule and suggestPartTypes routed to portal-ai.
     assert.equal((html.match(/assets\/api\.js\?v=(\d+)/) || [])[1], "434", `${f}: api.js`);
   }
@@ -222,8 +223,8 @@ test("cache v540 on both shells (api.js 434); the spec core 539, the rules core 
   // 512: Proposed actions for unmapped keys. 513: the fourth and fifth recipes, loose_shelf_top_panel and fixed_led_shelf.
   // 514: new colours wait for the colour variant model (phase 0). 515: the sixth recipe, bottom_panel. 516: colour variants phase 2 (0086).
   // 517: the Variants page, phase A.
-  // 520: the seventh recipe, drawer_front. 522: the part and assembly card simplified. 523: the eighth and ninth recipes, universal_plinth and edge_drilled_shelf. 524: the card opens with one call. 528: Retire a colour. 529: the tenth recipe, door. 530: the Variants pages redesigned. 531: the family grid aligned. 532: OEM numbers count as ready. 533: grid column widths and toolbar. 534: no Choices column. 535: the family page lists what to fix. 536: the eleventh recipe, side_panel. 537: names built from fields. 538: the variant group row says where each attribute comes from. 539: the twelfth recipe, side_panel_shared. 540: assembly names step 2.
-  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=540 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=525; family-actions-core\.mjs \?v=535; drawing-spec-core\.mjs \?v=539, template-rules-core\.mjs \?v=508/);
+  // 520: the seventh recipe, drawer_front. 522: the part and assembly card simplified. 523: the eighth and ninth recipes, universal_plinth and edge_drilled_shelf. 524: the card opens with one call. 528: Retire a colour. 529: the tenth recipe, door. 530: the Variants pages redesigned. 531: the family grid aligned. 532: OEM numbers count as ready. 533: grid column widths and toolbar. 534: no Choices column. 535: the family page lists what to fix. 536: the eleventh recipe, side_panel. 537: names built from fields. 538: the variant group row says where each attribute comes from. 539: the twelfth recipe, side_panel_shared. 540: assembly names step 2. 541: released names locked.
+  assert.match(read("CLAUDE.md"), /Frontend cache version: \?v=541 \(app\.js, viewer\.js, styles\.css; api\.js \?v=434; bom-impact-core\.mjs \?v=511; variant-core\.mjs \?v=525; family-actions-core\.mjs \?v=535; drawing-spec-core\.mjs \?v=539, template-rules-core\.mjs \?v=508/);
   // The On words are amber where phase 8 prints them outside a container that already tones .is-warn.
   assert.match(read("assets/styles.css"), /\.dtpl-dw \.is-warn, #drawings-panel td\.is-warn \{ color: var\(--amber\); \}/);
 });

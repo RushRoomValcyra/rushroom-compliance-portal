@@ -185,6 +185,16 @@ export async function handleReplaceAction(action: string, body: any, ctx: Ctx): 
       const ok = new Set(groups.filter((g: any) => !g.blocked).map((g: any) => g.id));
       if (groupIds.some((id) => !ok.has(id))) return json({ error: "A variant group changed since the preview. Open the dialog again." }, 400);
     }
+    // 0099: retiring the old part while it is still a variant group member leaves live keys
+    // without a valid article. Refuse unless every group membership moves to the new part.
+    if (body.deactivate_old === true) {
+      const allGroups = await variantGroupsOf(tdb, oldPart, null);
+      const unmoved = allGroups.filter((g: any) => !groupIds.includes(g.id));
+      if (unmoved.length) {
+        const names = unmoved.map((g: any) => `"${g.name}"`).join(", ");
+        return json({ error: `Cannot retire "${oldPart.name}": it is still a member of ${names}. Move the group membership to the replacement, or uncheck "Retire old part".` }, 400);
+      }
+    }
     const { data, error } = await db.rpc("bom_replace_component", {
       p_org: ctx.organizationId,
       p_old: oldId,

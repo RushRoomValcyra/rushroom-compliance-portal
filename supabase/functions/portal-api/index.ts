@@ -4310,7 +4310,7 @@ function planAssemblyCopy(rootId, childrenOf, visited, subs) {
  */
 async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOverride?: string) {
   const { data: src } = await tdb("bom_components")
-    .select("part_number, oem_number, name, description, type, unit_of_measure, notes, make_or_buy, category_id")
+    .select("part_number, oem_number, name, description, type, unit_of_measure, notes, make_or_buy, category_id, attributes")
     .eq("id", srcId).maybeSingle();
   if (!src) return { error: "Component not found" };
 
@@ -4324,6 +4324,8 @@ async function cloneComponentRow(tdb: any, session: any, srcId: string, nameOver
     oem_number: src.oem_number, description: src.description,
     unit_of_measure: src.unit_of_measure, notes: src.notes,
     make_or_buy: src.make_or_buy, category_id: src.category_id,
+    // 0085: colour and type attributes are read here, never from the name.
+    attributes: src.attributes || {},
     // A copy has not been reviewed or sourced, whatever the original's state.
     lifecycle_status: "inactive",
     created_by: session?.uid || null,

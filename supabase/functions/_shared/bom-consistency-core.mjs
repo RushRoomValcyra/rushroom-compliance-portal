@@ -331,3 +331,78 @@ export function conditionalLinks(edges, components) {
     .map((e) => ({ edge_id: e.id, parent: name(e.parent_id), child: name(e.child_id), condition: e.variant_condition }))
     .sort((a, b) => a.parent.localeCompare(b.parent) || a.child.localeCompare(b.child));
 }
+
+/**
+ * Stocked variants that differ from their generic (0099, Matte 2026-12-09). A stocked
+ * variant holds its generic's links, with the member of each variant group that its own
+ * values pick. Orders take the variant off the shelf, so a difference changes what is
+ * picked and built. Since 0099 every edit on a generic reaches its variants; this lists
+ * what was left behind before, or done on a variant by hand. Fix: Match the generic
+ * (variant_sync_from_generic). The order of the rows is not compared.
+ *
+ * @param {Array} links open bom_edges with child_id, child_group_id, quantity, fitting_stage, is_reference, sort_order
+ * @param {Record<string,object>} components by id (attributes, variant_of_id, lifecycle_status)
+ * @param {Array<{group_id,component_id}>} members
+ * @param {Record<string,{name,attributes}>} groups by id
+ * @returns {Array<{variant, generic, diffs: Array<{kind, part, from?, to?}>}>}
+ *   kind: missing | extra | part (another part) | quantity | stage | in_the_box | no_member
+ */
+export function variantDrift(links, components, members, groups) {
+  const byParent = new Map();
+  for (const e of links || []) {
+    if (!byParent.has(e.parent_id)) byParent.set(e.parent_id, []);
+    byParent.get(e.parent_id).push(e);
+  }
+  const membersOf = new Map();
+  for (const m of members || []) {
+    if (!membersOf.has(m.group_id)) membersOf.set(m.group_id, []);
+    membersOf.get(m.group_id).push(m.component_id);
+  }
+  const name = (id) => components[id]?.name ?? id;
+  const pick = (groupId, variant) => {
+    const keys = groups[groupId]?.attributes || [];
+    const va = variant.attributes || {};
+    if (!keys.every((k) => k in va)) return null;
+    return (membersOf.get(groupId) || []).find((id) => {
+      const c = components[id];
+      return c && !isRetired(c) && keys.every((k) => String((c.attributes || {})[k]) === String(va[k]));
+    }) || null;
+  };
+  const stage = (s) => s || null;
+  const out = [];
+  for (const v of Object.values(components)) {
+    if (!v.variant_of_id || isRetired(v)) continue;
+    const gen = components[v.variant_of_id];
+    if (!gen || isRetired(gen)) continue;
+    const mine = [...(byParent.get(v.id) || [])];
+    const used = new Set();
+    const diffs = [];
+    const sorted = [...(byParent.get(gen.id) || [])].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+    for (const g of sorted) {
+      const expected = g.child_group_id ? pick(g.child_group_id, v) : g.child_id;
+      const label = g.child_group_id ? (groups[g.child_group_id]?.name ?? "variant group") : name(g.child_id);
+      if (g.child_group_id && !expected) diffs.push({ kind: "no_member", part: label });
+      const fits = (e) => !used.has(e.id) && (g.child_id ? e.child_id === g.child_id : (membersOf.get(g.child_group_id) || []).includes(e.child_id));
+      const twin = mine.filter(fits).sort((a, b) => Number(b.sort_order === g.sort_order) - Number(a.sort_order === g.sort_order))[0];
+      if (!twin) {
+        if (expected) diffs.push({ kind: "missing", part: name(expected) });
+        continue;
+      }
+      used.add(twin.id);
+      const part = name(expected || twin.child_id);
+      if (expected && twin.child_id !== expected) diffs.push({ kind: "part", part, from: name(twin.child_id), to: name(expected) });
+      if (Number(twin.quantity) !== Number(g.quantity)) diffs.push({ kind: "quantity", part, from: Number(twin.quantity), to: Number(g.quantity) });
+      if (stage(twin.fitting_stage) !== stage(g.fitting_stage)) diffs.push({ kind: "stage", part, from: stage(twin.fitting_stage), to: stage(g.fitting_stage) });
+      if (!!twin.is_reference !== !!g.is_reference) diffs.push({ kind: "in_the_box", part, from: !!twin.is_reference, to: !!g.is_reference });
+    }
+    for (const e of mine) if (!used.has(e.id)) diffs.push({ kind: "extra", part: name(e.child_id) });
+    if (diffs.length) {
+      out.push({
+        variant: { id: v.id, name: v.name, part_number: v.part_number ?? null },
+        generic: { id: gen.id, name: gen.name, part_number: gen.part_number ?? null },
+        diffs,
+      });
+    }
+  }
+  return out.sort((a, b) => a.variant.name.localeCompare(b.variant.name));
+}

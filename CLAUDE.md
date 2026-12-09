@@ -177,6 +177,13 @@ Released names locked (0097, no new table; docs/BOM_CONSISTENCY.md §10 "Step 4"
         (BOM_RULE); filling an empty field is allowed; migrations bypass with SET LOCAL app.name_lock = 'off'.
         Copy and change = component_copy_and_change(): a new draft article with the changed fields and the same links,
         then Replace everywhere. Renames and the rename cascade skip released assemblies
+Variants follow their generic (0099, no new table; docs/PLANNER_MAPPINGS.md "Stocked variants follow their generic"):
+        a link saved on a generic (add, quantity, stage, order, close) is made in each active stocked variant in the same
+        transaction (trigger on bom_edges; a group link picks the variant's member; bypass SET LOCAL app.variant_sync = 'off');
+        a stocked variant never holds a variant group (trigger refuses). variant_sync_from_generic() = Match the generic (BOM
+        check lists drift, variantDrift in bom-consistency-core.mjs). bom_replace_component() takes p_groups: the new part takes
+        the old one's place in the chosen variant groups (same values on the group's attributes). Retire/restore (0083) keeps
+        family links. Previews name the stocked variants that change, and orders holding them
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -187,10 +194,15 @@ Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_cat
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks
         (listStorefrontKeys); its trigger strips them from new order lines
 Family recipes (v508, no new table; docs/DRAWING_TEMPLATES.md "Recipe"): a part type's body may carry
-        recipe: "<name>" (plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front, universal_plinth, edge_drilled_shelf, door, side_panel, side_panel_shared, drawer_installation_panel); the engine then draws the type's parts with
+        recipe: "<name>" (plinth, back_panel_removable, back_panel_fixed, loose_shelf_top_panel, fixed_led_shelf, bottom_panel, drawer_front, universal_plinth, edge_drilled_shelf, door, side_panel, side_panel_shared); the engine then draws the type's parts with
         recipes/<name>.py on recipe_kit.py instead of the type's rules. Set in the type sandbox, one Save.
         The Base and a drawing's patch refuse the key. A new family = the engine's recipe first, then its
         name in TYPE_RECIPE_CHOICES (_shared/drawing-spec-core.mjs)
+Storefront geometry (0098, four new tables; docs/STOREFRONT_GEOMETRY.md): storefront_geometry_links (part ↔
+        module mesh, or not on the storefront), storefront_geometry_nodes (the live GLBs measured by the geometry
+        worker), cad_geometry_exports (STEP → GLB per released revision), storefront_geometry_decisions (approved /
+        rejected, pinned to the storefront GLB's sha; sandbox approved → in_sandbox → published | withdrawn).
+        Nothing here writes to the storefront: tools/geometry-worker/sandbox.py pushes a preview branch for Johan
 Custom fields (PROP-040): custom_spec_fields
 Standard costs (Order Operations 0077): standard_cost_versions
         (insert-only, dated; listStandardCosts v1 for Order Operations, docs/PLANNER_MAPPINGS.md)
@@ -205,6 +217,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=542 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541)
+Frontend cache version: ?v=544 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

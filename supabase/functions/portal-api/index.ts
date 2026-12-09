@@ -93,6 +93,7 @@ import { VARIANT_EDIT_ACTIONS, handleVariantEdit, liveKeys } from "./handlers/va
 import { VARIANT_FAMILY_ACTIONS, familyActionList, handleVariantFamilyAction } from "./handlers/variant-families.ts";
 import { buildRegister } from "../_shared/variant-model-core.mjs";
 import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./handlers/key-proposals.ts";
+import { STOREFRONT_GEOMETRY_ACTIONS, handleStorefrontGeometry } from "./handlers/storefront-geometry.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
 import { NAMING_ACTIONS, handleNamingAction } from "./handlers/naming.ts";
 import { loadVariantModel, missingVariants } from "./handlers/variant-coverage.ts";
@@ -8435,7 +8436,7 @@ const handleRequest = async (req: Request): Promise<Response> => {
     // Supplier role gets a reduced field set: no internal notes or sourcing strategy.
     const nodeFields = role === "supplier"
       ? "id, part_number, name, type, category_id, unit_of_measure, lifecycle_status, description"
-      : "id, part_number, name, type, make_or_buy, category_id, unit_of_measure, lifecycle_status, notes, description, part_type_id";
+      : "id, part_number, name, type, make_or_buy, category_id, unit_of_measure, lifecycle_status, notes, description, part_type_id, variant_of_id";
     while (queue.length > 0) {
       const batch = queue.splice(0, queue.length);
       const ids = batch.map((n) => n.id).filter((id) => !visited.has(id));
@@ -8637,6 +8638,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
   // --- Variants at scale (0088): product families, the family grid, the gaps list — read only, paged in SQL --
   if (VARIANT_FAMILY_ACTIONS.has(action)) {
     return await handleVariantFamilyAction(action, body, { role, tdb, organizationId, fetchStorefrontKeys });
+  }
+
+  // --- Storefront geometry: released CAD → the storefront's meshes (0098, docs/STOREFRONT_GEOMETRY.md) --
+  if (STOREFRONT_GEOMETRY_ACTIONS.has(action)) {
+    return await handleStorefrontGeometry(action, body, { role, isAdmin, tdb, uid: (session.uid as string) || null, orgPrefix });
   }
 
   // --- BOM: proposed actions for unmapped storefront keys — role-checked inside --

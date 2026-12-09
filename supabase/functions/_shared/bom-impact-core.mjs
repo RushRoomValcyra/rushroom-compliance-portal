@@ -156,6 +156,8 @@ export function keyOutcome(key, change) {
       return "stage";
     case "stocked":
       return change.to ? "picked_whole" : "picked_loose";
+    case "match_generic":
+      return "matches_generic";
     case "mapping":
       return MAPPING_OUTCOME[change.action] || "unaffected";
     default:
@@ -166,7 +168,7 @@ export function keyOutcome(key, change) {
 const MAPPING_OUTCOME = { create: "starts_resolving", retarget: "new_target", off: "stops_resolving", on: "starts_resolving" };
 
 /** Change kinds previewed on the assembly whose contents change: every key and line above it is touched. */
-export const ASSEMBLY_KINDS = new Set(["add", "quantity", "stage", "stocked"]);
+export const ASSEMBLY_KINDS = new Set(["add", "quantity", "stage", "stocked", "match_generic"]);
 
 /** One plain sentence per outcome, for the panel. */
 export const OUTCOME_TEXT = {
@@ -184,6 +186,7 @@ export const OUTCOME_TEXT = {
   picked_whole: "is picked as one pre-assembly instead of loose parts",
   picked_loose: "is picked as loose parts instead of one pre-assembly",
   starts_resolving: "starts resolving to this target",
+  matches_generic: "gets what the generic holds",
   new_target: "resolves to a new target",
   stops_resolving: "stops resolving: orders with it wait for a mapping",
   unaffected: "unchanged",
@@ -199,14 +202,16 @@ export const OUTCOME_WARN = new Set(["stays", "partly", "removed", "still_resolv
  * @param {string} partId
  * @param {Map} ancestors
  * @param {object} change as for keyOutcome
+ * @param {string[]} [sameParts] stocked variants of the part (0099): they change with it
  * @returns the lines that hold the part, or an assembly the change reaches it through
  */
-export function ordersTouched(lines, partId, ancestors, change) {
+export function ordersTouched(lines, partId, ancestors, change, sameParts = []) {
   const edges = change.edges instanceof Set ? change.edges : new Set(change.edges || []);
+  const same = new Set(sameParts);
   const reaches = (id) => {
     // The part by itself: an unlink does not touch it. A stocked toggle does:
     // the line holds the pre-assembly whole, or the parts below it.
-    if (id === partId) return change.kind !== "unlink";
+    if (id === partId || same.has(id)) return change.kind !== "unlink";
     const a = ancestors.get(id);
     if (!a) return false;
     if (change.kind === "delete" || change.kind === "inactive" || ASSEMBLY_KINDS.has(change.kind)) return true;

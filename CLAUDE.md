@@ -205,7 +205,7 @@ BOM review agent (0103, one new table; docs/BOM_REVIEW_AGENT.md): tools/bom-revi
         tests and docs only, small, proven again on main, a second model agrees it enforces a written rule), needs Matte (a migration, a page, a new
         rule, unsure) or reject (closed, reasons into the fix agent's next brief). Two jobs: judge (read-only, runs the pull request's code) and act
         (main's code only, checks the files again, at most one merge a run). It never deploys. bom_review_decisions + reportBomReview (the test agent's
-        key), markBomReviewDeployed (admin); getBomTestRun answers review {decide, deploy}. Repository variable BOM_REVIEW_AGENT=off | advise.
+        key), markBomReviewDeployed (admin); getBomTestRun answers review {decide, deploy} and a track on every gap (found, fix, review, merged, deployed; gapTracks). Repository variable BOM_REVIEW_AGENT=off | advise (advise reports its verdicts, touches nothing).
         A new rule = rules.mjs and a test in the same PR
 Retire, never delete (0104-0105, no new table; docs/BOM_CONSISTENCY.md §4; Matte 2026-12-09): a part any link holds or held, an active key
         points at or a variant group has is retired, never deleted (deleteComponent + a trigger on bom_components refuse with BOM_RULE; the
@@ -238,6 +238,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=549 (app.js, viewer.js, styles.css; bom-test-agent.js ?v=550; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
+Frontend cache version: ?v=549 (app.js, viewer.js, styles.css; bom-test-agent.js ?v=551; api.js ?v=434; bom-impact-core.mjs ?v=543; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=542, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=541; storefront-geometry.js ?v=542)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

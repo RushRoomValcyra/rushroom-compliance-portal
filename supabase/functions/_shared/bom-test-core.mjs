@@ -198,3 +198,51 @@ export function reviewAnswer(rows) {
     deploy: list.filter((r) => r.verdict === "merge" && r.merged_sha && r.deploy && !r.deployed_at).map((r) => ({ id: r.id, title: r.title, pull_url: r.pull_url, deploy: r.deploy })),
   };
 }
+
+// ---- Where each finding's fix stands (Matte 2026-12-09: "visuals are very good for humans") ------
+// A finding belongs to a fix case by this key (the fix agent groups gaps the same way: tools/bom-fix-agent/guard.mjs).
+export function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48); }
+export function caseKey(r) {
+  const id = String(r.id || r.result_key || "");
+  const scen = id.match(/^(scn:[^:]+|[a-z0-9_-]+)(?=:)/i)?.[1];
+  return r.scenario ? `scenario:${slug(r.scenario)}` : id.startsWith("probe:") ? `action:${id.split(":")[1]}` : `check:${slug(scen || id)}`;
+}
+
+/**
+ * One track per finding: found → fix → review → merged → deployed, and why it stopped.
+ * fixRuns: the fix agent's real runs, newest first (cases). reviews: bom_review_decisions, newest first.
+ * The newest case with the finding's key wins; the newest decision on that case's pull request wins.
+ *   fix.state     none | data | recipe | working | failed | done      (data, recipe: not the fix agent's to repair)
+ *   review.state  none | approved | merged | needs_matte | rejected
+ */
+export function gapTracks(gaps, fixRuns, reviews, now = Date.now()) {
+  const runs = Array.isArray(fixRuns) ? fixRuns : []; const cases = new Map();
+  for (const run of runs) {
+    const live = runState(run, now) === "running";
+    for (const c of Array.isArray(run.cases) ? run.cases : []) if (c?.key && !cases.has(c.key)) cases.set(c.key, { ...c, live });
+  }
+  const byPull = new Map();
+  for (const r of Array.isArray(reviews) ? reviews : []) if (r?.pull_url && !byPull.has(r.pull_url)) byPull.set(r.pull_url, r);
+  const out = {};
+  for (const g of gaps) {
+    const id = String(g.id || "");
+    const t = { fix: { state: "none", why: null, pull_url: null, round: 0 }, review: { state: "none", reasons: [] }, merged: false, deployed: false };
+    if (g.group === "Live data" || id.startsWith("data:")) t.fix = { ...t.fix, state: "data" };
+    else if (id.endsWith(":crash")) t.fix = { ...t.fix, state: "recipe" };
+    else {
+      const c = cases.get(caseKey(g));
+      if (c) {
+        if (c.status === "fixed" && c.pull_url) t.fix = { state: "done", why: null, pull_url: c.pull_url, round: c.round || 0 };
+        else if (c.status === "needs_person") t.fix = { state: "failed", why: c.why || null, pull_url: null, round: c.round || 0 };
+        else if (c.live && (c.status === "fixing" || c.status === "judging" || c.status === "waiting")) t.fix = { state: "working", why: null, pull_url: null, round: c.round || 0 };
+      }
+      const d = t.fix.pull_url ? byPull.get(t.fix.pull_url) : null;
+      if (d) {
+        t.review = { state: d.verdict === "reject" ? "rejected" : d.verdict === "needs_matte" ? "needs_matte" : d.merged_sha ? "merged" : "approved", reasons: d.reasons || [] };
+        t.merged = !!d.merged_sha; t.deployed = !!d.merged_sha && (!d.deploy || !!d.deployed_at);
+      }
+    }
+    out[id] = t;
+  }
+  return out;
+}

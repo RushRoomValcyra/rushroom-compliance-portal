@@ -17,13 +17,15 @@ import { randomUUID } from "node:crypto";
 import { LABELS, REVIEW_LIMITS, commentBody, decide, filesFromApi, isFixPull, migrationNumbers } from "./rules.mjs";
 
 const arg = (name, fallback = null) => { const i = process.argv.indexOf(`--${name}`); return i > -1 ? (process.argv[i + 1] ?? true) : fallback; };
-const dry = process.argv.includes("--dry");
+const hand = process.argv.includes("--dry");   // a person asked for a dry run: nothing is done and nothing is reported
 const repo = process.env.GITHUB_REPOSITORY;
 const ghRaw = (...a) => execFileSync("gh", ["api", ...a], { encoding: "utf8", env: process.env, maxBuffer: 64 << 20 });
 const gh = (...a) => JSON.parse(ghRaw(...a) || "null");
 const log = (m) => console.log(`[review] ${m}`);
 const state = JSON.parse(readFileSync(resolve(arg("decisions")), "utf8"));
 const mode = String(process.env.BOM_REVIEW_AGENT || "merge").toLowerCase();
+// advise: nothing is done on GitHub, but the verdicts are reported, so the Gateway shows where each fix stopped.
+const dry = hand || mode === "advise";
 const runUrl = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : null;
 const done = []; let merged = false;
 const taken = state.decisions?.length ? migrationNumbers(gh(`repos/${repo}/contents/supabase/migrations?ref=main`).map((f) => f.name)) : [];
@@ -72,7 +74,7 @@ else for (const j of state.decisions || []) {
 // The Gateway's page: what waits for Matte, and what is merged but not deployed.
 let open = [];
 try { open = gh(`repos/${repo}/pulls?state=open&base=main&per_page=100`).filter((p) => isFixPull(p, repo).ok).map((p) => p.number); } catch { open = null; }
-if (!dry && process.env.BOM_TEST_REPORT_URL && process.env.BOM_TEST_AGENT_KEY) {
+if (!hand && process.env.BOM_TEST_REPORT_URL && process.env.BOM_TEST_AGENT_KEY) {
   try {
     const r = await fetch(process.env.BOM_TEST_REPORT_URL, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${process.env.BOM_TEST_AGENT_KEY}` },
       body: JSON.stringify({ action: "reportBomReview", run_id: randomUUID(), run_url: runUrl, open_pulls: open,
@@ -80,8 +82,7 @@ if (!dry && process.env.BOM_TEST_REPORT_URL && process.env.BOM_TEST_AGENT_KEY) {
     if (!r.ok) console.error(`report: ${r.status} ${(await r.text()).slice(0, 200)}`);
   } catch (e) { console.error(`report: ${e.message}`); }
 }
-// The loop goes on: the test agent runs on the new main, then the fix agent, then this one.
-if (merged) { try { execFileSync("gh", ["workflow", "run", "BOM test agent", "--repo", repo, "--ref", "main"], { encoding: "utf8", env: process.env }); } catch (e) { console.error(`the test agent was not started: ${String(e.message).split("\n")[0]}`); } }
+// A merge starts no other agent: every agent starts only from its button (Matte 2026-12-09).
 
 const HEAD = { merge: "Merged", needs_matte: "Left to Matte", reject: "Rejected", wait: "Not decided this run" };
 const md = [`# BOM review agent`, ``, state.note || `${done.length} judged on main ${String(state.main).slice(0, 7)}${dry ? " (dry: nothing was done)" : ""}.`, ``,

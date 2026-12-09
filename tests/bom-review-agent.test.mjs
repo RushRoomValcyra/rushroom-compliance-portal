@@ -163,3 +163,12 @@ test("the fix agent reports states the Gateway accepts, and reads the reviewer's
   assert.doesNotMatch(run, /status = "working"/, "the Gateway knows fixing and judging");
   assert.match(run, /rejections\(cs\.key\)/); assert.match(run, /maxRejectionsPerCase/);
 });
+
+test("advise reports its verdicts to the Gateway and touches nothing; a merge starts no other agent", () => {
+  const act = read("tools/bom-review-agent/act.mjs"); const wf = read(".github/workflows/bom-review-agent.yml");
+  assert.match(act, /const dry = hand \|\| mode === "advise"/);
+  assert.match(act, /if \(!hand && process\.env\.BOM_TEST_REPORT_URL/, "only a dry run asked for by hand reports nothing");
+  assert.match(act, /if \(dry\) \{ log\(`#\$\{j\.number\}: would/, "dry leaves before any label, comment, merge or close");
+  assert.ok(!/workflow["', ]+run/.test(act) && !act.includes('"workflow"'), "the review agent starts no workflow");
+  assert.ok(!wf.includes('"$BOM_REVIEW_AGENT" = "advise"'), "advise is decided in act.mjs, not by passing --dry");
+});

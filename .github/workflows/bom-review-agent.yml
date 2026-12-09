@@ -135,5 +135,5 @@ jobs:
           DRY: ${{ inputs.dry }}
         run: |
           ARGS=(--decisions bom-review-out/decisions.json)
-          if [ "$DRY" = "true" ] || [ "$BOM_REVIEW_AGENT" = "advise" ]; then ARGS+=(--dry); fi
+          if [ "$DRY" = "true" ]; then ARGS+=(--dry); fi   # advise is read by act.mjs itself: nothing done, verdicts reported
           node tools/bom-review-agent/act.mjs "${ARGS[@]}"

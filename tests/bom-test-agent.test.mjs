@@ -135,3 +135,59 @@ test("the page says when main has moved since the run, and drops pull requests t
   await assert.rejects(githubState("abc1234", async () => ({ ok: false, status: 403 })));
   assert.match(src, /Main has changed since this run/);
 });
+
+test("each finding says where its fix stands: found, fix, review, merged, deployed", async () => {
+  const { gapTracks, caseKey } = await import("../supabase/functions/_shared/bom-test-core.mjs");
+  const guard = await import("../tools/bom-fix-agent/guard.mjs");
+  assert.equal(guard.caseKey, caseKey, "the fix agent and the page group findings by the same key");
+  const PR = (n) => `https://github.com/o/r/pull/${n}`;
+  const gaps = [
+    { id: "scn:retire:a", scenario: "Retire a group member", group: "Variants" },
+    { id: "scn:copy:a", scenario: "Copy an assembly", group: "BOM tree" },
+    { id: "probe:getBomTestRun:staff", group: "Access" },
+    { id: "data:keys:missing", group: "Live data" },
+    { id: "scn:x:crash", scenario: "Broken recipe" },
+    { id: "scn:new:a", scenario: "Never tried" },
+    { id: "scn:hard:a", scenario: "Too hard" },
+    { id: "scn:live:a", scenario: "Being fixed" },
+  ];
+  const now = Date.parse("2026-12-09T16:00:00Z");
+  const runs = [
+    { status: "running", started_at: "2026-12-09T15:55:00Z", heartbeat_at: "2026-12-09T15:59:30Z", cases: [{ key: "scenario:being-fixed", status: "fixing", round: 2 }, { key: "scenario:too-hard", status: "needs_person", why: "three rounds, still failing", round: 3 }] },
+    { status: "done", started_at: "2026-12-09T13:00:00Z", cases: [
+      { key: "scenario:retire-a-group-member", status: "fixed", pull_url: PR(74), round: 1 },
+      { key: "scenario:copy-an-assembly", status: "fixed", pull_url: PR(76), round: 1 },
+      { key: "action:getBomTestRun", status: "fixed", pull_url: PR(78), round: 1 },
+      { key: "scenario:too-hard", status: "fixed", pull_url: PR(1), round: 1 }] },
+  ];
+  const reviews = [
+    { pull_url: PR(74), verdict: "reject", reasons: ["the guard is only in one action", "second"] },
+    { pull_url: PR(76), verdict: "merge", merged_sha: "a".repeat(40), deploy: "portal-api", deployed_at: null },
+  ];
+  const t = gapTracks(gaps, runs, reviews, now);
+  assert.deepEqual([t["scn:retire:a"].fix.state, t["scn:retire:a"].review.state], ["done", "rejected"]);
+  assert.deepEqual([t["scn:copy:a"].review.state, t["scn:copy:a"].merged, t["scn:copy:a"].deployed], ["merged", true, false]);
+  assert.deepEqual([t["probe:getBomTestRun:staff"].fix.pull_url, t["probe:getBomTestRun:staff"].review.state], [PR(78), "none"]);
+  assert.equal(t["data:keys:missing"].fix.state, "data");
+  assert.equal(t["scn:x:crash"].fix.state, "recipe");
+  assert.equal(t["scn:new:a"].fix.state, "none");
+  assert.deepEqual([t["scn:hard:a"].fix.state, t["scn:hard:a"].fix.why], ["failed", "three rounds, still failing"], "the newest case wins over an older fix");
+  assert.equal(t["scn:live:a"].fix.state, "working");
+  assert.equal(gapTracks(gaps, [{ ...runs[0], heartbeat_at: "2026-12-09T10:00:00Z", started_at: "2026-12-09T09:00:00Z" }], [], now)["scn:live:a"].fix.state, "none", "a run that went silent is not working");
+
+  // The page's reading of a track.
+  const { readFileSync } = await import("node:fs");
+  const win = { PortalAPI: {}, fetch: () => {} };
+  new Function("window", "document", readFileSync(new URL("../assets/bom-test-agent.js", import.meta.url), "utf8"))(win, {});
+  const { trackView } = win.PortalBomTest; const states = (v) => v.steps.map((s) => s.state).join(" ");
+  const rejected = trackView(t["scn:retire:a"], null);
+  assert.equal(states(rejected), "done done stop todo todo");
+  assert.match(rejected.note, /^Rejected by the review agent: the guard is only in one action \(\+1\)$/);
+  assert.equal(rejected.link, PR(74));
+  assert.equal(states(trackView(t["scn:copy:a"], null)), "done done done done wait");
+  assert.equal(states(trackView(t["probe:getBomTestRun:staff"], { open: new Set([78]) })), "done done wait todo todo");
+  assert.match(trackView(t["probe:getBomTestRun:staff"], { open: new Set() }).note, /pull request was closed/);
+  assert.equal(states(trackView(t["data:keys:missing"], null)), "done stop todo todo todo");
+  assert.equal(states(trackView(t["scn:new:a"], null)), "done todo todo todo todo");
+  assert.equal(states(trackView(null, null)), "done todo todo todo todo");
+});

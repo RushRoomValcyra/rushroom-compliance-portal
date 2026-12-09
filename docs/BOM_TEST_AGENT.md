@@ -89,6 +89,21 @@ listed as fixed; then what has no scenario. Passed checks are not listed. It ask
 while a run reports and every 20 s otherwise. A run that has not reported for 3 minutes shows
 as "Stopped reporting".
 
+## Where a finding's fix stands (v551)
+
+`getBomTestRun` gives each gap a `track` (`gapTracks` in `_shared/bom-test-core.mjs`): the newest fix case with the
+finding's key (`caseKey`, shared with the fix agent) in the last 10 real fix runs, and the newest review decision on
+that case's pull request. The page draws five steps and one line.
+
+| stops or waits at | line |
+|---|---|
+| Fix, grey | No fix tried |
+| Fix, red | Live data: a person decides · The test recipe stopped · The fix agent gave up: why |
+| Fix, amber | The fix agent is working |
+| Review, amber | Fix waits for a review · Yours to decide: reason |
+| Review, red | Rejected by the review agent: reason · The fix pull request was closed (GitHub's answer) |
+| Deployed, amber | Merged, not deployed |
+
 ## Adding to it
 
 - **A new BOM action, kind, function or trigger** needs nothing: it is found, gets the generic

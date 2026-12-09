@@ -56,7 +56,44 @@
     return span;
   }
 
-  function gapCard(g, colour) {
+  // Where a finding's fix stands: Found, Fix, Review, Merged, Deployed. One step is where it waits or stopped, with the reason.
+  // States: done (green), wait (amber: someone's turn), stop (red: it ended here), todo (grey).
+  const STEPS = ["Found", "Fix", "Review", "Merged", "Deployed"];
+  const STEP_COLOUR = { done: "var(--success,#2e7d32)", wait: "var(--warning,#b26a00)", stop: "var(--danger,#c0392b)", todo: "var(--border,#cbd5e1)" };
+  function trackView(t, gh) {
+    const s = ["done", "todo", "todo", "todo", "todo"]; let note = "No fix tried"; let link = null;
+    const set = (i, state, text) => { s[i] = state; note = text; };
+    const f = (t && t.fix) || { state: "none" }; const r = (t && t.review) || { state: "none", reasons: [] };
+    const why = (list) => (list && list.length ? `: ${list[0]}${list.length > 1 ? ` (+${list.length - 1})` : ""}` : "");
+    if (f.state === "data") set(1, "stop", "Live data: a person decides");
+    else if (f.state === "recipe") set(1, "stop", "The test recipe stopped: a person repairs it");
+    else if (f.state === "working") set(1, "wait", `The fix agent is working${f.round ? `, round ${f.round}` : ""}`);
+    else if (f.state === "failed") set(1, "stop", `The fix agent gave up${f.why ? `: ${f.why}` : ""}`);
+    else if (f.state === "done") {
+      s[1] = "done"; link = f.pull_url; const n = pullNumber(f.pull_url);
+      if (t.merged) { s[2] = "done"; s[3] = "done"; if (t.deployed) set(4, "done", "Deployed: the next test run closes it"); else set(4, "wait", "Merged, not deployed"); }
+      else if (r.state === "rejected") set(2, "stop", `Rejected by the review agent${why(r.reasons)}`);
+      else if (gh && n && !gh.open.has(n)) set(2, "stop", "The fix pull request was closed");
+      else if (r.state === "needs_matte") set(2, "wait", `Yours to decide${why(r.reasons)}`);
+      else if (r.state === "approved") { s[2] = "done"; set(3, "wait", "Approved by the review agent, not merged"); }
+      else set(2, "wait", "Fix waits for a review");
+    }
+    return { steps: STEPS.map((label, i) => ({ label, state: s[i] })), note, link };
+  }
+  function trackEl(t, gh) {
+    const v = trackView(t, gh); const at = v.steps.map((x) => x.state).lastIndexOf("stop") > -1 ? v.steps.findIndex((x) => x.state === "stop") : v.steps.findIndex((x) => x.state === "wait");
+    const colour = at > -1 ? STEP_COLOUR[v.steps[at].state] : "var(--text-muted,#64748b)";
+    return el("div", { style: "margin-top:0.45rem" }, [
+      el("div", { style: "display:flex;align-items:center;gap:0.3rem;font-size:0.6875rem;flex-wrap:wrap" }, v.steps.flatMap((x, i) => [
+        i ? el("span", { style: `width:1.1rem;height:2px;background:${x.state === "todo" ? STEP_COLOUR.todo : STEP_COLOUR.done}` }) : null,
+        el("span", { style: `display:inline-flex;align-items:center;gap:0.25rem;font-weight:${x.state === "todo" ? 400 : 700};color:${x.state === "todo" ? "var(--text-muted,#64748b)" : STEP_COLOUR[x.state]}` }, [
+          el("span", { style: `width:0.6rem;height:0.6rem;border-radius:50%;border:2px solid ${STEP_COLOUR[x.state]};background:${x.state === "todo" ? "transparent" : STEP_COLOUR[x.state]}` }), x.label]),
+      ])),
+      el("div", { style: `font-size:0.8125rem;margin-top:0.2rem;color:${colour};overflow-wrap:anywhere` }, [longText(v.note), v.link ? el("a", { href: v.link, target: "_blank", rel: "noopener", style: "margin-left:0.5rem" }, `#${pullNumber(v.link)}`) : null]),
+    ]);
+  }
+
+  function gapCard(g, colour, gh) {
     const line = (label, value) => el("div", { style: "display:grid;grid-template-columns:5.5rem 1fr;gap:0.5rem;font-size:0.8125rem;margin-top:0.2rem" }, [el("span", { style: MUTED }, label), el("span", { style: "overflow-wrap:anywhere" }, [value])]);
     const where = [g.group, g.scenario, g.action].filter(Boolean).join(" · ");
     return el("div", { style: `border-left:3px solid ${colour === "inherit" ? "var(--border,#e2e8f0)" : colour};padding:0.55rem 0.75rem;margin:0 0 0.6rem;background:var(--surface,transparent)` }, [
@@ -66,6 +103,7 @@
       line("Actual", longText(g.actual)),
       g.fix ? line("Fix", longText(g.fix)) : null,
       g.source ? line("Rule from", el("span", { style: MUTED }, g.source)) : null,
+      g.track ? trackEl(g.track, gh) : null,
     ]);
   }
 
@@ -139,7 +177,7 @@
         const list = data.gaps.filter((g) => g.severity === sev);
         if (!list.length) continue;
         parts.push(el("h3", { style: `margin:1.25rem 0 0.5rem;font-size:0.9375rem;color:${colour}` }, `${title} (${list.length})`));
-        parts.push(el("div", {}, list.map((g) => gapCard(g, colour))));
+        parts.push(el("div", {}, list.map((g) => gapCard(g, colour, gh))));
       }
       if (data.fixed.length) {
         parts.push(el("h3", { style: "margin:1.25rem 0 0.25rem;font-size:0.9375rem" }, `Fixed since the run before (${data.fixed.length})`));
@@ -193,5 +231,5 @@
     return box;
   }
 
-  window.PortalBomTest = { view, githubState, stillOpen };
+  window.PortalBomTest = { view, githubState, stillOpen, trackView };
 })();

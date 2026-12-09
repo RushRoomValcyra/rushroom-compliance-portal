@@ -8,6 +8,8 @@
 //   - when a fix counts: the test agent's verdict, never the fixer's own word.
 // tests/bom-fix-agent.test.mjs holds every rule.
 
+import { caseKey, slug } from "../../supabase/functions/_shared/bom-test-core.mjs";
+
 /** Limits. Each has its reason next to it; change one here and nowhere else. */
 export const LIMITS = {
   maxCasesPerRun: 3,        // a run that tries everything at once cannot be reviewed by one person
@@ -56,13 +58,7 @@ export function pickCases(report, { max = LIMITS.maxCasesPerRun, only = null, sk
   return { cases: list.slice(0, max), left };
 }
 
-export function caseKey(r) {
-  const id = String(r.id || r.result_key || "");
-  const scen = id.match(/^(scn:[^:]+|[a-z0-9_-]+)(?=:)/i)?.[1];
-  const base = r.scenario ? `scenario:${slug(r.scenario)}` : id.startsWith("probe:") ? `action:${id.split(":")[1]}` : `check:${slug(scen || id)}`;
-  return base;
-}
-export function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48); }
+export { caseKey, slug };
 
 // ---- Which files, and what a change may never contain ---------------------------------
 

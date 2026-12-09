@@ -1,0 +1,118 @@
+// The BOM test agent (docs/BOM_TEST_AGENT.md, migration 0100): its pure rules, and that
+// what it reads from the code still matches the code. No network, no database.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import {
+  SNAPSHOT_TABLES, STALE_AFTER_MS, cleanResult, pageAnswer, parseReport, runState, sortGaps, summarise,
+} from "../supabase/functions/_shared/bom-test-core.mjs";
+import { discover } from "../tools/bom-test-agent/discover.mjs";
+import { SCENARIOS } from "../tools/bom-test-agent/scenarios.mjs";
+import { coverage, gapReportMarkdown } from "../tools/bom-test-agent/report.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => readFileSync(join(ROOT, p), "utf8");
+const RUN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const fail = (id, severity, extra = {}) => ({ id, title: id, status: "fail", severity, ...extra });
+
+test("a report needs a run id and well-formed results", () => {
+  assert.match(parseReport({}).error, /run_id/);
+  assert.match(parseReport({ run_id: RUN, run: { status: "paused" } }).error, /run.status/);
+  assert.match(parseReport({ run_id: RUN, append: [{ id: "a", title: "t", status: "green" }] }).error, /every result/);
+  assert.match(parseReport({ run_id: RUN, append: Array.from({ length: 401 }, (_, i) => ({ id: `a${i}`, title: "t", status: "pass" })) }).error, /at most/);
+  const ok = parseReport({ run_id: RUN.toUpperCase(), run: { status: "done", url: "javascript:alert(1)", commit: "abc" }, append: [fail("a", "critical")] });
+  assert.equal(ok.runId, RUN);
+  assert.equal(ok.run.run_url, null, "only https links are kept");
+  assert.equal(ok.results[0].severity, "critical");
+});
+
+test("a gap without a severity counts as medium, and long text is cut", () => {
+  const r = cleanResult({ id: "a", title: "t", status: "fail", actual: "x".repeat(9000) });
+  assert.equal(r.severity, "medium");
+  assert.equal(r.actual.length, 4000);
+  assert.equal(cleanResult({ id: "a", title: "t", status: "pass" }).severity, null);
+});
+
+test("the summary counts gaps by severity and the gaps come worst first", () => {
+  const rs = [fail("b", "medium"), fail("a", "critical"), { id: "p", title: "p", status: "pass" }, { id: "u", title: "u", status: "uncovered" }, fail("c", "high")];
+  assert.deepEqual(summarise(rs), { total: 5, pass: 1, gaps: 3, uncovered: 1, skipped: 0, critical: 1, high: 1, medium: 1, low: 0 });
+  assert.deepEqual(sortGaps(rs).map((r) => r.id), ["a", "c", "b"]);
+});
+
+test("a run that went quiet is shown as stopped, not as running", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  assert.equal(runState({ status: "running", heartbeat_at: new Date(now - 1000).toISOString() }, now), "running");
+  assert.equal(runState({ status: "running", heartbeat_at: new Date(now - STALE_AFTER_MS - 1).toISOString() }, now), "stopped");
+  assert.equal(runState({ status: "done", heartbeat_at: new Date(0).toISOString() }, now), "done");
+});
+
+test("the page marks gaps the run before did not have, and lists what got fixed", () => {
+  const run = { id: RUN, status: "done", heartbeat_at: new Date().toISOString(), inventory: { counts: { actions: 3 } } };
+  const rows = [{ result_key: "old", title: "old", status: "fail", severity: "high" }, { result_key: "new", title: "new", status: "fail", severity: "critical" }, { result_key: "u", title: "u", status: "uncovered" }];
+  const a = pageAnswer(run, rows, ["old", "gone"]);
+  assert.deepEqual(a.gaps.map((g) => [g.id, g.is_new]), [["new", true], ["old", false]]);
+  assert.deepEqual(a.fixed, ["gone"]);
+  assert.equal(a.uncovered.length, 1);
+  assert.deepEqual(pageAnswer({ ...run, status: "running" }, rows, ["old", "gone"]).fixed, [], "nothing counts as fixed before the run has finished");
+  assert.equal(pageAnswer(run, rows, null).gaps.every((g) => !g.is_new), true, "the first run has nothing to compare with");
+});
+
+test("every table in the copy exists and belongs to an organisation", () => {
+  const sql = readdirSync(join(ROOT, "supabase/migrations")).filter((f) => f.endsWith(".sql")).map((f) => read(`supabase/migrations/${f}`)).join("\n");
+  for (const t of SNAPSHOT_TABLES) assert.match(sql, new RegExp(`CREATE TABLE (IF NOT EXISTS )?(public\\.)?${t}\\b`, "i"), `${t} is not created by any migration`);
+  assert.equal(new Set(SNAPSHOT_TABLES).size, SNAPSHOT_TABLES.length);
+});
+
+test("the copy holds every BOM table the discovery finds", () => {
+  const inv = discover(ROOT);
+  // Written by triggers or by the agent itself, or history the scenarios do not start from.
+  const derived = /^(bom_change_log|bom_component_history|bom_test_|planner_mapping_revisions|planner_.*(audit|log|seen)|.*_history$)/;
+  const missing = inv.bom_tables.filter((t) => !SNAPSHOT_TABLES.includes(t) && !derived.test(t));
+  assert.deepEqual(missing, [], "add the table to SNAPSHOT_TABLES in _shared/bom-test-core.mjs, or the throwaway copy lacks its rows");
+});
+
+test("the agent's tables are tenant tables, and its actions are wired", () => {
+  const tenant = read("supabase/functions/_shared/tenant.ts");
+  for (const t of ["bom_test_runs", "bom_test_results"]) assert.match(tenant, new RegExp(`"${t}"`));
+  const api = read("supabase/functions/portal-api/index.ts");
+  const agentAt = api.indexOf("BOM_TEST_AGENT_ACTIONS.has(action)"); const pageAt = api.indexOf("BOM_TEST_ACTIONS.has(action)");
+  assert.ok(agentAt > 0 && pageAt > agentAt, "the agent's key-guarded actions are answered before the session ones");
+  const handler = read("supabase/functions/portal-api/handlers/bom-test.ts");
+  assert.match(handler, /BOM_TEST_AGENT_KEY/);
+  assert.doesNotMatch(handler, /OPERATIONS_PIM_RESOLVER_KEY/, "the agent has its own key");
+  assert.match(handler, /role !== "rushroom"/);
+  assert.match(read("index.html"), /assets\/bom-test-agent\.js\?v=\d+/);
+  assert.doesNotMatch(read("supplier.html"), /bom-test-agent\.js/);
+});
+
+test("the discovery reads the actions from the code, and the scenarios name real ones", () => {
+  const inv = discover(ROOT);
+  const names = new Set(inv.actions.map((a) => a.name));
+  for (const known of ["addBomEdge", "deleteComponent", "replaceComponentEverywhere", "saveVariantChange", "resolvePlannerBom", "checkBomConsistency", "listBomChanges"]) assert.ok(names.has(known), `${known} was not found`);
+  assert.ok(inv.actions.length >= 100);
+  for (const s of SCENARIOS) for (const a of s.covers) assert.ok(names.has(a), `scenario ${s.id} covers ${a}, which is not an action any more: update the recipe`);
+  const fns = new Set(inv.db_functions.map((f) => f.name));
+  for (const s of SCENARIOS) for (const f of s.dbFunctions || []) assert.ok(fns.has(f), `scenario ${s.id} names database function ${f}, which is gone`);
+  assert.equal(new Set(SCENARIOS.map((s) => s.id)).size, SCENARIOS.length);
+});
+
+test("an action without a scenario is listed, never silently skipped", () => {
+  const inv = discover(ROOT);
+  const cov = coverage(inv, SCENARIOS, []);
+  assert.equal(cov.actions.length, inv.actions.length);
+  const pretend = { ...inv, actions: [...inv.actions, { ...inv.actions[0], name: "brandNewBomAction", kind: "write" }] };
+  const c2 = coverage(pretend, SCENARIOS, []);
+  assert.equal(c2.actions.find((a) => a.name === "brandNewBomAction").covered, false);
+  assert.equal(c2.counts.writes, cov.counts.writes + 1);
+});
+
+test("the gap report says expected, actual and the proposed fix for every gap", () => {
+  const md = gapReportMarkdown({
+    run: { started_at: "2026-12-09T10:00:00Z", commit: "abcdef123", branch: "main", status: "done", data: "copy" },
+    summary: summarise([fail("a", "critical")]), inventory: null,
+    results: [fail("a", "critical", { group: "BOM tree", action: "deleteComponent", expected: "refused", actual: "200", fix: "Guard it" })],
+  });
+  for (const part of ["## Critical", "**Expected:** refused", "**Actual:** 200", "**Proposed fix:** Guard it"]) assert.ok(md.includes(part), part);
+});

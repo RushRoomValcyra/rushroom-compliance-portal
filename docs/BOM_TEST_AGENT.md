@@ -1,0 +1,108 @@
+# BOM test agent
+
+Matte 2026-12-09: "test every single action that you can do anywhere in this area … dynamically,
+which means that if we continue to build on this … it shall understand that and include that in
+the test run. Then execute and build a gap report of what was expected and what was the outcome.
+Visualise the agent live."
+
+The agent is `tools/bom-test-agent/`. Its findings show on **Product BOM → Test agent**, live
+while it runs. It never changes live data: every action runs against a throwaway Gateway.
+
+## What one run does
+
+1. **Reads the code** (`discover.mjs`): every `action === "…"` in portal-api and its handlers
+   that reads or writes a BOM table, with its gate (session, Rushroom, admin, service key),
+   whether it writes, the database functions it calls and the screen that calls it; every change
+   kind in `_shared/*-core.mjs`; every database function and trigger on a BOM table, from the
+   migrations. Nothing is listed by hand, so a new action, kind, function or trigger is in the
+   next run.
+2. **Builds a throwaway Gateway** (`stack.mjs`): a private Postgres built from
+   `supabase/migrations`, PostgREST, and the real `portal-api` under Deno, all on 127.0.0.1 with
+   keys made up for the run. `assertLocal` refuses any other address. Order Operations, the
+   storefront and the AI are not reachable from it.
+3. **Copies the live BOM rows in** (`load.mjs`): read once through `bomTestSnapshot` (read only,
+   the agent's key) or from a file. The copy is kept as a baseline and put back before every
+   scenario.
+4. **Checks the copy as it is**: resolves every key in the storefront catalogue (contract v4),
+   runs the invariants and the BOM check. What already would go wrong for an order is a finding
+   under "Live data".
+5. **Generic checks on every action** (`probes.mjs`): no session, a wrong service key, a
+   supplier session, a non-admin on an admin action, another tenant, an empty request; a read
+   must change nothing. These need no recipe, so a new action gets them the day it exists.
+6. **Scenarios** (`scenarios.mjs`): recipes that do what a person does and say what must
+   happen, with the rule's source (a migration, a doc section, a decision). After each one the
+   agent checks the invariants again and resolves every storefront key again: a key that
+   resolves differently without the scenario saying so is a critical gap, because an order
+   would receive something else.
+7. **Coverage**: an action that changes data, a change kind or a database function that no
+   scenario reaches is listed under "No scenario yet". It is never silently skipped.
+8. **Reports**: `reportBomTestRun` while it runs (the page), and `gap-report.md` +
+   `report.json` at the end. Each gap has: expected, actual, severity, proposed fix, rule from.
+
+A gap does not fail the job. The job fails only when the run cannot finish.
+
+## Severity
+
+| severity | meaning |
+|---|---|
+| critical | an order receives something else, or history is lost, and nothing says so |
+| high | a key does not resolve, or a rule the docs state does not hold |
+| medium | data is left in a state the BOM check has to report, or a tool is missing |
+| low | no scenario reaches a helper |
+
+## Where it runs
+
+- **GitHub Actions** (`.github/workflows/bom-test-agent.yml`): every night, on every pull
+  request and push to main that touches the migrations, the functions or the agent, and by hand
+  (the page's **Start a run** opens the workflow). About two minutes.
+- **By hand**: `node tools/bom-test-agent/run.mjs --snapshot rows.json`, with Postgres 15–17,
+  `postgrest` and `deno` on the machine (`BOM_TEST_PG_BIN`, `BOM_TEST_POSTGREST`,
+  `BOM_TEST_DENO` point at them). `--only <regex>` runs some actions or scenarios.
+
+| variable | what |
+|---|---|
+| `BOM_TEST_AGENT_KEY` | the agent's key: the edge function secret and the GitHub secret hold the same value, 32 characters or more |
+| `BOM_TEST_SNAPSHOT_URL` | the Gateway function to copy the rows from |
+| `BOM_TEST_REPORT_URL` | the Gateway function to report to |
+
+The key reads every BOM row of Rushroom's organisation, supplier names and costs included.
+Treat it like the service keys. It cannot change BOM data: `reportBomTestRun` writes only
+`bom_test_runs` and `bom_test_results`.
+
+## The Gateway side (migration 0100)
+
+| | |
+|---|---|
+| `bom_test_runs`, `bom_test_results` | a run and what it found; in `TENANT_TABLES`; the latest 30 runs are kept |
+| `bomTestSnapshot`, `reportBomTestRun` | the agent's two actions, `BOM_TEST_AGENT_KEY` (handlers/bom-test.ts) |
+| `listBomTestRuns`, `getBomTestRun` | the page's two actions, Rushroom only |
+| `_shared/bom-test-core.mjs` | what a report may hold, the summary, the order, what the page gets, `SNAPSHOT_TABLES` |
+| `assets/bom-test-agent.js` | the page |
+
+The page lists what someone must act on: gaps by severity with expected, actual and fix; gaps
+the run before did not have are marked NEW; what the run before had and this one does not is
+listed as fixed; then what has no scenario. Passed checks are not listed. It asks every 2 s
+while a run reports and every 20 s otherwise. A run that has not reported for 3 minutes shows
+as "Stopped reporting".
+
+## Adding to it
+
+- **A new BOM action, kind, function or trigger** needs nothing: it is found, gets the generic
+  checks, and is listed under "No scenario yet" until a recipe covers it.
+- **A recipe** is one entry in `scenarios.mjs`: `covers` (the actions), `kinds`, `dbFunctions`,
+  `source` (where the rule is written) and `run(t)`. Pick rows by shape, never by id. `t.must`
+  records expected against actual; `t.allowKeys` says which keys may resolve differently.
+- **A new BOM table** goes into `SNAPSHOT_TABLES`, or the copy lacks its rows. The test fails
+  until it is there.
+- **An invariant** is one SQL query in `harness.mjs` that returns the rows that break the rule.
+
+`tests/bom-test-agent.test.mjs` holds the pure rules, and fails when a recipe names an action
+or database function that no longer exists.
+
+## First run, 2026-12-09
+
+Run in a cloud container against a copy of the live rows taken the same morning: 106 actions,
+20 change kinds, 22 database functions and 37 triggers found, 19 scenarios run; 746 checks passed; 13 gaps
+(5 critical, 4 high, 4 medium); 58 things without a scenario. The run against a second
+throwaway Gateway as the receiver showed on the page. **Not run:** the GitHub workflow (it
+needs the secret), and nothing against the hosted Gateway.

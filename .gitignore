@@ -34,3 +34,7 @@ tools/drawing-worker/config.json
 tools/geometry-worker/config.json
 tools/drawing-worker/worker.log
 tools/drawing-worker/*.log
+
+# BOM test agent output (names live parts; never commit)
+tools/bom-test-agent/out/
+bom-test-out/

@@ -19,6 +19,8 @@ export const membershipRoleFor = (assigned: string) => MEMBERSHIP_ROLE[assigned]
 // mutable global — so scoping can't race across concurrent requests. Use
 // tdb(table) exactly like db.from(table) for tenant data.
 export const TENANT_TABLES = new Set([
+  // The BOM test agent's runs and what it found (migration 0100, docs/BOM_TEST_AGENT.md).
+  "bom_test_runs", "bom_test_results",
   // Storefront geometry (migration 0098, docs/STOREFRONT_GEOMETRY.md): which storefront mesh a
   // part is, the measured meshes, the STEP → GLB conversions and the approve/reject decisions.
   "storefront_geometry_links", "storefront_geometry_nodes", "cad_geometry_exports", "storefront_geometry_decisions",

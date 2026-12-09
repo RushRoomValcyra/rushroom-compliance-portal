@@ -96,6 +96,7 @@ import { KEY_PROPOSAL_ACTIONS, handleKeyProposalAction, listProposals } from "./
 import { STOREFRONT_GEOMETRY_ACTIONS, handleStorefrontGeometry } from "./handlers/storefront-geometry.ts";
 import { CONSISTENCY_ACTIONS, handleConsistencyAction } from "./handlers/bom-consistency.ts";
 import { NAMING_ACTIONS, handleNamingAction } from "./handlers/naming.ts";
+import { BOM_TEST_ACTIONS, BOM_TEST_AGENT_ACTIONS, handleBomTest, handleBomTestAgent } from "./handlers/bom-test.ts";
 import { loadVariantModel, missingVariants } from "./handlers/variant-coverage.ts";
 import { mappingLookup, plainEdges } from "../_shared/variant-core.mjs";
 import { COST_ACTIONS, handleCostAction } from "./handlers/costs.ts";
@@ -4794,6 +4795,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
     return json({ contract_version: STOREFRONT_KEYS_CONTRACT_VERSION, keys: (catalogRes.data || []).map((row: any) => storefrontKeyForOperations(row, mapped)) });
   }
 
+  // The BOM test agent (0100, docs/BOM_TEST_AGENT.md): a read-only copy of the BOM rows
+  // for its throwaway database, and its findings while it runs. Its own key.
+  if (BOM_TEST_AGENT_ACTIONS.has(action)) return await handleBomTestAgent(action, body, req);
+
+
   // --- Operations → the BOM change log (service authentication only) -------
   // Migration 0084: one row per change that can alter an order's BOM. Order
   // Operations asks for what came after the last id it saw, and flags the open
@@ -8638,6 +8644,11 @@ const handleRequest = async (req: Request): Promise<Response> => {
   // --- Variants at scale (0088): product families, the family grid, the gaps list — read only, paged in SQL --
   if (VARIANT_FAMILY_ACTIONS.has(action)) {
     return await handleVariantFamilyAction(action, body, { role, tdb, organizationId, fetchStorefrontKeys });
+  }
+
+  // --- BOM test agent: its runs and gaps, for BOM → Test agent (0100, docs/BOM_TEST_AGENT.md) --
+  if (BOM_TEST_ACTIONS.has(action)) {
+    return await handleBomTest(action, body, { role, tdb });
   }
 
   // --- Storefront geometry: released CAD → the storefront's meshes (0098, docs/STOREFRONT_GEOMETRY.md) --

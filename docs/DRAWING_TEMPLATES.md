@@ -70,7 +70,7 @@ spacing first, ties to the pair nearer the datum); "shall be" fails verification
 (5) A front edge on the model's x max is drawn (under rules; refused by name without). A bottom
 edge on y max is refused by name under rules. (6) Edges are named by edge word (front, rear,
 bottom, top edge; inside, outside face), and an edge band may be keyed by edge word in a type
-body (`edge_band`; the core carries it, no operation sets it yet). (7) Datum marks: a boxed
+body (`edge_band`; set in a type sandbox's Edge band row, one `set_edge_band` per changed edge, v549). (7) Datum marks: a boxed
 letter with a triangle on each edge a dimension starts from, P front, Q rear, R bottom, S top
 (A, B, C would collide with VIEW A and SECTION B-B), named in the caption. (8) The layout guard
 fails a render by name (exit 4, no file left) when a text falls outside the drawing area; the

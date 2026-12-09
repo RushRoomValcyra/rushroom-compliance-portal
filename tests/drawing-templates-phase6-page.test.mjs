@@ -877,6 +877,36 @@ test("the page, run: the Base sandbox's House style words row — labels are the
   assert.deepEqual(P.sandbox().sb.body.style, { arrow: 8 });
 });
 
+// ---- A type's edge band (the recipe prints it on the edge it names, and refuses a type without one) ----------------
+test("the page, run: a type sandbox's Edge band row — a box per edge, one Set sends only the changed edges, an emptied box takes the band off", live, async () => {
+  const { P, T, ok, host, text, find } = await livePage({});
+  const sb = (await ok("createDrawingTemplateSandbox", { part_type_id: "T1", name: "bands" })).sandbox;
+  await P.dtplOpenSandbox(sb.id); await P.settle();
+  const row = () => host.querySelectorAll(".dtpl-style")[2];
+  const box = (k) => row().querySelectorAll("input")[["front", "rear", "bottom", "top"].indexOf(k)];
+  const set = () => find(row(), "button", "Set")[0];
+  assert.equal(text(row()), "Front edge band Rear edge band Bottom edge band Top edge band Set");
+  assert.deepEqual(["front", "rear", "bottom", "top"].map((k) => box(k).value), ["", "", "", ""]);
+  assert.equal(set().disabled, true, "off until a box moves");
+  box("front").value = "EB 1.2 R1"; await box("front").fire("input");
+  box("rear").value = " EB 0.5 R0.5 "; await box("rear").fire("input");
+  assert.equal(set().disabled, false);
+  const mark = P.seen.calls.length;
+  await set().click(); await P.settle();
+  assert.deepEqual(P.seen.calls.slice(mark).filter((c) => c === "applyDrawingTemplateOps"), ["applyDrawingTemplateOps"], "one apply");
+  assert.deepEqual(P.sandbox().sb.body.edge_band, { front: "EB 1.2 R1", rear: "EB 0.5 R0.5" });
+  assert.deepEqual(T("drawing_template_changes").find((c) => c.id === sb.id).operations.map((o) => [o.op, o.edge, o.text]),
+    [["set_edge_band", "front", "EB 1.2 R1"], ["set_edge_band", "rear", "EB 0.5 R0.5"]]);
+  assert.match(text(host.querySelector(".drawing-rail")), /Edge band on the front edge: EB 1\.2 R1/);
+  assert.deepEqual(["front", "rear"].map((k) => box(k).value), ["EB 1.2 R1", "EB 0.5 R0.5"], "the row shows the sandbox's bands");
+  assert.equal(set().disabled, true);
+  // Only the changed box is sent; emptied, the band comes off.
+  box("rear").value = ""; await box("rear").fire("input");
+  await set().click(); await P.settle();
+  assert.deepEqual(P.sandbox().sb.body.edge_band, { front: "EB 1.2 R1" });
+  assert.deepEqual(T("drawing_template_changes").find((c) => c.id === sb.id).operations.slice(-1).map((o) => [o.op, o.edge, o.text]), [["set_edge_band", "rear", null]]);
+});
+
 // ---- The 3D cover's face per part type (FACE contract F7-F8, docs/DRAWING_TEMPLATES.md "3D cover") ----------------
 // The page on the real portal-api: the select in a TYPE sandbox, one apply, the Change line, the preview's Effect
 // (the pump writes each side's effective cover: the Base's on/off + the type's face), ONE Save, the saved type's row.
@@ -894,8 +924,10 @@ test("the page, run: a type sandbox's '3D cover face' — one row, Set, the Chan
   const row = () => styleRows()[0];
   const face = () => row().querySelectorAll("select")[0];
   const set = () => find(row(), "button", "Set")[0];
-  // One row, the label outside the box, no other words; a type sandbox has no House style row. The Recipe row follows it (v508).
-  assert.equal(styleRows().length, 2);
+  // One row, the label outside the box, no other words; a type sandbox has no House style row. The Recipe row follows it (v508),
+  // then the Edge band row: a box per edge, one Set.
+  assert.equal(styleRows().length, 3);
+  assert.equal(text(styleRows()[2]), "Front edge band Rear edge band Bottom edge band Top edge band Set");
   assert.equal(text(styleRows()[1]), "Recipe None Plinth Removable back panel Fixed back panel Loose shelf / top panel Fixed / LED shelf Bottom panel Drawer front Universal plinth Edge-drilled shelf Door Side panel Shared side panel Drawer installation panel Set");
   assert.equal(text(row()), "3D cover face As the Base Inside face Outside face Set");
   assert.equal(face().value, "");

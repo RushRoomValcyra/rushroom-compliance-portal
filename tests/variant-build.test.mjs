@@ -243,3 +243,13 @@ test("migration 0087: two functions, one per save, org-scoped and closed to clie
   const handler = read("supabase/functions/portal-api/handlers/variant-edit.ts");
   assert.match(handler, /db\.rpc\(w\.fn, \{ p_org: ctx\.organizationId/);
 });
+
+test("a retired stocked variant is never taken from the shelf; the generic builds instead (0095)", () => {
+  const live = keyResult(graphFromRows(rows()), keys[0]).articles.map((a) => a.id);
+  assert.ok(live.includes("v1"), "the stocked variant is picked while it is live");
+  const r = rows();
+  r.components.find((c) => c.id === "v1").lifecycle_status = "inactive";
+  const after = keyResult(graphFromRows(r), keys[0]).articles.map((a) => a.id).sort();
+  assert.ok(!after.includes("v1"));
+  assert.deepEqual(after.filter((id) => ["pwc", "hcs", "hinge"].includes(id)).sort(), ["hcs", "hinge", "pwc"]);
+});

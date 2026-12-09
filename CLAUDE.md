@@ -164,6 +164,9 @@ Names from fields (0093, three new tables; docs/BOM_CONSISTENCY.md §10): naming
         (Position/Type words, never renamed); bom_components.name_series_id, name_size_id, name_position_id, name_type_id,
         module_depth_mm, module_height_mm, name_variant, main_component_id, supplier_description; part_types.drawn. The name
         is built in _shared/naming-core.mjs; the BOM check compares it exactly for parts whose fields are filled
+Assembly names, step 2 (0095, no new table; docs/BOM_CONSISTENCY.md §10 "Step 2"): 34 main parts and 56 Prepared
+        assemblies carry their fields and the built name (White is said Snow White); hanger_* keys map to the Rod Seat
+        assemblies; a retired stocked variant is never picked by the resolver
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a
@@ -192,6 +195,6 @@ Component types (PROP-058): part | raw_material | sub_assembly |
         phantom_assembly (structural only) | finished_good | spare_part | product_family
 
 ## Current state
-Frontend cache version: ?v=539 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=537)
+Frontend cache version: ?v=540 (app.js, viewer.js, styles.css; api.js ?v=434; bom-impact-core.mjs ?v=511; variant-core.mjs ?v=525; family-actions-core.mjs ?v=535; drawing-spec-core.mjs ?v=539, template-rules-core.mjs ?v=508; standard-costs.js ?v=491; naming-core.mjs ?v=540)
 Last SYSTEM_OVERVIEW audit: 2026-09-24
 PROP-012 (multi-tenant SaaS): IN PROGRESS — do not break organization_id logic

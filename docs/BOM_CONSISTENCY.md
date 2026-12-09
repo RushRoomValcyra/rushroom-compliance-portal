@@ -177,8 +177,34 @@ nothing and changes no BOM data.
   lines are not flagged; they show the old name until they are resolved again. Costing and picking unchanged.
 - **Code:** `_shared/naming-core.mjs` (builder, findings, release state; tests/naming.test.mjs), portal-api
   `handlers/naming.ts` (getNamingLists, getComponentNaming, saveComponentNaming, saveNamingWord).
-- **Not done:** filling the fields on the live parts (step 2, with the rename batch), refusing changes on
-  released parts (step 3), and Drawing Templates still list every part type, `drawn` or not.
+- **Not done:** refusing changes on released parts (step 3), and Drawing Templates still list every part
+  type, `drawn` or not.
+
+### Step 2: the clean sheet (2026-12-09, migration 0095)
+
+Matte 2026-12-09, "Apply as recommended" on the rename sheet (https://claude.ai/artifact/UFXrYyKyKmCQgeVMWPKHnw),
+after the staging orders were wiped (Dec 8).
+
+- **34 main parts** get Size, Position, Type and Item, and the built name. White is said Snow White (the register's
+  label). Doors with the cutout say Cutout. The 388 door is "S Left/Right Cutout Door (L Middle)": the Variant word
+  may now carry parentheses (CHECK widened). Part types Back panel / Side panel are said Back Panel / Side Panel.
+- **56 Prepared assemblies** get their main part and the built name. The five No Handle doors get
+  `handle_type: none`, so their name says it. A generic keeps a Type word that no variant group of its own picks
+  (a generic drawer front stays "Cutout"), and an assembly with a part type of its own uses it as the Item
+  ("Prepared L Drawer Box"): two builder rules added in naming-core.mjs.
+- **hanger_s / _m / _l** point at the Rod Seat and Rod Assemblies (hanger ×1 + EURO 10.5 ×4), new mapping
+  revision each. The kits are "Module Common Parts Kit - Snow White" (free names). The panel-only door
+  RR-202609-H7EEGK5Z (no key, nothing holds it) is retired.
+- **Resolver:** a retired stocked variant is no longer taken from the shelf (planner-resolver-core.mjs); the
+  generic builds instead. Needed when the old drawer sets are retired.
+- **End to end:** keys unchanged except the three hanger keys, which now bring 4 EURO 10.5 screws each to the
+  order, the pick list and the cost. Every other key resolves to the same articles; names only change in display.
+  No open orders on staging. The 33 panels get a part type; only Side Panel has a template, so the Middle Side
+  Panel joins it at the next render and the others keep the Base.
+- **Checked:** the names in 0095 against the builder (tests/assembly-names.test.mjs); 0095 run on a local
+  database; every precondition (one component per suffix, main part held, words and types present, hanger
+  targets, H7EEGK5Z unused) read on live before the PR.
+- **Next:** the drawer restructure (box, front, runner panels, set) in its own migration.
 
 ## End to end
 

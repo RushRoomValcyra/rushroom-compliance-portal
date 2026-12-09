@@ -18188,6 +18188,7 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
         edgeSlot,
         ...(!S.isBase ? dtplSbTypeCover(S) : []),
         ...(!S.isBase ? dtplSbTypeRecipe(S) : []),
+        ...(!S.isBase ? dtplSbTypeBands(S) : []),
         el("h4", { class: "drawing-rail-h" }, `Rules (${rules.length})`),
       );
       const refPart = S.parts.find((c) => c.is_reference) || {};
@@ -20328,6 +20329,36 @@ body{font-family:system-ui,sans-serif;background:#fff;color:#111}
       };
       recipe.addEventListener("change", sync);
       return [el("div", { class: "dr-row dtpl-style" }, [dtplField("Recipe", recipe), set])];
+    }
+
+    // ---- A type sandbox: the edge band on each edge ("Edge band") ----
+    // One row, as the Recipe row above it: Front edge · Rear edge · Bottom edge · Top edge, a text box each
+    // (EB 1.2 R1), one Set. A recipe prints the band on the edge it names and refuses a part type without one.
+    // Only the boxes that changed are sent, one set_edge_band each; an emptied box takes the band off (null).
+    function dtplSbTypeBands(S) {
+      const RC = dtplRC();
+      if (!RC || !RC.BAND_EDGES) return [];
+      const now = (S.sb.body || {}).edge_band || {};
+      const boxes = RC.BAND_EDGES.map((k) => {
+        const box = dtplInput(`${k} edge band`, now[k] || "");
+        box.maxLength = RC.NAME_MAX || 60;
+        box.style.width = "7rem";
+        return [k, box];
+      });
+      const set = el("button", { class: "btn btn-xs", type: "button", disabled: true }, "Set");
+      const changed = () => boxes.filter(([k, box]) => box.value.trim() !== (now[k] || ""));
+      const sync = () => { set.disabled = !changed().length; };
+      const go = () => {
+        if (set.disabled) return;
+        dtplSbApply(S, changed().map(([k, box]) => ({ op: "set_edge_band", edge: k, text: box.value.trim() || null })), { btn: set });
+      };
+      set.onclick = go;
+      for (const [, box] of boxes) {
+        box.addEventListener("input", sync);
+        box.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+      }
+      const word = (k) => `${k[0].toUpperCase()}${k.slice(1)} edge band`;
+      return [el("div", { class: "dr-row dtpl-style" }, [...boxes.map(([k, box]) => dtplField(word(k), box)), set])];
     }
 
     // The House style words (WORDS + LEGEND §4.3), under the same heading: one box per

@@ -204,7 +204,47 @@ after the staging orders were wiped (Dec 8).
 - **Checked:** the names in 0095 against the builder (tests/assembly-names.test.mjs); 0095 run on a local
   database; every precondition (one component per suffix, main part held, words and types present, hanger
   targets, H7EEGK5Z unused) read on live before the PR.
-- **Next:** the drawer restructure (box, front, runner panels, set) in its own migration.
+- **Deployed** 2026-12-09 08:18 UTC by Matte (0095 live; portal-ai v96, portal-cellar v57, portal-api v299).
+
+### Step 3: drawers follow the door pattern (2026-12-09, migration 0096)
+
+Approved with the rename sheet (Matte 2026-12-09 07:54 UTC). Drawers are a stocked **box** and a stocked **front
+with its grip**, combined at the hub, like the doors. Bottom and back are variant groups from the start, though
+only Snow White exists: they will come in three colours.
+
+| Assembly | Holds | Stage |
+|---|---|---|
+| Prepared L Drawer Box (generic) | Hettich side profile set ×1, bottom group ×1 and back group ×1 (fixed Snow White), panhead ×6 | hub |
+| Prepared L Drawer Box - Snow White | the same, plain links; variant of the box | hub |
+| Prepared L Cutout Drawer Front (generic) | front group ×1 (key colour), grip group ×1 (cutout, colour by grip_from_handle), Hospa ×3 (M ×6), Hettich front fastener set ×1 | hub |
+| Prepared L Cutout Drawer Front - Snow White - Silver / White Cutout Handle | the same, plain links; variants of the front | hub |
+| Prepared Left / Right Drawer Runner Panel (shared by L and M) | universal installation panel ×1, Hettich runner L or R ×2, EURO ×6 | site |
+| Prepared L Drawer Set (the key's target, same id) | box ×2 and front ×2 (no stage), Left and Right runner panel ×1 (site), panel fixing screw ×8 (site) | |
+
+- **New parts:** Drawer Side Profile Set 9255307 (alt. 9353406) €19.08, Drawer Runner - Left 9256872 (alt.
+  9303780) €9.53, Right 9256873 (alt. 9303781) €9.53, Drawer Front Fastener Set 9255838 €1.36. OEM number in
+  `manufacturer_part_number`, the alternative in `custom_specs.alternative_order_no`, cost EUR ex VAT, not landed.
+- **The grip group** varies by handle_type and handle_colour (was grip_colour); the grips are cutout. So a front
+  variant reads "… - Silver Cutout Handle" like a door.
+- **Part types** Drawer Front, Drawer Back, Drawer Bottom (drawn), Drawer Box, Drawer Set (not drawn). Drawer Back and
+  Drawer Bottom are their own types, since "L Bottom - Snow White" already is the carcass bottom.
+- **Generic:** an assembly that holds a generic is generic too (`genericAssemblies` in naming-core.mjs), so the set
+  is named "Prepared L Drawer Set", not "… - Snow White".
+- **Retired** (0083 closes their links): the four COMPLETE Drawer Set variants, the two "Prepared Drawer Set
+  Excluding Front" assemblies and the two purchased "Drawer Set ex Front" parts.
+- **ASSUMED:** Hospa screws per front = half the old set's (L 3, M 6); bottom and back fixed Snow White (switch the
+  slot to the key's colour when they come in more); box and front links on the set have no stage, so the set is
+  never one pick article. The new bottom and back groups are not added to the Wardrobe product family yet: their slot
+  is fixed, so a Cashmere bottom would show as missing in the grid without any key needing it.
+- **End to end:** the keys drawer_set_l / _m still point at the same set ids. A key now takes 2 boxes and 2 fronts
+  off the shelf (two pre-assembly articles instead of one), and on site the 2 installation panels, 4 runners (2 L,
+  2 R), 12 EURO and 8 panel fixing screws. The 500 SEK purchased "Drawer Set ex Front" leaves the cost; the Hettich
+  parts come in. A colour with no front yet (Cashmere) blocks the key as before. No open orders on staging. The
+  grip column in the family grid moves to handle colour, so black and gold show as Not created there, as for the door
+  cutout handle row.
+- **Checked:** 0096 on a local copy with the live drawer rows: before, each key took the old COMPLETE set variant;
+  after, the articles above, the BOM check lists no name finding, and only the six box and front variants are
+  pre-assemblies. tests/drawer-restructure.test.mjs.
 
 ## End to end
 

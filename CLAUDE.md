@@ -167,6 +167,10 @@ Names from fields (0093, three new tables; docs/BOM_CONSISTENCY.md §10): naming
 Assembly names, step 2 (0095, no new table; docs/BOM_CONSISTENCY.md §10 "Step 2"): 34 main parts and 56 Prepared
         assemblies carry their fields and the built name (White is said Snow White); hanger_* keys map to the Rod Seat
         assemblies; a retired stocked variant is never picked by the resolver
+Drawers as box + front (0096, no new table; docs/BOM_CONSISTENCY.md §10 "Step 3"): the drawer set holds a generic box
+        (profile set, bottom and back groups, panhead) and a generic front (front and grip groups); each resolves to a
+        stocked variant combined at the hub; Left/Right runner panels go on site; the grip group varies by handle_type,
+        handle_colour; an assembly that holds a generic is generic (genericAssemblies); 4 Hettich parts with costs
 Proposed actions for unmapped keys (no migration; docs/PLANNER_MAPPINGS.md "Proposed actions"): the rules in
         _shared/key-proposal-core.mjs propose per unmapped key: map (an older key name), copy a sibling's assembly in the
         new colour or size and map it, storefront only (dropped by the storefront, quiet 30 days), or open (the AI and a

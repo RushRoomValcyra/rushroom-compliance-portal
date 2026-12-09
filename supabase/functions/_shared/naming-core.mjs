@@ -128,6 +128,24 @@ export function buildName(c, components, L, { generic = false } = {}) {
 }
 
 /**
+ * The generic assemblies: those that hold a variant-group link, and those that hold a
+ * generic (a drawer set holds the generic box and front, 0096). A generic's name leaves
+ * the values out.
+ * @param {Array<{parent_id:string, child_id?:string|null, child_group_id?:string|null, family_group_id?:string|null}>} edges open links
+ * @returns {Set<string>}
+ */
+export function genericAssemblies(edges) {
+  const generic = new Set((edges || []).filter((e) => e.child_group_id || e.family_group_id).map((e) => e.parent_id));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const e of edges || []) {
+      if (e.child_id && generic.has(e.child_id) && !generic.has(e.parent_id)) { generic.add(e.parent_id); grew = true; }
+    }
+  }
+  return generic;
+}
+
+/**
  * Guard 1 and guard 3 over the active components whose naming fields are filled.
  * @param {Record<string,object>} components by id
  * @param {ReturnType<typeof namingLists>} L

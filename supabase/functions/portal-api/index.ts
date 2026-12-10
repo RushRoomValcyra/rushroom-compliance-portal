@@ -14833,6 +14833,19 @@ const handleRequest = async (req: Request): Promise<Response> => {
     if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
     const { edge_id, variant_condition } = body;
     if (!edge_id) return json({ error: "edge_id required" }, 400);
+    if (variant_condition != null) {
+      // A stocked variant is taken off the shelf whole, so a condition on one of its
+      // links is never read; and a generic's variants follow it (0099).
+      const { data: link } = await tdb("bom_edges").select("parent_id").eq("id", edge_id).maybeSingle();
+      if (!link) return json({ error: "Link not found" }, 404);
+      const [{ data: parent }, { data: kids }] = await Promise.all([
+        tdb("bom_components").select("name, variant_of_id").eq("id", link.parent_id).maybeSingle(),
+        tdb("bom_components").select("id").eq("variant_of_id", link.parent_id).not("lifecycle_status", "in", "(inactive,replaced)").limit(1),
+      ]);
+      if (parent?.variant_of_id || (kids || []).length) {
+        return json({ error: `${parent?.name ?? "This assembly"} is ${parent?.variant_of_id ? "a stocked variant" : "a generic with stocked variants"}: a stocked variant cannot hold a condition.` }, 400);
+      }
+    }
     const { error } = await db.from("bom_edges")
       .update({ variant_condition: variant_condition ?? null })
       .eq("id", edge_id).eq("organization_id", organizationId);

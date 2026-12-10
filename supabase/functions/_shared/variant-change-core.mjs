@@ -382,6 +382,7 @@ export function applyVariantChange(input, change) {
       const v = plan.variants.find((x) => x.code === c);
       if (!v) problems.push(`${c.replace(/;/g, ", ")} is not a combination this assembly makes`);
       else if (v.exists) problems.push(`${v.existing.part_number || v.existing.name} already holds ${c.replace(/;/g, ", ")}`);
+      else if (v.retired) problems.push(`${v.retired.part_number || v.retired.name} holds ${c.replace(/;/g, ", ")} and is retired. Set it active again instead of making a second one.`);
     }
     const make = plan.variants.filter((v) => !v.exists && wanted.has(v.code));
     if (!plan.problems.length && !problems.length && !make.length) {
@@ -629,11 +630,16 @@ export function planVariants(rows, genericId) {
   walk(0, {}, {});
 
   const existing = rows.components.filter((c) => c.variant_of_id === gen.id && live(c));
+  // A retired variant still holds its combination (one article per combination, 0085):
+  // it is set active again, never made a second time.
+  const retiredVariants = rows.components.filter((c) => c.variant_of_id === gen.id && !live(c));
   const variants = [...found.values()].map((v) => {
     const have = existing.find((c) => variantCode(c.attributes || {}) === v.code);
+    const gone = have ? null : retiredVariants.find((c) => variantCode(c.attributes || {}) === v.code);
     const ordered = Object.fromEntries(order.filter((a) => a in v.attributes).map((a) => [a, v.attributes[a]]));
     const name = `${gen.name} - ${Object.entries(ordered).map(([a, x]) => valueLabel(rows, a, x)).join(" ")}`;
-    return { ...v, attributes: ordered, name, exists: !!have, existing: have ? { id: have.id, part_number: have.part_number ?? null, name: have.name } : null };
+    return { ...v, attributes: ordered, name, exists: !!have, existing: have ? { id: have.id, part_number: have.part_number ?? null, name: have.name } : null,
+      retired: gone ? { id: gone.id, part_number: gone.part_number ?? null, name: gone.name } : null };
   }).sort((a, b) => a.code.localeCompare(b.code));
   const made = new Set(variants.map((v) => v.code));
   const stray = existing.filter((c) => !made.has(variantCode(c.attributes || {})))

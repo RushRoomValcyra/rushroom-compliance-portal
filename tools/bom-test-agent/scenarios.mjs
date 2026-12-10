@@ -599,4 +599,275 @@ export const SCENARIOS = [
       t.expect("Not stocked again: the order gets the parts as before", "the same lines as at the start", back.lines.join("|") === before.lines.join("|"), back.lines.slice(0, 3));
     },
   },
+  // ================================ Batch 1 of the uncovered (2026-12-10) ================================
+  {
+    id: "variants.make", group: "Generic and stocked variants", title: "Make variants makes the stocked combination that is missing",
+    covers: ["previewVariantChange", "saveVariantChange", "checkBomConsistency"], kinds: ["make_variants"], dbFunctions: ["variant_make_variants", "variant_twin_edge", "variant_child_pick", "variant_pick_member"], source: "migrations 0087, 0090, 0108; docs/PLANNER_MAPPINGS.md, Variants page phase C and Retire and stocked-only Make variants",
+    async run(t) {
+      const g = await cleanGeneric(t); if (!g) t.skip("no clean generic");
+      const list = await t.api("previewVariantChange", { change: { kind: "make_variants", generic_id: g.id } });
+      const have = (list.json?.variants?.variants || []).filter((v) => v.exists);
+      if (!have.length) t.skip("the generic has no stocked variant to make again");
+      const count = () => n(t.one(`select count(*) as n from bom_components where ${ORG(t)}`).n);
+      const c0 = count();
+      t.expect("Without ticked combinations the preview lists them and offers no save", "a problem line, nothing made", list.status === 200 && (list.json.problems || []).length > 0 && count() === c0, `${list.status} ${JSON.stringify(list.json?.problems)}`);
+      // One combination goes missing the way a new colour makes it missing: the generic has no variant for it.
+      const old = have[0];
+      const oldRows = t.sql(openLinks(old.existing.id));
+      t.exec(`set session_replication_role = replica; update bom_components set variant_of_id = null where id='${old.existing.id}'`);
+      const change = { kind: "make_variants", generic_id: g.id, codes: [old.code] };
+      const pv = await t.api("previewVariantChange", { change });
+      t.expect("The preview offers the missing combination", "no problems, one variant to make", pv.status === 200 && !(pv.json.problems || []).length && (pv.json.variants?.make || []).join() === old.code, `${pv.status} ${JSON.stringify(pv.json?.problems)} make ${JSON.stringify(pv.json?.variants?.make)}`, { severity: "high" });
+      const stale = await t.api("saveVariantChange", { change, fingerprint: "stale" });
+      t.expect("A save with another fingerprint than the preview's is refused", "refused, nothing made", stale.status >= 400 && count() === c0, `${stale.status}; ${count() - c0} new articles`, { severity: "high", source: "_shared/variant-change-core.mjs: the parity rule of 0086" });
+      const sv = await t.api("saveVariantChange", { change, fingerprint: pv.json?.fingerprint });
+      const made = t.one(`select id, name, lifecycle_status, is_stocked, attributes, part_number from bom_components where variant_of_id='${g.id}' and attributes = '${JSON.stringify(old.attributes).replace(/'/g, "''")}'::jsonb`);
+      t.expect("Make variants is saved: one new active stocked variant with the combination", "200, a new article under the generic, active and stocked", sv.status === 200 && !!made && made.lifecycle_status === "active" && made.is_stocked === true && count() === c0 + 1, `${sv.status} ${JSON.stringify(sv.json).slice(0, 200)}; ${JSON.stringify(made)}; ${count() - c0} new articles`, { severity: "critical" });
+      if (!made) return;
+      const rows = t.sql(openLinks(made.id));
+      const sig = (r) => r.map((x) => `${x.child_id}|${x.quantity}|${x.fitting_stage}`).sort().join(";");
+      t.expect("The new variant holds the same parts as the variant that held the combination before", `${oldRows.length} rows: same parts, quantities and stages`, sig(rows) === sig(oldRows), rows.map((x) => `${x.quantity} × ${x.name} ${x.fitting_stage || ""}`), { severity: "critical", source: "migration 0099: a group link picks the variant's member; 0108: a variant holds the variants of what its generic holds" });
+      t.expect("The new variant holds parts, never a variant group", "no group link", rows.every((x) => x.child_id && !x.child_group_id), rows.filter((x) => x.child_group_id).length, { severity: "critical", source: "migration 0099" });
+      const drift = ((await t.api("checkBomConsistency")).json?.variant_drift || []).filter((d) => d.variant?.id === made.id);
+      t.expect("The BOM check finds the new variant equal to its generic", "no variant_drift row", drift.length === 0, drift.map((d) => d.diffs));
+      const again = await t.api("previewVariantChange", { change });
+      t.expect("The same combination cannot be made twice", "the preview says the variant already holds it", (again.json?.problems || []).some((x) => /already holds/.test(x)), JSON.stringify(again.json?.problems), { severity: "high" });
+      const bogus = await t.api("previewVariantChange", { change: { kind: "make_variants", generic_id: g.id, codes: ["panel_colour=test_agent_no_such_colour"] } });
+      t.expect("A combination the variant groups do not make is refused", "a problem line", (bogus.json?.problems || []).length > 0, JSON.stringify(bogus.json?.problems));
+      // A retired stocked variant: the screen must not offer a save the database then refuses.
+      const ret = await t.api("setComponentStatus", { component_id: made.id, lifecycle_status: "inactive", replacement_note: "test agent" });
+      if (ret.status === 200) {
+        const p2 = await t.api("previewVariantChange", { change });
+        const offers = p2.status === 200 && !(p2.json.problems || []).length;
+        const s2 = offers ? await t.api("saveVariantChange", { change, fingerprint: p2.json.fingerprint }) : null;
+        t.expect("After its variant is retired, the preview says to set it active again", "a problem line naming the retired variant, no save offered", !offers && (p2.json?.problems || []).some((x) => /retired/.test(x)), offers ? `the preview offers the save, the save answers ${s2.status} ${JSON.stringify(s2.json).slice(0, 200)}` : JSON.stringify(p2.json?.problems), { severity: "medium", source: "migration 0085: one article per combination under a generic, retired ones included", fix: "planVariants must name a retired variant that holds the combination instead of offering to make it again." });
+      }
+      await t.reset();
+    },
+  },
+  {
+    id: "generic.impact", group: "Generic and stocked variants", title: "A change on a generic names its stocked variants and the keys before it is saved",
+    covers: ["previewBomImpact"], kinds: ["add", "quantity", "stage", "match_generic", "stocked"], dbFunctions: ["stocked_variants_of"], source: "CLAUDE.md: every BOM change shows its impact end to end; docs/PLANNER_MAPPINGS.md, Stocked variants follow their generic (Impact); docs/BOM_IMPACT.md",
+    async run(t) {
+      const g = await cleanGeneric(t); if (!g) t.skip("no clean generic");
+      const vs = variantsOf(t, g.id);
+      const keys = t.sql(`select source_key from planner_mappings where ${ORG(t)} and is_active and target_component_id='${g.id}'`).map((r) => r.source_key);
+      for (const kind of ["add", "quantity", "stage", "match_generic"]) {
+        const r = await t.api("previewBomImpact", { component_id: g.id, change: { kind, from: 1, to: 2 } });
+        const named = new Set((r.json?.variants || []).map((v) => v.id));
+        t.expect(`Impact of "${kind}" on ${g.name}: every active stocked variant is named`, `${vs.length} stocked variants`, r.status === 200 && vs.every((v) => named.has(v.id)), `${r.status}; ${named.size} named`, { severity: "high" });
+        const got = JSON.stringify(r.json?.keys || []);
+        t.expect(`Impact of "${kind}" on ${g.name}: the keys mapped to the generic are named`, keys.length ? `${keys.length} keys` : "no key maps to it", keys.every((k) => got.includes(k)), `${(r.json?.keys || []).length} keys in the answer`, { severity: "high" });
+        t.expect(`Impact of "${kind}": open orders are answered honestly`, "orders.status says ok, not_connected or failed, never silently empty", ["ok", "not_connected", "failed"].includes(r.json?.orders?.status), JSON.stringify(r.json?.orders).slice(0, 120));
+      }
+      const a = plainKeyedAssembly(t);
+      if (a) {
+        const r = await t.api("previewBomImpact", { component_id: a.id, change: { kind: "stocked", to: true } });
+        const k = (r.json?.keys || []).find((x) => x.source_key === a.source_key);
+        t.expect(`Impact of "stocked" on ${a.name}: its key is named`, `${a.source_key}`, r.status === 200 && !!k, `${r.status} ${JSON.stringify(k).slice(0, 200)}`, { severity: "high", source: "docs/BOM_IMPACT.md change kind stocked" });
+      }
+      const none = await t.api("previewBomImpact", { component_id: "00000000-0000-4000-8000-000000000000", change: { kind: "add" } });
+      t.expect("Impact for a part that does not exist is refused", "4xx", none.status >= 400 && none.status < 500, `${none.status}`, { severity: "low" });
+    },
+  },
+  {
+    id: "prepare.wrap", group: "BOM tree", title: "Wrap a part in a Prepared assembly",
+    covers: ["wrapInPrepared"], dbFunctions: ["bom_wrap_in_prepared"], source: "migrations 0042-0044 bom_wrap_in_prepared; 0099 (variants follow their generic); 0104 (a retired part holds no open link)",
+    async run(t) {
+      const a = plainKeyedAssembly(t); if (!a) t.skip("no plain assembly with an exact key");
+      const b = await newPart(t, "TEST AGENT wrap holder", "sub_assembly");
+      const p = await newPart(t, "TEST AGENT wrap part");
+      await t.must("addBomEdge", { parent_id: a.id, child_id: p.id, quantity: 3 });
+      await t.must("setEdgeFittingStage", { edge_id: linkTo(t, a.id, p.id).id, fitting_stage: "hub" });
+      await t.must("addBomEdge", { parent_id: b.id, child_id: p.id, quantity: 5 });
+      const before = await t.resolve(a.source_type, a.source_key);
+      t.allowKeys((d) => d.added.concat(d.removed).every((l) => l.includes(p.part_number)), "the test part reaches these keys");
+      const w = await t.api("wrapInPrepared", { part_id: p.id, parent_id: a.id });
+      const wrapper = w.json?.wrapper_id && t.one(`select id, name, type, lifecycle_status from bom_components where id='${w.json.wrapper_id}'`);
+      t.expect("Wrap under one assembly is saved", "200, a new Prepared assembly, one link moved", w.status === 200 && !!wrapper && w.json.relinked === 1, `${w.status} ${JSON.stringify(w.json).slice(0, 200)}`, { severity: "high" });
+      if (!wrapper) return;
+      t.expect("The Prepared assembly is active", "active: an assembly that holds an open link is live", wrapper.lifecycle_status === "active", wrapper.lifecycle_status, { severity: "high", source: "migration 0104: a retired part cannot hold an open link; Matte 2026-12-09: a copy starts active", fix: "bom_wrap_in_prepared inserts the wrapper without a status, so it gets the column default (inactive). Insert it active." });
+      const la = linkTo(t, a.id, wrapper.id), lb = linkTo(t, b.id, p.id), inner = linkTo(t, wrapper.id, p.id);
+      t.expect("The chosen assembly now holds the Prepared assembly with the old quantity and stage", "quantity 3, hub, and no open link to the part itself", !!la && la.quantity === 3 && la.fitting_stage === "hub" && !linkTo(t, a.id, p.id), la);
+      t.expect("The Prepared assembly holds the part once", "one open link, quantity 1", !!inner && inner.quantity === 1, inner);
+      t.expect("The other assembly that holds the part is untouched", "still holds the part, quantity 5", !!lb && lb.quantity === 5 && !linkTo(t, b.id, wrapper.id), lb);
+      const after = await t.resolve(a.source_type, a.source_key);
+      t.expect(`An order for ${a.source_key} gets the same lines as before the wrap`, "unchanged: a Prepared assembly that is not stocked is opened", JSON.stringify(after.lines) === JSON.stringify(before.lines), after.lines.filter((l) => !before.lines.includes(l)).concat(after.status), { severity: "critical", source: "docs/PLANNER_MAPPINGS.md resolver" });
+      await t.refused("wrapInPrepared", { part_id: b.id, parent_id: a.id }, "An assembly we build ourselves gets no Prepared assembly", { because: "only a part, or an assembly we buy complete" });
+      // Everywhere, on a part a generic and its stocked variants hold: each ends with ONE Prepared row.
+      const g = await cleanGeneric(t);
+      const row = g && t.one(`select e.child_id, c.name from bom_edges e join bom_components c on c.id=e.child_id where e.parent_id='${g.id}' and e.effective_to is null and e.child_id is not null and c.type='part' and not e.is_reference
+        and not exists (select 1 from component_variant_members m where m.component_id=e.child_id) order by c.name limit 1`);
+      if (row) {
+        const holders = t.sql(`select distinct e.parent_id from bom_edges e where e.child_id='${row.child_id}' and e.effective_to is null and not e.is_reference`).map((r) => r.parent_id);
+        const w2 = await t.api("wrapInPrepared", { part_id: row.child_id, replace_everywhere: true });
+        const wid = w2.json?.wrapper_id;
+        const bad = !wid ? holders : holders.filter((h) => n(t.one(`select count(*) as n from bom_edges where parent_id='${h}' and child_id='${wid}' and effective_to is null`).n) !== 1 || linkTo(t, h, row.child_id));
+        t.expect(`Wrap everywhere on ${row.name}: the generic, its stocked variants and every other holder get the Prepared assembly once`, `${holders.length} holders, each with one open link to the Prepared assembly and none to the part`, w2.status === 200 && bad.length === 0, `${w2.status} ${JSON.stringify(w2.json).slice(0, 160)}; ${bad.length} of ${holders.length} holders wrong`, { severity: "critical", source: "migration 0099: a link saved on a generic is made in each stocked variant in the same transaction", fix: "bom_wrap_in_prepared walks every holder's link, and the 0099 trigger has already moved the stocked variants' links when the generic's link moved. Walk generics first and skip links the sync already closed, as 0109 does for Replace everywhere." });
+        const drift = ((await t.api("checkBomConsistency")).json?.variant_drift || []).filter((d) => d.generic?.id === g.id);
+        t.expect("After the wrap the stocked variants still equal their generic", "no variant_drift row", drift.length === 0, drift.map((d) => `${d.variant?.name}: ${JSON.stringify(d.diffs).slice(0, 120)}`), { severity: "high" });
+      }
+      await t.reset();
+    },
+  },
+  {
+    id: "names.copy_and_change", group: "Names", title: "Copy and change makes a draft article; name fields on a released article stay",
+    covers: ["copyAndChange", "saveComponentNaming", "getComponentNaming", "getNamingLists"], dbFunctions: ["component_copy_and_change", "component_is_released"], source: "migration 0097; docs/BOM_CONSISTENCY.md §10 Step 4",
+    async run(t) {
+      const lists = (await t.api("getNamingLists", {})).json || {};
+      const rel = t.one(`select c.id, c.name, c.part_number, c.type, c.attributes, c.name_size_id, c.name_variant from bom_components c where c.${ORG(t)} and c.lifecycle_status='active' and public.component_is_released(c.id)
+        and c.name_size_id is not null and c.name_variant is null and c.type='sub_assembly' and exists (select 1 from bom_edges e where e.parent_id=c.id and e.effective_to is null) order by c.name limit 1`)
+        || t.one(`select c.id, c.name, c.part_number, c.type, c.attributes, c.name_size_id, c.name_variant from bom_components c where c.${ORG(t)} and c.lifecycle_status='active' and public.component_is_released(c.id) and c.name_size_id is not null and c.name_variant is null order by c.name limit 1`);
+      if (!rel) t.skip("no released article with name fields");
+      const other = (lists.sizes || []).find((s) => s.id !== rel.name_size_id);
+      const r1 = await t.api("saveComponentNaming", { component_id: rel.id, fields: { name_size_id: other?.id } });
+      const now = t.one(`select name, name_size_id from bom_components where id='${rel.id}'`);
+      t.expect("Changing a filled name field on a released article is refused", "refused, the field and the name stay", r1.status >= 400 && now.name_size_id === rel.name_size_id && now.name === rel.name, `${r1.status} ${JSON.stringify(r1.json).slice(0, 160)}`, { severity: "critical" });
+      const r2 = await t.api("saveComponentNaming", { component_id: rel.id, fields: { supplier_description: "TEST AGENT supplier words" } });
+      t.expect("Filling an empty field on a released article is allowed", "200, saved, the name stays", r2.status === 200 && t.one(`select supplier_description as s, name from bom_components where id='${rel.id}'`).s === "TEST AGENT supplier words" && t.one(`select name from bom_components where id='${rel.id}'`).name === rel.name, `${r2.status} ${JSON.stringify(r2.json).slice(0, 160)}`, { source: "docs/BOM_CONSISTENCY.md §10: filling an empty field is allowed" });
+      await t.refused("saveComponentNaming", { component_id: rel.id, fields: { main_component_id: rel.id } }, "An assembly cannot be its own main part");
+      await t.refused("saveComponentNaming", { component_id: rel.id, fields: { module_depth_mm: -5 } }, "Millimetres below 1 are refused");
+      const same = await t.api("copyAndChange", { component_id: rel.id, fields: {} });
+      t.expect("Copy and change with nothing changed is refused", "refused: the new article would get the same name", same.status >= 400, `${same.status} ${JSON.stringify(same.json).slice(0, 140)}`);
+      const rowsBefore = t.sql(openLinks(rel.id));
+      const holdersBefore = t.sql(`select id from bom_edges where child_id='${rel.id}' and effective_to is null order by id`).map((r) => r.id).join();
+      const keysBefore = t.sql(`select id from planner_mappings where target_component_id='${rel.id}' and is_active order by id`).map((r) => r.id).join();
+      const cc = await t.api("copyAndChange", { component_id: rel.id, fields: { name_variant: "TA9" } });
+      const cid = cc.json?.copy?.id || cc.json?.copy?.component_id || (typeof cc.json?.copy === "string" ? cc.json.copy : null);
+      const copy = cid && t.one(`select id, name, part_number, type, attributes, lifecycle_status, name_variant, public.component_is_released(id) as released from bom_components where id='${cid}'`);
+      t.expect("Copy and change makes a new article with the changed field in its name", "200, a new part number, a name that differs and holds TA9", cc.status === 200 && !!copy && copy.part_number !== rel.part_number && copy.name !== rel.name && copy.name.includes("TA9") && copy.name_variant === "TA9", `${cc.status} ${JSON.stringify(cc.json).slice(0, 220)}; ${JSON.stringify(copy)}`, { severity: "high" });
+      if (!copy) return;
+      t.expect("The copy is a draft: nothing uses it yet", "not released", copy.released === false, `released ${copy.released}, status ${copy.lifecycle_status}`);
+      t.expect("The copy has the same type and attributes", `${rel.type} ${JSON.stringify(rel.attributes)}`, copy.type === rel.type && JSON.stringify(copy.attributes) === JSON.stringify(rel.attributes), `${copy.type} ${JSON.stringify(copy.attributes)}`, { severity: "high" });
+      const sig = (r) => r.map((x) => `${x.child_id}|${x.child_group_id}|${x.quantity}|${x.fitting_stage}`).sort().join(";");
+      const copyRows = t.sql(openLinks(copy.id));
+      t.expect("The copy holds the same open links", `${rowsBefore.length} rows`, sig(copyRows) === sig(rowsBefore), `${copyRows.length} rows`, { severity: "high" });
+      if (copyRows.length) t.expect("A copy that holds open links is active", "active", copy.lifecycle_status === "active", copy.lifecycle_status, { severity: "high", source: "migration 0104: a retired part cannot hold an open link" });
+      const orig = t.one(`select name, name_variant from bom_components where id='${rel.id}'`);
+      t.expect("The old article, its holders and its keys are untouched", "same name, same holders, same keys", orig.name === rel.name && orig.name_variant === null && sig(t.sql(openLinks(rel.id))) === sig(rowsBefore)
+        && t.sql(`select id from bom_edges where child_id='${rel.id}' and effective_to is null order by id`).map((r) => r.id).join() === holdersBefore
+        && t.sql(`select id from planner_mappings where target_component_id='${rel.id}' and is_active order by id`).map((r) => r.id).join() === keysBefore, orig, { severity: "critical", source: "docs/BOM_CONSISTENCY.md §10: nothing moves on its own" });
+      const twice = await t.api("copyAndChange", { component_id: rel.id, fields: { name_variant: "TA9" } });
+      t.expect("A second copy with the same name is refused", "refused: that name is taken, use the article", twice.status >= 400, `${twice.status} ${JSON.stringify(twice.json).slice(0, 140)}`, { severity: "medium" });
+    },
+  },
+  {
+    id: "keys.proposals", group: "Planner keys and resolver", title: "Proposed actions for unmapped keys",
+    covers: ["proposeKeyActions", "applyKeyProposals"], source: "docs/PLANNER_MAPPINGS.md, Proposed actions; _shared/key-proposal-core.mjs",
+    async run(t) {
+      const pr = await t.api("proposeKeyActions", {});
+      const all = pr.json?.proposals || [];
+      t.expect("The proposals are listed", "200 and a list", pr.status === 200 && Array.isArray(pr.json?.proposals), `${pr.status}`);
+      const mappedAlready = all.filter((p) => t.one(`select 1 as x from planner_mappings where source_type='${p.source_type}' and source_key='${p.source_key.replace(/'/g, "''")}' and is_active and match='exact'`));
+      t.expect("No proposal is made for a key that is mapped", "none", mappedAlready.length === 0, mappedAlready.map((p) => p.source_key));
+      const pick = all.find((p) => p.kind === "map") || all.find((p) => p.kind === "variant");
+      const open = all.find((p) => p.kind === "open" || p.kind === "waits");
+      const maps = () => n(t.one(`select count(*) as n from planner_mappings where ${ORG(t)} and is_active`).n);
+      const parts = () => n(t.one(`select count(*) as n from bom_components where ${ORG(t)}`).n);
+      if (open) {
+        const m0 = maps(), c0 = parts();
+        const r = await t.api("applyKeyProposals", { items: [{ source_type: open.source_type, source_key: open.source_key, fingerprint: open.fingerprint }] });
+        t.expect(`A key with nothing proposed (${open.kind}) is skipped`, "skipped, nothing mapped or made", r.status === 200 && r.json.results?.[0]?.status === "skipped" && maps() === m0 && parts() === c0, `${r.status} ${JSON.stringify(r.json?.results).slice(0, 160)}`, { severity: "high" });
+      }
+      if (!pick) t.skip("no key has a map or copy proposal in this data");
+      const m0 = maps(), c0 = parts();
+      const stale = await t.api("applyKeyProposals", { items: [{ source_type: pick.source_type, source_key: pick.source_key, fingerprint: "stale" }] });
+      t.expect("A proposal that changed since it was shown is not applied", "skipped, nothing mapped or made", stale.status === 200 && stale.json.results?.[0]?.status === "skipped" && maps() === m0 && parts() === c0, `${stale.status} ${JSON.stringify(stale.json?.results).slice(0, 160)}`, { severity: "critical" });
+      const before = await t.resolve(pick.source_type, pick.source_key);
+      const ap = await t.api("applyKeyProposals", { items: [{ source_type: pick.source_type, source_key: pick.source_key, fingerprint: pick.fingerprint }] });
+      const res = ap.json?.results?.[0];
+      const after = await t.resolve(pick.source_type, pick.source_key);
+      t.expect(`Applying "${pick.kind}" for ${pick.source_key} maps the key`, "mapped, and the resolver answers ok where it did not before", ap.status === 200 && res?.status === "mapped" && before.status !== "ok" && after.status === "ok" && after.lines.length > 0, `${ap.status} ${JSON.stringify(res).slice(0, 200)}; before ${before.status}, after ${after.status}`, { severity: "critical" });
+      const created = ap.json?.created || [];
+      if (pick.kind === "variant") {
+        const st = created.map((c) => t.one(`select lifecycle_status as s, (select count(*) from bom_edges e where e.parent_id=b.id and e.effective_to is null)::int as rows from bom_components b where id='${c.id}'`));
+        t.expect("The parts a copy proposal makes are active and listed as needing a supplier and a cost", "each new part active and in needs_attention", created.length > 0 && st.every((x) => x.s === "active") && (ap.json.needs_attention || []).length === created.length, `${created.length} made; ${JSON.stringify(st)}`, { severity: "high" });
+      } else {
+        t.expect("A map proposal makes no new part", "no new article", parts() === c0 && created.length === 0, `${parts() - c0} new`);
+      }
+      const again = await t.api("applyKeyProposals", { items: [{ source_type: pick.source_type, source_key: pick.source_key, fingerprint: pick.fingerprint }] });
+      const one = n(t.one(`select count(*) as n from planner_mappings where source_type='${pick.source_type}' and source_key='${pick.source_key.replace(/'/g, "''")}' and is_active`).n);
+      t.expect("Applying it a second time maps nothing twice", "skipped, one active mapping", again.json?.results?.[0]?.status === "skipped" && one === 1, `${JSON.stringify(again.json?.results).slice(0, 140)}; ${one} active mappings`, { severity: "high" });
+      const now = (await t.api("proposeKeyActions", {})).json?.proposals || [];
+      t.expect("The key is no longer proposed", "gone from the list", !now.some((p) => p.source_type === pick.source_type && p.source_key === pick.source_key), "still listed");
+      await t.refused("applyKeyProposals", { items: [] }, "Apply with nothing chosen is refused");
+      t.allowKeys((d) => d.key.includes(pick.source_key), "the key that was mapped");
+    },
+  },
+  {
+    id: "tree.condition_and_retired", group: "BOM tree", title: "A link's condition; closing the links of a retired part",
+    covers: ["setEdgeCondition", "closeRetiredLinks", "checkBomConsistency"], source: "portal-api setEdgeCondition (PROP-033); docs/BOM_CONSISTENCY.md §6 closeRetiredLinks",
+    async run(t) {
+      const x = await newPart(t, "TEST AGENT cond holder", "sub_assembly");
+      const p1 = await newPart(t, "TEST AGENT cond part A"), p2 = await newPart(t, "TEST AGENT cond part B");
+      await t.must("addBomEdge", { parent_id: x.id, child_id: p1.id, quantity: 1 });
+      await t.must("addBomEdge", { parent_id: x.id, child_id: p2.id, quantity: 1 });
+      const e = linkTo(t, x.id, p1.id);
+      await t.must("setEdgeCondition", { edge_id: e.id, variant_condition: { colour: "white" } }, "A condition is saved on a link");
+      t.expect("The link carries the condition", `{"colour":"white"}`, JSON.stringify(t.one(`select variant_condition as c from bom_edges where id='${e.id}'`).c) === `{"colour":"white"}`, t.one(`select variant_condition as c from bom_edges where id='${e.id}'`).c);
+      await t.must("setEdgeCondition", { edge_id: e.id, variant_condition: null }, "The condition is taken off");
+      t.expect("The link has no condition again", "null", t.one(`select variant_condition as c from bom_edges where id='${e.id}'`).c === null, t.one(`select variant_condition as c from bom_edges where id='${e.id}'`).c);
+      await t.refused("setEdgeCondition", { variant_condition: { colour: "white" } }, "A condition without a link is refused");
+      const v = t.one(`select e.id, v.name from bom_edges e join bom_components v on v.id=e.parent_id where v.${ORG(t)} and v.variant_of_id is not null and v.lifecycle_status='active' and e.effective_to is null and e.child_id is not null order by v.name, e.id limit 1`);
+      if (v) {
+        const r = await t.api("setEdgeCondition", { edge_id: v.id, variant_condition: { colour: "white" } });
+        const c = t.one(`select variant_condition as c from bom_edges where id='${v.id}'`).c;
+        t.expect("A stocked variant's link takes no condition", "refused, the link stays without one", r.status >= 400 && c === null, `${r.status} ${JSON.stringify(r.json).slice(0, 120)}; condition ${JSON.stringify(c)}`, { severity: "high", source: "_shared/variant-change-core.mjs planVariants: a stocked variant cannot hold a condition", fix: "Refuse setEdgeCondition when the link's parent is a stocked variant (variant_of_id) or a generic that has stocked variants." });
+        const gl = t.one(`select e.id from bom_edges e where e.parent_id=(select variant_of_id from bom_components where id=(select parent_id from bom_edges where id='${v.id}')) and e.effective_to is null and e.child_id is not null order by e.id limit 1`);
+        if (gl) await t.refused("setEdgeCondition", { edge_id: gl.id, variant_condition: { colour: "white" } }, "A generic with stocked variants takes no condition on a link either", { because: "stocked variant", severity: "high" });
+        if (c !== null) t.exec(`set session_replication_role = replica; update bom_edges set variant_condition = null where id='${v.id}'`);
+      }
+      // Closing links: only a retired part's links, never an active assembly's.
+      const live = await t.must("closeRetiredLinks", { component_ids: [x.id] }, "Close retired links answers for an active assembly");
+      t.expect("An active assembly's links are never closed here", "0 closed, both links open", live.closed === 0 && t.sql(openLinks(x.id)).length === 2, `${live.closed} closed; ${t.sql(openLinks(x.id)).length} open`, { severity: "critical" });
+      // A retired part that still holds links can only come from older data.
+      t.exec(`set session_replication_role = replica; update bom_components set lifecycle_status='inactive' where id='${x.id}'`);
+      const listed = ((await t.api("checkBomConsistency")).json?.retired_in_use || (await t.api("checkBomConsistency")).json?.retired || []);
+      const cl = await t.must("closeRetiredLinks", { component_ids: [x.id] }, "Close retired links is saved");
+      const left = t.sql(openLinks(x.id)).length;
+      const reasons = t.sql(`select closed_reason from bom_edges where parent_id='${x.id}'`).map((r) => r.closed_reason);
+      t.expect("The retired part's links are closed with the reason retired", "2 closed, none open, reason retired", cl.closed === 2 && left === 0 && reasons.every((r) => r === "retired"), `${cl.closed} closed, ${left} open, reasons ${reasons.join()}`, { severity: "high", source: "migration 0083: closed_reason retired, so restoring reopens them" });
+      await t.must("setComponentStatus", { component_id: x.id, lifecycle_status: "active" }, "The part is set active again");
+      t.expect("Restoring the part reopens the links that were closed", "2 open links", t.sql(openLinks(x.id)).length === 2, `${t.sql(openLinks(x.id)).length} open`, { severity: "high", source: "migration 0083: reactivating reopens them" });
+      await t.refused("closeRetiredLinks", { component_ids: [] }, "Close with nothing chosen is refused");
+      void listed;
+    },
+  },
+  {
+    id: "keys.report_seen", group: "Planner keys and resolver", title: "Order Operations reports the keys it sees",
+    covers: ["reportStorefrontKeys", "listStorefrontKeys", "listPlannerCatalog"], dbFunctions: ["planner_catalog_report_seen"], source: "migration 0082; docs/PLANNER_MAPPINGS.md, Storefront-only keys",
+    async run(t) {
+      const cat = () => n(t.one(`select count(*) as n from planner_catalog_entries where ${ORG(t)}`).n);
+      const known = t.one(`select source_type, source_key from planner_catalog_entries where ${ORG(t)} order by source_key limit 1`);
+      if (!known) t.skip("the catalogue is empty");
+      const fresh = { source_type: known.source_type, source_key: "test_agent_reported_key" };
+      const c0 = cat();
+      const user = await t.api("reportStorefrontKeys", { contract_version: 1, keys: [fresh] });
+      t.expect("A signed-in person cannot report keys: it is Order Operations' call", "refused, nothing added", user.status >= 400 && cat() === c0, `${user.status}; ${cat() - c0} added`, { severity: "high" });
+      const r = await t.svc("reportStorefrontKeys", { contract_version: 1, keys: [fresh, known, fresh] });
+      const row = t.one(`select storefront_only from planner_catalog_entries where source_type='${fresh.source_type}' and source_key='${fresh.source_key}'`);
+      t.expect("A key Order Operations sees for the first time is added to the catalogue once", "received 2, added 1, one new catalogue row, not storefront only", r.status === 200 && r.json.received === 2 && r.json.added === 1 && cat() === c0 + 1 && row?.storefront_only === false, `${r.status} ${JSON.stringify(r.json)}; ${cat() - c0} new rows`, { severity: "high" });
+      const r2 = await t.svc("reportStorefrontKeys", { contract_version: 1, keys: [fresh] });
+      t.expect("Reporting it again adds nothing", "added 0", r2.status === 200 && r2.json.added === 0 && cat() === c0 + 1, `${r2.status} ${JSON.stringify(r2.json)}`);
+      const un = await t.resolve(fresh.source_type, fresh.source_key);
+      t.expect("A reported key that nobody mapped does not resolve", "missing or inactive mapping", un.status !== "ok", un.status, { severity: "high" });
+      const pr = (await t.api("proposeKeyActions", {})).json?.proposals || [];
+      t.expect("The new key shows up for a person to act on", "listed among the proposals", pr.some((p) => p.source_key === fresh.source_key), `${pr.length} proposals, the key is not among them`, { severity: "medium", source: "docs/PLANNER_MAPPINGS.md, Proposed actions: every unmapped key gets map, copy, storefront only or open" });
+      const marked = { source_type: known.source_type, source_key: "test_agent_marked_key", mark: { reason: "test agent: marked in Order Operations", by_name: "Test Agent", at: new Date().toISOString() } };
+      const r3 = await t.svc("reportStorefrontKeys", { contract_version: 1, keys: [marked] });
+      const mrow = t.one(`select storefront_only, storefront_only_reason from planner_catalog_entries where source_type='${marked.source_type}' and source_key='${marked.source_key}'`);
+      t.expect("A key Order Operations had marked storefront only arrives with its mark", "storefront only, with the reason", r3.status === 200 && mrow?.storefront_only === true && /test agent/.test(mrow.storefront_only_reason || ""), `${r3.status} ${JSON.stringify(r3.json)}; ${JSON.stringify(mrow)}`, { source: "migration 0082: adopted marks" });
+      const mappedKey = t.one(`select source_type, source_key from planner_mappings where ${ORG(t)} and is_active and match='exact' order by source_key limit 1`);
+      if (mappedKey) {
+        await t.svc("reportStorefrontKeys", { contract_version: 1, keys: [{ ...mappedKey, mark: { reason: "test agent: must not stick", at: new Date().toISOString() } }] });
+        const both = t.one(`select storefront_only from planner_catalog_entries where source_type='${mappedKey.source_type}' and source_key='${mappedKey.source_key.replace(/'/g, "''")}'`);
+        t.expect("A mark from Order Operations never lands on a mapped key", "not storefront only", !both || both.storefront_only === false, JSON.stringify(both), { severity: "critical", source: "migration 0082: mapped or storefront only, never both" });
+      }
+      const badv = await t.svc("reportStorefrontKeys", { contract_version: 99, keys: [fresh] });
+      t.expect("Another contract version is refused", "4xx", badv.status >= 400 && badv.status < 500, `${badv.status}`);
+      const badk = await t.svc("reportStorefrontKeys", { contract_version: 1, keys: [{ source_type: "no_such_type", source_key: "x" }] });
+      t.expect("A key with an unknown type is refused", "4xx, nothing added", badk.status >= 400 && badk.status < 500 && cat() === c0 + 2, `${badk.status}`);
+      t.allowKeys((d) => /test_agent_/.test(d.key), "the reported test keys");
+    },
+  },
 ];

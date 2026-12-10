@@ -169,6 +169,26 @@ link also moves the link in each stocked variant (0099), and the cursor silently
 so the count never matched. `bom_replace_component()` now locks the chosen links once and walks them as a list, generics
 first. Found by the test agent on a part held by 12 links; its replace scenario builds a twelve-link case of its own.
 
+### Wrap in Prepared, conditions and retired variants (2026-12-10, migration 0110)
+
+Found by the test agent's first scenarios for actions that had none:
+
+- **Wrap in Prepared was refused every time.** `bom_wrap_in_prepared()` made the Prepared assembly without a
+  status, so it got the column default (inactive), and since 0104 a retired part cannot hold an open link. 0110
+  makes it active. With "everywhere" the function now lists the links once, generics first, and counts a link the
+  0099 sync already moved as done, so a stocked variant gets the Prepared assembly once.
+- **A stocked variant's link takes no condition.** `setEdgeCondition` refuses a condition when the link's parent is
+  a stocked variant or a generic with stocked variants: the variant is picked whole, so the condition would never
+  be read, and Make variants already refuses a generic that has one.
+- **A retired variant keeps its combination.** One article per combination under a generic (0085), retired ones
+  included. Make variants now says "… holds … and is retired. Set it active again" instead of offering a save the
+  database refuses.
+- **End to end:** keys, mappings, the resolver, picking and costing are untouched by the three fixes. A wrap moves
+  links only for the part chosen; an order gets the same lines, because a Prepared assembly that is not stocked is
+  opened by the resolver.
+- **Checked:** the test agent on a copy of the live rows (scenarios `prepare.wrap`, `tree.condition_and_retired`,
+  `variants.make`). Not run against the hosted Gateway.
+
 ## 8. Keys that point at a retired part (2026-12-05)
 
 An active key whose target is inactive or replaced still resolves, so new orders get the retired part. The BOM check lists them (`retiredTargets`), with Replace everywhere, which moves the keys. On 2026-12-05 there were two: `wire_basket_m_color_dark_grey` and `wire_basket_set_m_color_dark_grey`, on the inactive "M Wire Basket - Grey".

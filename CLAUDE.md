@@ -223,6 +223,10 @@ Panels onto variant groups (0107-0108, no new table; docs/PLANNER_MAPPINGS.md "P
 Replace with more than ten links (0109, function only; docs/BOM_CONSISTENCY.md §7): bom_replace_component() locks the chosen links once and walks
         them as a list, generics first. A locking cursor fetched ten rows at a time and skipped the stocked variants' links the 0099 sync had
         already moved, so a save with more than ten links was refused ("a link changed since the preview")
+Wrap in Prepared works again (0110, function only; docs/BOM_CONSISTENCY.md §7): bom_wrap_in_prepared() makes the Prepared assembly active (it got the default
+        inactive, and since 0104 a retired part holds no open link, so every wrap was refused) and walks the links as a list, generics first, so a stocked
+        variant gets the Prepared assembly once. setEdgeCondition refuses a condition on a stocked variant's link or its generic's; Make variants names a
+        retired variant that holds the combination (set it active again) instead of offering to make it twice
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks

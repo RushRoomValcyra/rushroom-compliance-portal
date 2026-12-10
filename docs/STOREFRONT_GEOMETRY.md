@@ -12,7 +12,7 @@ Nothing in this feature writes to the storefront, to valcyra-site `main` or to t
 1. A CAD revision is released with its STEP file (Fusion add-in).
 2. The geometry worker converts the STEP to a GLB and records the part's size.
 3. The worker measures the live storefront's three module GLBs, mesh by mesh.
-4. Each part is linked to the meshes that show it, or marked "not on the storefront".
+4. Each part is linked to the meshes that show it, or marked "not on the storefront". A mesh belongs to one part: linking a mesh another part holds is refused, and the part keeps its links and its "not on the storefront" mark.
 5. The Storefront geometry tab compares the two sizes. Only what someone must act on is listed.
 6. A person approves the new size for the sandbox, or keeps the storefront as it is.
 7. Johan runs the sandbox tool. It swaps the approved meshes in copies of the modules,

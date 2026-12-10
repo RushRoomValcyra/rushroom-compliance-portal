@@ -113,6 +113,12 @@ export async function handleStorefrontGeometry(action: string, body: any, ctx: C
           rows.push({ component_id, ...input, created_by: uid });
         }
       }
+      // A mesh another part holds: refused before anything of this part is closed.
+      if (!body.not_in_storefront) {
+        const held = await all(tdb("storefront_geometry_links").select("component_id, module_file, node_name").eq("is_active", true).eq("not_in_storefront", false));
+        const mine = new Set(rows.map((r) => nodeKey(r.module_file, r.node_name)));
+        if (held.some((h: any) => mine.has(nodeKey(h.module_file, h.node_name)))) return json({ error: "One of those meshes is already linked to a part" }, 409);
+      }
       // A "not on the storefront" note and real links do not live side by side.
       await tdb("storefront_geometry_links").update({ is_active: false })
         .eq("component_id", component_id).eq("is_active", true).eq("not_in_storefront", !body.not_in_storefront);

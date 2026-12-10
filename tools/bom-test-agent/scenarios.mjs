@@ -770,6 +770,8 @@ export const SCENARIOS = [
           await t.must("importPlannerCatalog", { items: [{ source_type: m.source_type, source_key: o, label: "TEST AGENT older name" }] });
           pick = ((await t.api("proposeKeyActions", {})).json?.proposals || []).find((p) => p.source_type === m.source_type && p.source_key === o && p.kind === "map");
           if (pick) break;
+          // No map proposal for this name: taken out again, so the scenario leaves one new key, not a row of them.
+          t.exec(`delete from planner_catalog_entries where source_type='${m.source_type}' and source_key='${o.replace(/'/g, "''")}'`);
         }
       }
       const open = all.find((p) => p.kind === "open" || p.kind === "waits");
@@ -1045,6 +1047,8 @@ export const SCENARIOS = [
         t.expect("Materialising it makes no half-built article", "refused, no new part", mat.status >= 400 && c1.parts === c0.parts, `${mat.status}; ${c1.parts - c0.parts} new part(s) ${JSON.stringify(made)}; ${a.name} has ${t.sql(openLinks(a.id)).length} rows`, { severity: "high", fix: "materialiseConfiguration creates an inactive assembly and then inserts links under it, which 0104 refuses: the part is left empty and the answer says ok. Retire the action (410)." });
         await t.api("deleteConfiguration", { configuration_id: cfg.json.id });
       }
+      const gone = await t.api("materialiseConfiguration", { saved_configuration_id: "00000000-0000-4000-8000-000000000001" });
+      t.expect("Materialising a configuration that does not exist is refused", "4xx, no new part", gone.status >= 400 && gone.status < 500 && count().parts === c0.parts, `${gone.status} ${JSON.stringify(gone.json).slice(0, 100)}`, { severity: "medium" });
       const d1 = await t.api("deleteFamilyAttribute", { attribute_id: "00000000-0000-4000-8000-000000000001" });
       const d2 = await t.api("deleteFamilyAttributeValue", { value_id: "00000000-0000-4000-8000-000000000001" });
       const d3 = await t.api("deleteConfiguration", { configuration_id: "00000000-0000-4000-8000-000000000001" });
@@ -1215,6 +1219,147 @@ export const SCENARIOS = [
         await t.api("saveNamingWord", { kind: "restore", id: used.id });
       }
       t.allowKeys(() => false, "naming words reach no key");
+    },
+  },
+  // ---- Batch 3 of the uncovered (2026-12-10): storefront geometry -----------------
+  {
+    id: "geometry.flow", group: "Storefront geometry", title: "Meshes, links, conversions, decisions and the sandbox steps",
+    covers: ["reportStorefrontNodes", "linkStorefrontGeometry", "unlinkStorefrontGeometry", "pollGeometryExport", "geometryUploadUrl", "finishGeometryExport", "retryGeometryExport", "decideStorefrontGeometry", "recordGeometrySandbox", "listStorefrontGeometry", "listGeometrySandbox"],
+    source: "docs/STOREFRONT_GEOMETRY.md; _shared/storefront-geometry-core.mjs",
+    async run(t) {
+      const sha = (c) => c.repeat(64);
+      const count = (tbl, w = "true") => n(t.one(`select count(*) as n from ${tbl} where ${ORG(t)} and ${w}`).n);
+      // The meshes the worker measures.
+      await t.refused("reportStorefrontNodes", { module_file: "Wardrobe_999mm", glb_sha256: sha("a"), glb_url: "https://example.test/a.glb", nodes: { x: { extents_mm: [1, 2, 3] } } }, "A report for an unknown module file is refused");
+      await t.refused("reportStorefrontNodes", { module_file: "Wardrobe_800mm", glb_sha256: "short", glb_url: "https://example.test/a.glb", nodes: { x: { extents_mm: [1, 2, 3] } } }, "A report without the file's fingerprint is refused");
+      const rep = await t.must("reportStorefrontNodes", { module_file: "Wardrobe_800mm", glb_sha256: sha("a"), glb_url: "https://example.test/a.glb", nodes: { "TEST AGENT mesh A": { extents_mm: [100, 200, 18] }, "TEST AGENT mesh B": { extents_mm: [300, 400, 18] }, "TEST AGENT no size": {} } }, "The worker reports a file's meshes");
+      t.expect("Only meshes with a size are kept", "2 kept", rep.nodes === 2 && count("storefront_geometry_nodes", "node_name like 'TEST AGENT%'") === 2, `${rep.nodes} reported; ${count("storefront_geometry_nodes", "node_name like 'TEST AGENT%'")} rows`);
+      // The parts.
+      const rev = t.one(`select distinct on (m.id) r.id as rev, m.id as model, m.component_id as comp, r.revision from cad_model_revisions r join cad_models m on m.id=r.cad_model_id where m.${ORG(t)} and r.status='released' and m.component_id is not null order by m.id, r.revision desc`);
+      if (!rev) t.skip("no part has a released CAD revision in this data");
+      const other = await newPart(t, "TEST AGENT geometry other part");
+      await t.refused("linkStorefrontGeometry", { component_id: "00000000-0000-4000-8000-000000000000", links: [{ module_file: "Wardrobe_800mm", node_name: "TEST AGENT mesh A" }] }, "A link for a part that does not exist is refused");
+      await t.refused("linkStorefrontGeometry", { component_id: rev.comp, links: [{ module_file: "Wardrobe_800mm", node_name: "TEST AGENT no such mesh" }] }, "A link to a mesh the file does not have is refused");
+      await t.refused("linkStorefrontGeometry", { component_id: other.id, not_in_storefront: true }, "Not on the storefront needs a reason");
+      await t.must("linkStorefrontGeometry", { component_id: rev.comp, links: [{ module_file: "Wardrobe_800mm", node_name: "TEST AGENT mesh A" }] }, "A part is linked to a mesh");
+      const link = t.one(`select id from storefront_geometry_links where component_id='${rev.comp}' and is_active and node_name='TEST AGENT mesh A'`);
+      t.expect("The link is saved", "one active link", !!link, "none");
+      await t.must("linkStorefrontGeometry", { component_id: other.id, not_in_storefront: true, reason: "TEST AGENT: never drawn" }, "A part is marked as not on the storefront");
+      const taken = await t.api("linkStorefrontGeometry", { component_id: other.id, links: [{ module_file: "Wardrobe_800mm", node_name: "TEST AGENT mesh A" }] });
+      const note = count("storefront_geometry_links", `component_id='${other.id}' and is_active and not_in_storefront`);
+      t.expect("A mesh another part holds cannot be linked twice, and the refused save changes nothing", "409, the part keeps its not-on-the-storefront note", taken.status === 409 && note === 1, `${taken.status} ${JSON.stringify(taken.json).slice(0, 100)}; ${note} active note`, { severity: "medium", fix: "Check that the meshes are free before the part's earlier rows are set inactive, or do both in one database function." });
+      // The conversion (STEP to GLB), one per released revision.
+      t.exec(`insert into cad_model_files (organization_id, cad_model_id, cad_model_revision_id, format, storage_path, file_name) select '${t.org}', '${rev.model}', '${rev.rev}', 'step', 'cad/test-agent/none.step', 'none.step' where not exists (select 1 from cad_model_files where cad_model_revision_id='${rev.rev}' and format='step')`);
+      const step = t.one(`select id from cad_model_files where cad_model_revision_id='${rev.rev}' and format='step'`);
+      const poll = await t.api("pollGeometryExport", { agent: "TEST AGENT" });
+      const stuck = count("cad_geometry_exports", "status='running' and claimed_by='TEST AGENT'");
+      t.expect("Asking for work gives a job, or leaves no claim behind", "a job with a download address, or no running claim", poll.status === 200 && (poll.json.job ? !!poll.json.job.step_url : stuck === 0), `${poll.status} ${JSON.stringify(poll.json).slice(0, 120)}; ${stuck} running claims`, { severity: "high", fix: "A claim whose STEP file cannot be signed must be marked failed (or removed), also when signing throws." });
+      t.exec(`delete from cad_geometry_exports where cad_model_revision_id='${rev.rev}'; insert into cad_geometry_exports (organization_id, cad_model_revision_id, step_file_id, status, claimed_by) values ('${t.org}', '${rev.rev}', '${step.id}', 'running', 'TEST AGENT')`);
+      const ex = () => t.one(`select id, status, extents_mm, error from cad_geometry_exports where cad_model_revision_id='${rev.rev}'`);
+      const exId = ex().id, good = `cad/${t.org}/geometry/${rev.rev}/1.glb`;
+      const noUp = await t.api("geometryUploadUrl", { export_id: "00000000-0000-4000-8000-000000000000" });
+      t.expect("An upload address is only given for a running conversion", "404", noUp.status === 404, `${noUp.status}`);
+      const badPath = await t.api("finishGeometryExport", { export_id: exId, ok: true, extents_mm: [100, 200, 30], glb_storage_path: "cad/somewhere-else/x.glb", glb_sha256: sha("b") });
+      t.expect("A result at a path this portal did not hand out is refused", "4xx, still running", badPath.status >= 400 && ex().status === "running", `${badPath.status}; ${ex().status}`, { severity: "high" });
+      const badSize = await t.api("finishGeometryExport", { export_id: exId, ok: true, extents_mm: [100, 0, 30], glb_storage_path: good, glb_sha256: sha("b") });
+      t.expect("A result without three sizes is refused", "4xx, still running", badSize.status >= 400 && ex().status === "running", `${badSize.status}; ${ex().status}`);
+      await t.must("finishGeometryExport", { export_id: exId, ok: false, error: "TEST AGENT: broken STEP" }, "A failed conversion is reported");
+      t.expect("The conversion is failed, with the reason", "failed, reason kept", ex().status === "failed" && /broken STEP/.test(ex().error || ""), JSON.stringify(ex()));
+      const failedList = (await t.must("listStorefrontGeometry", {})).items.find((i) => i.cad_model_revision_id === rev.rev);
+      t.expect("A failed conversion is on the action list", "export_failed", failedList?.kind === "export_failed", failedList?.kind);
+      await t.must("retryGeometryExport", { cad_model_revision_id: rev.rev }, "Try the conversion again");
+      t.expect("Try again clears the failed conversion", "no row", !ex(), JSON.stringify(ex()));
+      t.exec(`insert into cad_geometry_exports (organization_id, cad_model_revision_id, step_file_id, status, claimed_by) values ('${t.org}', '${rev.rev}', '${step.id}', 'running', 'TEST AGENT')`);
+      await t.must("finishGeometryExport", { export_id: ex().id, ok: true, extents_mm: [100, 200, 30], glb_storage_path: good, glb_sha256: sha("b"), solids: 1 }, "A finished conversion is reported");
+      t.expect("The conversion is done, with the part's size", "done, 100 x 200 x 30", ex().status === "done" && JSON.stringify(ex().extents_mm) === "[100,200,30]", JSON.stringify(ex()));
+      await t.must("retryGeometryExport", { cad_model_revision_id: rev.rev });
+      t.expect("Try again never throws away a finished conversion", "still done", ex()?.status === "done", JSON.stringify(ex()), { severity: "high" });
+      const late = await t.api("finishGeometryExport", { export_id: ex().id, ok: false, error: "late" });
+      t.expect("A late report does not change a finished conversion", "still done", ex().status === "done", `${late.status}; ${ex().status}`, { severity: "high" });
+      // The decision: the part is 30 thick, the storefront mesh 18.
+      const item = (await t.must("listStorefrontGeometry", {})).items.find((i) => i.link_id === link.id);
+      t.expect("A part whose size differs from its mesh is on the action list", "differs, 12 mm, large", item?.kind === "differs" && item.large === true && Math.abs(item.max_delta_mm - 12) < 0.01, JSON.stringify(item || null).slice(0, 200), { severity: "high" });
+      if (item?.kind !== "differs") return;
+      const dec = (extra) => t.api("decideStorefrontGeometry", { link_id: link.id, cad_model_revision_id: rev.rev, node_glb_sha256: item.node_glb_sha256, ...extra });
+      const decisions = () => count("storefront_geometry_decisions", `link_id='${link.id}'`);
+      const r1 = await dec({ decision: "approved", node_glb_sha256: sha("c"), note: "x" });
+      t.expect("A decision against an older storefront file is refused", "409, nothing saved", r1.status === 409 && decisions() === 0, `${r1.status}; ${decisions()} saved`, { severity: "critical", source: "docs/STOREFRONT_GEOMETRY.md: a decision is pinned to the file it was compared with" });
+      const r2 = await dec({ decision: "approved" });
+      t.expect("A large size change is not approved without saying why", "409, nothing saved", r2.status === 409 && decisions() === 0, `${r2.status}; ${decisions()} saved`, { severity: "high" });
+      const r3 = await dec({ decision: "maybe" });
+      t.expect("A decision is approved or rejected, nothing else", "409", r3.status === 409 && decisions() === 0, `${r3.status}`);
+      const r4 = await dec({ decision: "approved", note: "TEST AGENT: the new thickness is right" });
+      const d = t.one(`select id, decision, node_glb_sha256, sandbox_status from storefront_geometry_decisions where link_id='${link.id}'`);
+      t.expect("An approval is saved, pinned to the storefront file", "approved, the file's fingerprint", r4.status === 200 && d?.decision === "approved" && d.node_glb_sha256 === sha("a"), `${r4.status} ${JSON.stringify(d)}`, { severity: "high" });
+      if (!d) return;
+      const ready = (await t.must("listGeometrySandbox", {})).items || [];
+      t.expect("The approved change is what the sandbox tool gets", "listed once", ready.filter((i) => i.decision_id === d.id).length === 1, `${ready.length} items`);
+      // The sandbox steps go in order.
+      const step2 = (status, ref = "geometry-sandbox/test-agent") => t.api("recordGeometrySandbox", { status, decision_ids: [d.id], ref });
+      const sb = () => t.one(`select sandbox_status as s from storefront_geometry_decisions where id='${d.id}'`).s;
+      const p0 = await step2("published");
+      t.expect("A change cannot be published before it was in a sandbox", "0 updated", p0.status === 200 && p0.json.updated === 0 && sb() === null, `${p0.status} ${JSON.stringify(p0.json)}; ${sb()}`, { severity: "critical" });
+      await t.refused("recordGeometrySandbox", { status: "done", decision_ids: [d.id], ref: "x" }, "An unknown sandbox step is refused");
+      await t.refused("recordGeometrySandbox", { status: "in_sandbox", decision_ids: [d.id] }, "A sandbox step without the branch is refused");
+      const s1 = await step2("in_sandbox");
+      t.expect("Approved goes into the sandbox", "1 updated, in_sandbox", s1.json?.updated === 1 && sb() === "in_sandbox", `${JSON.stringify(s1.json)}; ${sb()}`);
+      const again = await dec({ decision: "rejected" });
+      t.expect("A change that is in the sandbox takes no new decision", "409, still approved and in the sandbox", again.status === 409 && sb() === "in_sandbox", `${again.status}; ${sb()}`, { severity: "high" });
+      const s2 = await step2("in_sandbox");
+      t.expect("The same step twice changes nothing", "0 updated", s2.json?.updated === 0, JSON.stringify(s2.json));
+      const s3 = await step2("published");
+      t.expect("In the sandbox goes to published", "1 updated, published", s3.json?.updated === 1 && sb() === "published", `${JSON.stringify(s3.json)}; ${sb()}`);
+      const s4 = await step2("withdrawn");
+      t.expect("A published change is not withdrawn afterwards", "0 updated, still published", s4.json?.updated === 0 && sb() === "published", `${JSON.stringify(s4.json)}; ${sb()}`, { severity: "high" });
+      // A new storefront file: meshes that are gone leave the list, and their links are shown as missing.
+      const rep2 = await t.must("reportStorefrontNodes", { module_file: "Wardrobe_800mm", glb_sha256: sha("d"), glb_url: "https://example.test/d.glb", nodes: { "TEST AGENT mesh B": { extents_mm: [300, 400, 18] } } });
+      t.expect("A mesh that left the file leaves the list", "mesh A gone", count("storefront_geometry_nodes", "node_name='TEST AGENT mesh A'") === 0 && rep2.removed >= 1, `${rep2.removed} removed`);
+      // Taking a link away.
+      await t.refused("unlinkStorefrontGeometry", {}, "Unlink without a link is refused");
+      await t.must("unlinkStorefrontGeometry", { link_id: link.id }, "A link is taken away");
+      t.expect("The link is closed, not deleted", "inactive, row kept", t.one(`select is_active from storefront_geometry_links where id='${link.id}'`)?.is_active === false, JSON.stringify(t.one(`select is_active from storefront_geometry_links where id='${link.id}'`)));
+      t.allowKeys(() => false, "storefront geometry reaches no key");
+    },
+  },
+  {
+    id: "variants.cascade", group: "Generic and stocked variants", title: "Make variants on an assembly that holds a generic makes the child's variant too",
+    covers: ["previewVariantChange", "saveVariantChange"], kinds: ["make_variants"], dbFunctions: ["variant_child_materialise", "variant_make_variants"],
+    source: "migration 0108: a variant holds the variants of what its generic holds; Make variants makes the missing ones",
+    async run(t) {
+      // Its own data: a holder with a variant group and a child assembly that holds a variant group too. Neither has a variant.
+      const gs = t.sql(`select g.id, m.component_id as white, g.organization_id as org from component_variant_groups g
+        join component_variant_members m on m.group_id=g.id join bom_components c on c.id=m.component_id
+        where g.${ORG(t)} and g.attributes = array['panel_colour'] and c.lifecycle_status='active' and c.attributes->>'panel_colour'='white'
+        order by g.name limit 2`);
+      if (!gs.length) t.skip("no variant group that varies by the panel colour only");
+      const g1 = gs[0], g2 = gs[1] || gs[0];
+      const screw = t.one(`select c.id from bom_components c where c.${ORG(t)} and c.type='part' and c.lifecycle_status='active' and c.attributes='{}'::jsonb and not exists (select 1 from bom_edges e where e.parent_id=c.id) order by c.name limit 1`);
+      const H = "7e57a9e7-0108-4000-8000-000000000001", C = "7e57a9e7-0108-4000-8000-000000000002";
+      t.exec(`insert into bom_components (id, organization_id, part_number, name, type, make_or_buy, unit_of_measure, lifecycle_status) values
+        ('${H}', '${g1.org}', 'RR-TEST-CASC0108H', 'Test Agent Cascade Holder', 'sub_assembly', 'assembled', 'ea', 'active'),
+        ('${C}', '${g1.org}', 'RR-TEST-CASC0108C', 'Test Agent Cascade Child', 'sub_assembly', 'assembled', 'ea', 'active');
+        insert into bom_edges (organization_id, parent_id, child_id, child_group_id, slot_sources, quantity, sort_order) values
+        ('${g1.org}', '${C}', null, '${g2.id}', '{"panel_colour": {"key": "color"}}', 1, 10),
+        ('${g1.org}', '${C}', '${screw.id}', null, null, 4, 20),
+        ('${g1.org}', '${H}', null, '${g1.id}', '{"panel_colour": {"key": "color"}}', 1, 10),
+        ('${g1.org}', '${H}', '${C}', null, null, 2, 20)`);
+      const list = await t.api("previewVariantChange", { change: { kind: "make_variants", generic_id: H } });
+      const combo = (list.json?.variants?.variants || []).find((x) => x.attributes?.panel_colour === "white" && !x.existing);
+      t.expect("The holder offers the combination its variant group has", "Snow White offered", list.status === 200 && !!combo, `${list.status} ${JSON.stringify(list.json?.problems)} ${JSON.stringify(list.json?.variants?.variants || []).slice(0, 200)}`, { severity: "high" });
+      if (!combo) return;
+      const change = { kind: "make_variants", generic_id: H, codes: [combo.code] };
+      const pv = await t.api("previewVariantChange", { change });
+      const sv = await t.api("saveVariantChange", { change, fingerprint: pv.json?.fingerprint });
+      const at = (id) => t.one(`select id, name, lifecycle_status from bom_components where variant_of_id='${id}' and attributes->>'panel_colour'='white'`);
+      const hv = at(H), cv = at(C);
+      t.expect("The save makes the holder's variant and the child's missing variant", "200, both exist and are active", sv.status === 200 && hv?.lifecycle_status === "active" && cv?.lifecycle_status === "active", `${pv.status} ${JSON.stringify(pv.json?.problems)}; ${sv.status} ${JSON.stringify(sv.json).slice(0, 160)}; holder ${JSON.stringify(hv)}; child ${JSON.stringify(cv)}`, { severity: "critical" });
+      if (!hv || !cv) return;
+      const rows = t.sql(openLinks(hv.id));
+      const mine = rows.filter((x) => x.child_id === cv.id);
+      t.expect("The holder's new variant holds the child's new variant, never the generic", "2 × the child's variant, and the Snow White member", mine.length === 1 && n(mine[0].quantity) === 2 && rows.some((x) => x.child_id === g1.white) && !rows.some((x) => x.child_id === C || x.child_group_id), rows.map((x) => `${x.quantity} × ${x.name}`), { severity: "critical" });
+      const made = t.sql(openLinks(cv.id));
+      t.expect("The child's new variant holds its group's Snow White member and the plain part", "the member and 4 × the part, no group", made.length === 2 && made.some((x) => x.child_id === g2.white) && made.some((x) => x.child_id === screw.id && n(x.quantity) === 4) && made.every((x) => !x.child_group_id), made.map((x) => `${x.quantity} × ${x.name}`), { severity: "critical" });
+      t.allowKeys(() => false, "nothing a key reaches was changed");
     },
   },
 ];

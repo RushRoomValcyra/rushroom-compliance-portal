@@ -231,6 +231,9 @@ Group link removal and naming words work again (0111, functions only; docs/BOM_C
         variant group link, and the naming guard refused every retire/restore of a Position/Type word (both read a record field plpgsql could not
         evaluate). deleteProductFamily refuses a family that holds variant groups or offered colours (the delete cascades; a family in use is retired by
         status). The Dynamic BOM writes saveConfiguration / materialiseConfiguration answer 410 unless the node is a product_family (none can exist)
+Geometry link refused cleanly, dead cost function dropped (0112; docs/STOREFRONT_GEOMETRY.md): linkStorefrontGeometry checks that no other part holds the mesh BEFORE it
+        closes the part's "not on the storefront" note (a refused link used to drop the note). compute_bom_cogs() (0007) is dropped: 0012 removed the tables it
+        reads and nothing calls it
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks

@@ -763,15 +763,13 @@ export const SCENARIOS = [
       let pick = all.find((p) => p.kind === "map") || all.find((p) => p.kind === "variant");
       if (!pick) {
         // The live data has no open proposal: the scenario makes its own, an older name of a mapped key.
-        const older = (k) => [k.replace(/^door_(left|right)_/, "$1_door_"), k.replace(/_color_white(?=_|$)/, "_color_0"), k.replace(/_handle_cutout_color_/, "_handle_color_")].find((c) => c !== k);
-        for (const m of t.sql(`select m.source_type, m.source_key from planner_mappings m join bom_components c on c.id=m.target_component_id where m.${ORG(t)} and m.is_active and c.lifecycle_status='active' order by m.source_key`)) {
-          const o = older(m.source_key);
-          if (!o || t.one(`select 1 as x from planner_catalog_entries where source_type='${m.source_type}' and source_key='${o.replace(/'/g, "''")}'`)) continue;
-          await t.must("importPlannerCatalog", { items: [{ source_type: m.source_type, source_key: o, label: "TEST AGENT older name" }] });
-          pick = ((await t.api("proposeKeyActions", {})).json?.proposals || []).find((p) => p.source_type === m.source_type && p.source_key === o && p.kind === "map");
-          if (pick) break;
-          // No map proposal for this name: taken out again, so the scenario leaves one new key, not a row of them.
-          t.exec(`delete from planner_catalog_entries where source_type='${m.source_type}' and source_key='${o.replace(/'/g, "''")}'`);
+        const tgt = t.one(`select c.id from planner_mappings m join bom_components c on c.id=m.target_component_id where m.${ORG(t)} and m.is_active and c.lifecycle_status='active' and c.variant_of_id is null and not exists (select 1 from bom_components v where v.variant_of_id=c.id) order by c.name limit 1`);
+        if (tgt) {
+          const key = { source_type: "interior", source_key: "test_agent_shelf_color_white" }, o = "test_agent_shelf_color_0";
+          await t.must("importPlannerCatalog", { items: [{ ...key, label: "TEST AGENT key" }, { source_type: key.source_type, source_key: o, label: "TEST AGENT older name" }] });
+          await t.must("savePlannerMapping", { ...key, target_component_id: tgt.id, quantity_rule: "cart_quantity" }, "The test key is mapped");
+          pick = ((await t.api("proposeKeyActions", {})).json?.proposals || []).find((p) => p.source_key === o && p.kind === "map");
+          t.expect("An older name of a mapped key is proposed as Map", "map, to the same assembly", !!pick && pick.target?.id === tgt.id, JSON.stringify(pick || null).slice(0, 160), { severity: "high" });
         }
       }
       const open = all.find((p) => p.kind === "open" || p.kind === "waits");
@@ -804,7 +802,7 @@ export const SCENARIOS = [
       const now = (await t.api("proposeKeyActions", {})).json?.proposals || [];
       t.expect("The key is no longer proposed", "gone from the list", !now.some((p) => p.source_type === pick.source_type && p.source_key === pick.source_key), "still listed");
       await t.refused("applyKeyProposals", { items: [] }, "Apply with nothing chosen is refused");
-      t.allowKeys((d) => d.key.includes(pick.source_key), "the key that was mapped");
+      t.allowKeys((d) => d.key.includes(pick.source_key) || d.key.includes("test_agent_shelf"), "the key that was mapped");
     },
   },
   {

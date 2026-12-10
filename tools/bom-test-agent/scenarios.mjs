@@ -763,7 +763,10 @@ export const SCENARIOS = [
       let pick = all.find((p) => p.kind === "map") || all.find((p) => p.kind === "variant");
       if (!pick) {
         // The live data has no open proposal: the scenario makes its own, an older name of a mapped key.
-        const tgt = t.one(`select c.id from planner_mappings m join bom_components c on c.id=m.target_component_id where m.${ORG(t)} and m.is_active and c.lifecycle_status='active' and c.variant_of_id is null and not exists (select 1 from bom_components v where v.variant_of_id=c.id) order by c.name limit 1`);
+        // Its own assembly with one plain part: nothing in it needs a colour, so the resolver answers ok.
+        const tgt = await newPart(t, "TEST AGENT Proposal Assembly", "sub_assembly");
+        const leaf = await newPart(t, "TEST AGENT Proposal Part");
+        await t.must("addBomEdge", { parent_id: tgt.id, child_id: leaf.id, quantity: 1 }, "The test assembly holds one part");
         if (tgt) {
           const key = { source_type: "interior", source_key: "test_agent_shelf_color_white" }, o = "test_agent_shelf_color_0";
           await t.must("importPlannerCatalog", { items: [{ ...key, label: "TEST AGENT key" }, { source_type: key.source_type, source_key: o, label: "TEST AGENT older name" }] });

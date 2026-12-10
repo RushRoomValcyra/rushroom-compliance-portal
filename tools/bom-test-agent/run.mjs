@@ -70,16 +70,8 @@ try {
   // 2. The throwaway Gateway.
   phase("Building the throwaway Gateway");
   cfg = await startStack({ log: (m) => console.log(`  ${m}`) });
-  const fresh = {
-    organizations: sql(cfg, "select count(*)::int as n from organizations")[0].n,
-    registers: sql(cfg, "select (select count(*) from variant_attributes)::int as attributes, (select count(*) from naming_series)::int as series, (select count(*) from product_families)::int as families")[0],
-  };
+  // Not checked: an empty database has no organisation or registers (Matte 2026-12-10: tenants go when the Gateway is rebuilt).
   record({ id: "fresh:migrations", group: "Fresh database", action: "migrations", title: `All ${cfg.migrations.length} migrations apply to an empty database`, expected: "every migration applies in order", actual: "all applied", status: "pass", source: "CLAUDE.md: schema changes are migration files" });
-  record({ id: "fresh:usable", group: "Fresh database", action: "migrations", title: "A database built from the migrations alone can be used",
-    expected: "the Rushroom organisation and the registers (attributes, naming lists, product family) exist after the migrations",
-    actual: `${fresh.organizations} organisations, ${fresh.registers.attributes} attributes, ${fresh.registers.series} naming series, ${fresh.registers.families} product families`,
-    status: fresh.organizations > 0 && fresh.registers.attributes > 0 ? "pass" : "fail", severity: "medium", source: "migrations 0085, 0088, 0093 seed only organisations that already hold live rows",
-    fix: "Add a seed (supabase/seed.sql or a migration) that creates the organisation and the registers, so a local or test database works without a copy of live." });
 
   const snapFile = arg("snapshot") || process.env.BOM_TEST_SNAPSHOT;
   const snapUrl = process.env.BOM_TEST_SNAPSHOT_URL || arg("snapshot-url");

@@ -7813,10 +7813,10 @@ const handleRequest = async (req: Request): Promise<Response> => {
       const { data: cat } = await tdb("part_categories").select("id").eq("id", category_id).maybeSingle();
       if (!cat) return json({ error: "Category not found" }, 404);
     }
-    const { error } = await tdb("bom_components")
+    const { data, error } = await tdb("bom_components")
       .update({ category_id: category_id || null, updated_at: new Date().toISOString(), updated_by: session.uid || null })
-      .eq("id", component_id);
-    if (error) return json({ error: error.message }, 400);
+      .eq("id", component_id).select("id");
+    if (error || !(data || []).length) return json({ error: error?.message || "Part not found" }, error ? 400 : 404);
     return json({ ok: true });
   }
 
@@ -14896,6 +14896,9 @@ const handleRequest = async (req: Request): Promise<Response> => {
     if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
     const { family_id, name, selections, description, part_number } = body;
     if (!family_id || !name || !selections) return json({ error: "family_id, name and selections required" }, 400);
+    // Dynamic BOM is retired (0088): only a product_family node takes a configuration, and none can be made.
+    const { data: famNode } = await tdb("bom_components").select("type").eq("id", family_id).maybeSingle();
+    if (!famNode || famNode.type !== "product_family") return json({ error: "Dynamic BOM is retired. Use variant groups and stocked variants on the Variants page." }, 410);
     // Validate required attributes are present
     const { data: requiredAttrs } = await tdb("family_attributes")
       .select("name, display_name").eq("family_id", family_id).eq("is_required", true);
@@ -14945,6 +14948,9 @@ const handleRequest = async (req: Request): Promise<Response> => {
       .select("id, family_id, name, selections, part_number, description")
       .eq("id", saved_configuration_id).maybeSingle();
     if (cfgErr || !cfg) return json({ error: cfgErr?.message ?? "Configuration not found" }, 404);
+    // Dynamic BOM is retired (0088). A configuration on anything else made an empty retired article (0104 refuses its links).
+    const { data: cfgFam } = await tdb("bom_components").select("type").eq("id", cfg.family_id).maybeSingle();
+    if (!cfgFam || cfgFam.type !== "product_family") return json({ error: "Dynamic BOM is retired. Use Make variants on the Variants page." }, 410);
 
     // Derive part number and name from the request or fall back to config defaults
     const part_number = newPartNumber();
@@ -15552,6 +15558,14 @@ const handleRequest = async (req: Request): Promise<Response> => {
     if (role !== "rushroom") return json({ error: "Not authorised" }, 403);
     const { id } = body;
     if (!id) return json({ error: "id required" }, 400);
+    // The delete cascades to the family's variant groups and offered colours (0088): a family in use is retired by status, never deleted.
+    const [{ count: nGroups }, { count: nOffers }] = await Promise.all([
+      tdb("product_family_groups").select("id", { count: "exact", head: true }).eq("family_id", id),
+      tdb("product_family_offers").select("id", { count: "exact", head: true }).eq("family_id", id),
+    ]);
+    if ((nGroups || 0) + (nOffers || 0) > 0) {
+      return json({ error: `This product family holds ${nGroups || 0} variant group${nGroups === 1 ? "" : "s"} and ${nOffers || 0} offered colour${nOffers === 1 ? "" : "s"}. A family in use is retired, never deleted.` }, 409);
+    }
     const { error } = await tdb("product_families").delete().eq("id", id);
     if (error) return json({ error: error.message }, 400);
     return json({ ok: true });

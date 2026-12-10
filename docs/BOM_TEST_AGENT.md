@@ -155,3 +155,9 @@ Run in a cloud container against a copy of the live rows taken the same morning:
 (5 critical, 4 high, 4 medium); 58 things without a scenario. The run against a second
 throwaway Gateway as the receiver showed on the page. **Not run:** the GitHub workflow (it
 needs the secret), and nothing against the hosted Gateway.
+
+## Not checked: an empty database (2026-12-10)
+
+The run no longer reports that a database built from the migrations alone has no organisation and no registers.
+Matte: tenants are removed when the Gateway is rebuilt, so no seed is written. That all migrations apply to an
+empty database is still checked.

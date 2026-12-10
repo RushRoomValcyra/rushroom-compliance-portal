@@ -227,6 +227,10 @@ Wrap in Prepared works again (0110, function only; docs/BOM_CONSISTENCY.md §7):
         inactive, and since 0104 a retired part holds no open link, so every wrap was refused) and walks the links as a list, generics first, so a stocked
         variant gets the Prepared assembly once. setEdgeCondition refuses a condition on a stocked variant's link or its generic's; Make variants names a
         retired variant that holds the combination (set it active again) instead of offering to make it twice
+Group link removal and naming words work again (0111, functions only; docs/BOM_CONSISTENCY.md §7): variant_set_family_link() refused every removal of a
+        variant group link, and the naming guard refused every retire/restore of a Position/Type word (both read a record field plpgsql could not
+        evaluate). deleteProductFamily refuses a family that holds variant groups or offered colours (the delete cascades; a family in use is retired by
+        status). The Dynamic BOM writes saveConfiguration / materialiseConfiguration answer 410 unless the node is a product_family (none can exist)
 Storefront-only keys (0082, no new table; docs/PLANNER_MAPPINGS.md): planner_catalog_entries.storefront_only
         with a reason; a key is mapped OR storefront only, never both (triggers). The resolver leaves
         them out; Order Operations reports the keys it sees (reportStorefrontKeys) and copies the marks

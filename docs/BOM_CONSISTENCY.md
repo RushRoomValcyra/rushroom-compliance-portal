@@ -189,6 +189,16 @@ Found by the test agent's first scenarios for actions that had none:
 - **Checked:** the test agent on a copy of the live rows (scenarios `prepare.wrap`, `tree.condition_and_retired`,
   `variants.make`). Not run against the hosted Gateway.
 
+### Group links, naming words and product families (2026-12-10, migration 0111)
+
+Found by the test agent's second batch of scenarios. None of these changes a key, a mapping or an order line.
+
+- **Removing a variant group link** (Variants page) was refused every time with `record "fam" is not assigned yet`. `variant_set_family_link()` now keeps the group's name in a plain variable. The link is closed with an end date, as before.
+- **Retiring or restoring a naming word** was refused every time with `record "new" has no field "width_mm"`. The guard `fn_naming_word_immutable()` compares the size fields only for `naming_sizes`. A word is still never renamed.
+- **Delete a product family** removed the family's variant group rows and offered colours with it (the foreign keys cascade). `deleteProductFamily` refuses (409) while the family holds either. A family in use is retired by status.
+- **Dynamic BOM** (retired in 0088): `saveConfiguration` saved a configuration on any assembly, and `materialiseConfiguration` then made an empty retired article, because 0104 refuses its links. Both answer 410 unless the node is a `product_family`, which the type CHECK refuses.
+- **setComponentCategory** answers 404 for a part that does not exist (it answered ok).
+
 ## 8. Keys that point at a retired part (2026-12-05)
 
 An active key whose target is inactive or replaced still resolves, so new orders get the retired part. The BOM check lists them (`retiredTargets`), with Replace everywhere, which moves the keys. On 2026-12-05 there were two: `wire_basket_m_color_dark_grey` and `wire_basket_set_m_color_dark_grey`, on the inactive "M Wire Basket - Grey".
